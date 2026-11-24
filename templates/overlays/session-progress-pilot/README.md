@@ -208,12 +208,61 @@ When enabled, the plugin writes under `tmp/agent-runs/session-progress-pilot/`:
 Records carry time, pseudonymous session/agent ids, mode, rule, verdict,
 confidence, allow/deny/would-deny, bounded scrubbed reason, evidence ids,
 signature short-id, outcome summary, latency, error class, and lease state.
-A failed judge HTTP call also carries the response's numeric `status` and,
-when known, whether a redirect was followed (`redirected`); its class is named
-by the response's own status family (`http-3xx` / `http-4xx` / `http-5xx`).
+What a failed judge call records — its class and, for an HTTP failure, the
+response's numeric `status` and, when reported, whether a redirect was
+followed (`redirected`) — is detailed under
+[Failed judge calls](#failed-judge-calls).
 NO raw args, full outputs, credentials, or transcripts. Writing is async,
 coalesced, single-flight, and NEVER blocks or denies — a failed write is
 counted and dropped. Nothing is ever read back for enforcement.
+
+### Failed judge calls
+
+A judged assessment whose judge call failed is recorded as an `assessment`
+record with `judge: true`. Every judge failure allows the call — the record
+is for diagnosis only.
+
+**Non-HTTP failures** carry their class alone — never `status` or
+`redirected`. Their `why` is `judge-` plus the failure class — in practice
+`judge-network` (the fetch, or reading its body, threw), `judge-malformed` /
+`judge-invalid-verdict` / `judge-oversize` (unusable judge output), and
+`judge-timeout` (the deadline).
+
+**HTTP failures** — the judge answered, but not with a 2xx — are classed by
+the response's OWN status family, never a neighbour's (a 3xx never reads as
+a 4xx):
+
+| `why` | Statuses filed here | Retry-eligible? |
+|---|---|---|
+| `judge-http-1xx` | 100–199 (defensive: informational responses are rarely a final response) | no |
+| `judge-http-3xx` | 300–399 | no |
+| `judge-http-4xx` | 400–499 | no |
+| `judge-http-5xx` | every status ≥ 500 (600 and above included) **and** the `-1` sentinel | yes |
+| `judge-http-other` | any other status below 500 (defensive) | no |
+
+Such a record carries at most two HTTP facts, scrubbed by construction — a
+number and a boolean only, never URL, host, headers, body, or key:
+
+- `status` — a number: the HTTP status of the LAST attempt. `-1` is the
+  sentinel for a response that carried no numeric status. It is not an HTTP
+  status and names no cause (a fetch that throws is `judge-network`, which
+  carries no `status`).
+- `redirected` — like `status`, it describes the LAST attempt. `true`
+  when the fetch reported that a redirect was followed; the `status` is
+  then the FINAL response's (the end of that attempt's redirect chain),
+  so a redirect that ends on an error page arrives as that error. `false`
+  when the fetch reported none. **Absent** when the fetch reported
+  neither: unknown, which is not `false`. The flag records nothing about
+  the redirect's target, chain, or headers.
+
+**Retry contract.** `http-5xx` is the only HTTP class in the retryable set
+(alongside `network`, `timeout`, and `malformed`), so `-1` and every status
+≥ 500 are retry-eligible. Eligibility is not a promise: a retry needs
+`judge.retries` = `1` (default `0`), runs at most once, and stays inside the
+remaining deadline. `http-4xx` — including 408 and 429 — is never retried.
+
+**Deadline first.** An attempt that fails at or after the deadline is
+recorded as `judge-timeout` with no HTTP facts, whatever its status was.
 
 ## Fail-open inventory (every one of these → allow)
 

@@ -1508,57 +1508,68 @@ const HTTP_FAIL_COMMAND = "make httpfail";
 
 // httpFailDrive — drive the REAL hook to exactly one judged assessment whose
 // judge response comes from `fetchStub` (the global fetch swapped for the
-// duration of the drive and restored in finally) or, when `url` is given,
-// from a REAL loopback HTTP judge at that url. Audit mode, mechanical off,
-// open cadence: calls 1-2 close the spend gate, call 3 is the single judged
-// assessment. Returns the hook outcomes and the verdicts.jsonl rows.
+// duration of the drive) or, when `url` is given, from a REAL loopback HTTP
+// judge at that url. Audit mode, mechanical off, open cadence: calls 1-2
+// close the spend gate, call 3 is the single judged assessment. Returns the
+// hook outcomes and the verdicts.jsonl rows.
+//
+// Teardown covers the WHOLE fixture lifetime: from the moment the tmp root
+// exists, everything the drive installs (the root, the repo-root and judge
+// env, the fetch swap, the scripted clock) is undone in ONE finally. A
+// failing setup step, a throwing drive, or a failing read thus leaves the
+// process exactly as a clean run does — never a live stub, a stale env, a
+// frozen clock, or a left-over root.
 async function httpFailDrive(mod, { fetchStub, url }) {
+    // The plugin writes verdicts.jsonl from a deferred, never-awaited drain.
+    const settle = () => new Promise((r) => setTimeout(r, 80)); // let the diagnostics drain land
     mod.__test.resetState();
     const root = freshRoot();
-    process.env.SESSION_PROGRESS_REPO_ROOT = root;
-    const cfgmod = await loadConfigModule();
-    cfgmod.__resetConfigCacheForTest();
-    writeConfig(root, {
-        agents: { "*": "audit" },
-        cadence: { min_interval_seconds: 1, min_new_signatures: 1 },
-        mechanical: { enabled: false },
-        judge: { timeout_ms: 2000 },
-    });
-    // A stubbed drive never touches a network: a literal .invalid endpoint
-    // and a replaced fetch. (writeConfig pins judge.user_config_path to a
-    // nonexistent path, so the operator's real user-level judge file is
-    // never read.)
-    withJudgeEnv(url || "http://judge.invalid/v1/chat/completions");
-    const client = {
-        session: { messages: async () => ({ data: [{ role: "assistant", agent: "build", parts: [] }] }) },
-    };
-    const hooks = await mod.server({ client, directory: root });
-    let clock = 0;
-    mod.__test.setNow(() => clock);
     const realFetch = globalThis.fetch;
-    if (fetchStub) globalThis.fetch = fetchStub;
     const results = [];
+    let settled = false;
     try {
+        process.env.SESSION_PROGRESS_REPO_ROOT = root;
+        const cfgmod = await loadConfigModule();
+        cfgmod.__resetConfigCacheForTest();
+        writeConfig(root, {
+            agents: { "*": "audit" },
+            cadence: { min_interval_seconds: 1, min_new_signatures: 1 },
+            mechanical: { enabled: false },
+            judge: { timeout_ms: 2000 },
+        });
+        // A stubbed drive never touches a network: a literal .invalid endpoint
+        // and a replaced fetch. (writeConfig pins judge.user_config_path to a
+        // nonexistent path, so the operator's real user-level judge file is
+        // never read.)
+        withJudgeEnv(url || "http://judge.invalid/v1/chat/completions");
+        const client = {
+            session: { messages: async () => ({ data: [{ role: "assistant", agent: "build", parts: [] }] }) },
+        };
+        const hooks = await mod.server({ client, directory: root });
+        let clock = 0;
+        mod.__test.setNow(() => clock);
+        if (fetchStub) globalThis.fetch = fetchStub;
         for (let i = 1; i <= 3; i++) {
             clock += 600;
             const r = await driveHook(hooks, { args: { command: HTTP_FAIL_COMMAND }, callID: "c" + i });
             results.push(r.threw);
         }
+        await settle();
+        settled = true;
+        const rows = fs.readFileSync(join(root, "tmp", "agent-runs", "session-progress-pilot", "verdicts.jsonl"), "utf8")
+            .split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+        return { results, rows };
     } finally {
         globalThis.fetch = realFetch;
         clearJudgeEnv();
         delete process.env.SESSION_PROGRESS_REPO_ROOT;
-    }
-    await new Promise((r) => setTimeout(r, 80)); // let the diagnostics drain land
-    mod.__test.setNow(() => Date.now());
-    let rows;
-    try {
-        rows = fs.readFileSync(join(root, "tmp", "agent-runs", "session-progress-pilot", "verdicts.jsonl"), "utf8")
-            .split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-    } finally {
+        // A drive cut short may still have a drain pending: let it land BEFORE
+        // the root goes, or it would re-create the directory it was removed
+        // from.
+        if (!settled) await settle();
+        mod.__test.setNow(() => Date.now());
         rmSync(root, { recursive: true, force: true });
     }
-    return { results, rows };
 }
 
 // assertFailedJudgeRecord — the drive's ONE judged assessment record, with
@@ -1599,10 +1610,16 @@ async function assertFailedJudgeRecord(rows, { why, status, redirected }, label 
         `baseline: the driven command's signature short id${at}`,
     );
     // Scrubbed: a number and a boolean only. No endpoint, host, scheme,
-    // header, or key ever reaches the record.
+    // header, or key ever reaches the record. The key entry is the one THIS
+    // fixture actually configures (JUDGE_ENV, installed by withJudgeEnv) — a
+    // different string would leave this passing with the key leaked.
     const line = JSON.stringify(rec);
-    for (const forbidden of ["judge.invalid", "stub-key", "127.0.0.1", "http://", "https://", "Bearer", "Authorization"]) {
-        assert.equal(line.includes(forbidden), false, `scrubbed: no ${JSON.stringify(forbidden)} on the record${at}`);
+    const forbidden = [
+        "judge.invalid", JUDGE_ENV.SESSION_PROGRESS_JUDGE_API_KEY, "127.0.0.1",
+        "http://", "https://", "Bearer", "Authorization",
+    ];
+    for (const f of forbidden) {
+        assert.equal(line.includes(f), false, `scrubbed: no ${JSON.stringify(f)} on the record${at}`);
     }
     return rec;
 }
