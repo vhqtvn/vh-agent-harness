@@ -32,6 +32,35 @@ import { validateVerdict } from "./session-progress-policy.js";
 
 const BODY_BYTE_CAP = 64 * 1024;
 
+// httpClass — the fail-open class of a non-2xx response, named by its OWN
+// status family (`http-1xx` / `http-3xx` / `http-4xx` / `http-5xx`, else
+// `http-other`). runJudge's retryable set keys off these names, so this
+// mapping is part of the retry contract: `http-5xx` covers every TRANSIENT
+// status (5xx, anything at/above 500, and the -1 "no numeric status"
+// sentinel) and nothing else; every other class returned here is permanent
+// and never retried. A non-2xx status is never filed under a family it does
+// not belong to — a 3xx does not read as a 4xx in the caller's log.
+const HTTP_CLASS_BY_FAMILY = { 1: "http-1xx", 3: "http-3xx", 4: "http-4xx" };
+
+function httpClass(status) {
+    if (status === -1 || status >= 500) return "http-5xx";
+    return HTTP_CLASS_BY_FAMILY[Math.floor(status / 100)] || "http-other";
+}
+
+// httpDetail — the scrubbed facts of a failed HTTP attempt for the caller's
+// log: the numeric status (or the -1 "no numeric status" sentinel) and, ONLY
+// when the fetch implementation reported it, whether a redirect was
+// followed (fetch follows redirects, so a redirect that ends on an error
+// page arrives as its final status — the flag is what tells it apart from a
+// direct error). A number and a boolean — never URL, headers, body, or key.
+// Absent for every non-HTTP failure class.
+function httpDetail(e) {
+    const out = {};
+    if (e && Number.isFinite(e.httpStatus)) out.httpStatus = e.httpStatus;
+    if (e && typeof e.redirected === "boolean") out.redirected = e.redirected;
+    return out;
+}
+
 // judgeTarget — resolve endpoint/model/key PER FIELD via the dual form:
 // a non-empty config LITERAL wins; an empty literal ("unspecified") falls
 // through to the env var (by NAME) value. Returns null when ANY of the three
@@ -159,8 +188,10 @@ async function oneAttempt(target, packet, fetchImpl, deadlineAt, now) {
     if (!res || typeof res.status !== "number" || res.status < 200 || res.status >= 300) {
         const status = res && typeof res.status === "number" ? res.status : -1;
         const err = new Error(`non-2xx response: ${status}`);
-        // 5xx is transient (retryable); 4xx is permanent.
-        err.judgeClass = status === -1 || status >= 500 ? "http-5xx" : "http-4xx";
+        // 5xx is transient (retryable); every other family is permanent.
+        err.judgeClass = httpClass(status);
+        err.httpStatus = status;
+        if (res && typeof res.redirected === "boolean") err.redirected = res.redirected;
         throw err;
     }
     // Byte-capped body read: content-length first, then a capped text read.
@@ -219,7 +250,9 @@ async function oneAttempt(target, packet, fetchImpl, deadlineAt, now) {
 // runJudge — the plugin's only entry.
 //   {status:"verdict", verdict}          — a schema-VALID verdict, in time
 //   {status:"unavailable"}               — endpoint/model/key not configured
-//   {status:"timeout"|"error", class, message} — fail-open outcomes
+//   {status:"timeout"|"error", class, message} — fail-open outcomes; an
+//     {status:"error"} HTTP failure also carries httpStatus (the numeric
+//     status, or -1) and, when reported, redirected — of the LAST attempt
 // The optional single retry (cfg.judge.retries <= 1) runs INSIDE the same
 // deadlineAt and only for transient classes (network/timeout/malformed/5xx).
 export async function runJudge(cfg, packet, opts) {
@@ -251,7 +284,12 @@ export async function runJudge(cfg, packet, opts) {
                 return { status: "timeout", class: "timeout", message: cls };
             }
             if (attempt === retries || !retryable.has(cls)) {
-                return { status: "error", class: cls, message: (e && e.message) || String(e) };
+                return {
+                    status: "error",
+                    class: cls,
+                    message: (e && e.message) || String(e),
+                    ...httpDetail(e),
+                };
             }
             // retry immediately; the deadline still bounds everything
         }
@@ -260,5 +298,6 @@ export async function runJudge(cfg, packet, opts) {
         status: "error",
         class: attemptErr && attemptErr.judgeClass ? attemptErr.judgeClass : "error",
         message: (attemptErr && attemptErr.message) || "unreachable",
+        ...httpDetail(attemptErr),
     };
 }

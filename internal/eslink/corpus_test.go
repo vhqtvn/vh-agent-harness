@@ -507,7 +507,20 @@ func corpusDigest(tree map[string][]byte) string {
 // counters and the hub's 74-export surface re-derived IDENTICAL (verified
 // against the new bytes before this pin landed). Same discipline:
 // re-derived before re-pinning, not a re-pin-to-absorb.
-const pinnedCorpusDigest = "9e9e925cc35b26f58d4aaa9e30ad0d104b2d375b978bf24e52df864051fa2fad"
+// Re-derived again 2026-11-24 (seventeenth move; content-only) for the
+// session-progress-pilot judge-failure diagnosability fix: a failed judge
+// HTTP call now carries the numeric status and, when reported, whether a
+// redirect was followed, classed by its own status family (a 3xx no longer
+// reads as a 4xx). The judge module gained two module-private helpers
+// (httpClass / httpDetail) and the failed-assessment paths in it and in the
+// plugin gained conditional object spreads. No new modules, imports,
+// exports, specifiers, or import spans — the 49-row reference ledger
+// matches unchanged; counters and the hub's 74-export surface re-derived
+// IDENTICAL (61/46/15, 49/0/5, 14/3/32; every non-pin gate green against
+// the new bytes before this pin landed). Mirrored into the rendered twins
+// by the required make update. Same discipline: re-derived before
+// re-pinning, not a re-pin-to-absorb.
+const pinnedCorpusDigest = "969202a7149fe559377b4aa1a8d54c6b73e5e94003451a1230fdacd6cfbee1dc"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

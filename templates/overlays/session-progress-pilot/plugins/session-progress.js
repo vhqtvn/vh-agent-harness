@@ -618,6 +618,16 @@ export const server = async ({ client, directory } = {}) => ({
                         kind: "assessment", judge: true,
                         why: r.status === "timeout" ? "judge-timeout" : `judge-${r.class || r.status}`,
                         mode, sig: shortId(sig),
+                        // A failed judge HTTP call stays diagnosable from the
+                        // log: the numeric status (or the -1 "no numeric
+                        // status" sentinel) and, when known, whether a
+                        // redirect was followed (fetch follows redirects, so
+                        // a redirect that ends on an error page arrives as
+                        // its final status). Scrubbed by construction — a
+                        // number and a boolean; never URL, headers, body, or
+                        // key. Absent on every non-HTTP failure.
+                        ...(Number.isFinite(r.httpStatus) ? { status: r.httpStatus } : {}),
+                        ...(typeof r.redirected === "boolean" ? { redirected: r.redirected } : {}),
                     });
                     return; // allow: timeout/error/malformed all fail open
                 }

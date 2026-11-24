@@ -208,6 +208,9 @@ When enabled, the plugin writes under `tmp/agent-runs/session-progress-pilot/`:
 Records carry time, pseudonymous session/agent ids, mode, rule, verdict,
 confidence, allow/deny/would-deny, bounded scrubbed reason, evidence ids,
 signature short-id, outcome summary, latency, error class, and lease state.
+A failed judge HTTP call also carries the response's numeric `status` and,
+when known, whether a redirect was followed (`redirected`); its class is named
+by the response's own status family (`http-3xx` / `http-4xx` / `http-5xx`).
 NO raw args, full outputs, credentials, or transcripts. Writing is async,
 coalesced, single-flight, and NEVER blocks or denies — a failed write is
 counted and dropped. Nothing is ever read back for enforcement.

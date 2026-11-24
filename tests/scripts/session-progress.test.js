@@ -1041,6 +1041,18 @@ function startJudgeServer(behavior, opts = {}) {
                     });
                 } else if (behavior === "malformed") {
                     finish(200, {}, "<<not json at all>>");
+                } else if (behavior === "redirect-then-404") {
+                    // The judge endpoint answers with a redirect that fetch
+                    // FOLLOWS; the follow-up lands on a 404 error page. The
+                    // response the judge sees is therefore the FINAL status
+                    // (404) with redirected:true — by status alone it is
+                    // indistinguishable from a direct 404.
+                    if (req.url === "/v1/chat/completions") {
+                        res.writeHead(302, { Location: "/v1/not-the-judge" });
+                        res.end();
+                    } else {
+                        finish(404, { error: "not found" });
+                    }
                 } else {
                     finish(404, { error: "no such behavior" });
                 }
@@ -1169,6 +1181,113 @@ test("[ss4] runJudge: one retry INSIDE the same deadline recovers a transient 5x
     } finally {
         server.close();
     }
+});
+
+// [judge-http pins] A failed judge HTTP call must stay diagnosable from the
+// verdict log, and its class must name its OWN status family. Until these
+// pins every non-2xx status below 500 was filed as `http-4xx` (a 302 or a
+// 103 read as a client error) and the numeric status was dropped — a real
+// gateway failure could not be told apart from the log at all.
+
+// stubResponse — a minimal non-2xx fetch Response stand-in. `redirected` is
+// set ONLY when a boolean is passed, so a test can model a fetch
+// implementation that does not report it.
+function stubResponse(status, redirected) {
+    const res = { status, text: async () => "" };
+    if (typeof redirected === "boolean") res.redirected = redirected;
+    return res;
+}
+
+// STUB_JUDGE_TARGET — a literal judge target that is never contacted: every
+// test using it injects a fetch stub through runJudge's fetchImpl option.
+const STUB_JUDGE_TARGET = {
+    endpoint: "http://judge.invalid/v1/chat/completions",
+    model: "stub-model",
+    api_key: "stub-key",
+};
+
+test("[ss4] runJudge: a non-2xx status is classed by its OWN family (3xx is never 4xx) and carries the status; of the HTTP classes only http-5xx is retried", async () => {
+    const judge = await loadJudge();
+    const cfgmod = await loadConfigModule();
+    // retries:1 against a stub that ALWAYS fails: a retryable class makes
+    // TWO attempts, a permanent class exactly ONE.
+    const cfg = cfgmod.normalizeConfig({ judge: { ...STUB_JUDGE_TARGET, timeout_ms: 5000, retries: 1 } });
+    const packet = { observations: [{ id: "1" }] };
+    const cases = [
+        // [status, expected class, expected attempts]
+        [301, "http-3xx", 1], [302, "http-3xx", 1], [307, "http-3xx", 1], [399, "http-3xx", 1],
+        [400, "http-4xx", 1], [401, "http-4xx", 1], [404, "http-4xx", 1], [429, "http-4xx", 1],
+        [500, "http-5xx", 2], [502, "http-5xx", 2], [599, "http-5xx", 2],
+        [100, "http-1xx", 1], [103, "http-1xx", 1],
+        [0, "http-other", 1], [99, "http-other", 1],
+    ];
+    for (const [code, cls, attempts] of cases) {
+        let calls = 0;
+        const fetchImpl = async () => {
+            calls += 1;
+            return stubResponse(code, false);
+        };
+        const r = await judge.runJudge(cfg, packet, { env: {}, fetchImpl });
+        assert.equal(r.status, "error", `${code}: fails open as an error`);
+        assert.equal(r.class, cls, `${code}: classed as ${cls}`);
+        assert.equal(calls, attempts, `${code}: ${attempts} attempt(s)`);
+        assert.equal(r.message, `non-2xx response: ${code}`, `${code}: message unchanged`);
+        assert.equal(r.httpStatus, code, `${code}: numeric status carried`);
+        assert.equal(r.redirected, false, `${code}: redirect flag carried`);
+    }
+});
+
+test("[ss4] runJudge: no numeric status keeps the retryable http-5xx class with the -1 sentinel; `redirected` is carried only when reported; non-HTTP failures carry no http detail", async () => {
+    const judge = await loadJudge();
+    const cfgmod = await loadConfigModule();
+    const cfg = cfgmod.normalizeConfig({ judge: { ...STUB_JUDGE_TARGET, timeout_ms: 5000, retries: 1 } });
+    const packet = { observations: [{ id: "1" }] };
+
+    // A response object with NO numeric status: the -1 sentinel, still
+    // classed http-5xx — transient and retried exactly as before these pins.
+    let calls = 0;
+    const r = await judge.runJudge(cfg, packet, {
+        env: {},
+        fetchImpl: async () => {
+            calls += 1;
+            return {};
+        },
+    });
+    assert.equal(r.status, "error");
+    assert.equal(r.class, "http-5xx", "an unparseable status stays transient");
+    assert.equal(calls, 2, "...and is still retried once");
+    assert.equal(r.httpStatus, -1, "the -1 sentinel is carried");
+    assert.equal(Object.hasOwn(r, "redirected"), false, "no redirect flag when the response does not report one");
+
+    // A non-HTTP failure class carries NO http detail — there is nothing to
+    // name, and the record must not gain the fields.
+    const net = await judge.runJudge(cfg, packet, {
+        env: {},
+        fetchImpl: async () => {
+            throw new Error("connect ECONNREFUSED 127.0.0.1");
+        },
+    });
+    assert.equal(net.status, "error");
+    assert.equal(net.class, "network");
+    assert.equal(Object.hasOwn(net, "httpStatus"), false, "network failure carries no http status");
+    assert.equal(Object.hasOwn(net, "redirected"), false, "network failure carries no redirect flag");
+
+    // A 5xx that is retried reports the LAST attempt's status and flag (a
+    // first-attempt value would be stale the moment the retry answered).
+    const replies = [[502, undefined], [503, false]]; // [status, redirected]
+    const last = await judge.runJudge(cfg, packet, {
+        env: {},
+        fetchImpl: async () => {
+            const [code, redirected] = replies.shift();
+            return stubResponse(code, redirected);
+        },
+    });
+    assert.equal(replies.length, 0, "both replies were consumed (one retry)");
+    assert.deepEqual(
+        { class: last.class, httpStatus: last.httpStatus, redirected: last.redirected },
+        { class: "http-5xx", httpStatus: 503, redirected: false },
+        "the outcome describes the final attempt",
+    );
 });
 
 test("[ss4] validateVerdict: strict schema matrix", async () => {
@@ -1374,6 +1493,185 @@ test("[ss4] hook: denies stay bounded by lease caps (own-denial echoes are not n
     const { results } = await semDrive(mod, "ok", { calls: 10 });
     const denied = results.filter((t) => t).length;
     assert.ok(denied >= 1 && denied <= 2, `denies bounded by lease caps (got ${denied})`);
+});
+
+// [judge-http record pins] The plugin's own `assessment` record for a failed
+// judge HTTP call, read back from verdicts.jsonl (the operator-facing log).
+
+// FAILED_JUDGE_RECORD_KEYS — every key the plugin wrote on a failed judge
+// call's assessment record BEFORE the HTTP facts existed, in emitted order.
+// The HTTP facts are a strict SUFFIX: nothing before them may be added,
+// dropped, moved, or renamed.
+const FAILED_JUDGE_RECORD_KEYS = ["t", "session", "agent", "mode", "kind", "judge", "why", "sig"];
+
+const HTTP_FAIL_COMMAND = "make httpfail";
+
+// httpFailDrive — drive the REAL hook to exactly one judged assessment whose
+// judge response comes from `fetchStub` (the global fetch swapped for the
+// duration of the drive and restored in finally) or, when `url` is given,
+// from a REAL loopback HTTP judge at that url. Audit mode, mechanical off,
+// open cadence: calls 1-2 close the spend gate, call 3 is the single judged
+// assessment. Returns the hook outcomes and the verdicts.jsonl rows.
+async function httpFailDrive(mod, { fetchStub, url }) {
+    mod.__test.resetState();
+    const root = freshRoot();
+    process.env.SESSION_PROGRESS_REPO_ROOT = root;
+    const cfgmod = await loadConfigModule();
+    cfgmod.__resetConfigCacheForTest();
+    writeConfig(root, {
+        agents: { "*": "audit" },
+        cadence: { min_interval_seconds: 1, min_new_signatures: 1 },
+        mechanical: { enabled: false },
+        judge: { timeout_ms: 2000 },
+    });
+    // A stubbed drive never touches a network: a literal .invalid endpoint
+    // and a replaced fetch. (writeConfig pins judge.user_config_path to a
+    // nonexistent path, so the operator's real user-level judge file is
+    // never read.)
+    withJudgeEnv(url || "http://judge.invalid/v1/chat/completions");
+    const client = {
+        session: { messages: async () => ({ data: [{ role: "assistant", agent: "build", parts: [] }] }) },
+    };
+    const hooks = await mod.server({ client, directory: root });
+    let clock = 0;
+    mod.__test.setNow(() => clock);
+    const realFetch = globalThis.fetch;
+    if (fetchStub) globalThis.fetch = fetchStub;
+    const results = [];
+    try {
+        for (let i = 1; i <= 3; i++) {
+            clock += 600;
+            const r = await driveHook(hooks, { args: { command: HTTP_FAIL_COMMAND }, callID: "c" + i });
+            results.push(r.threw);
+        }
+    } finally {
+        globalThis.fetch = realFetch;
+        clearJudgeEnv();
+        delete process.env.SESSION_PROGRESS_REPO_ROOT;
+    }
+    await new Promise((r) => setTimeout(r, 80)); // let the diagnostics drain land
+    mod.__test.setNow(() => Date.now());
+    let rows;
+    try {
+        rows = fs.readFileSync(join(root, "tmp", "agent-runs", "session-progress-pilot", "verdicts.jsonl"), "utf8")
+            .split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
+    return { results, rows };
+}
+
+// assertFailedJudgeRecord — the drive's ONE judged assessment record, with
+// the HTTP facts named by the arguments and every baseline field exactly as
+// before this change (same keys in the same order, same values for this
+// drive: scripted clock at call 3 = 1800 ms, audit mode, the agent bound
+// from history, the command's own signature short id). `label` names the
+// case in assertion messages. Returns the record.
+async function assertFailedJudgeRecord(rows, { why, status, redirected }, label = "") {
+    const at = label ? ` [${label}]` : "";
+    const recs = rows.filter((r) => r.kind === "assessment" && r.judge === true);
+    assert.equal(recs.length, 1, `exactly one judged assessment${at}`);
+    const rec = recs[0];
+    assert.deepEqual(
+        Object.keys(rec),
+        redirected === undefined
+            ? [...FAILED_JUDGE_RECORD_KEYS, "status"]
+            : [...FAILED_JUDGE_RECORD_KEYS, "status", "redirected"],
+        `the HTTP facts are a strict suffix — no other key added, dropped, or moved${at}`,
+    );
+    assert.equal(rec.why, why, `why stays the class${at}`);
+    assert.equal(rec.status, status, `the numeric status is carried${at}`);
+    if (redirected === undefined) {
+        assert.equal(Object.hasOwn(rec, "redirected"), false, `no redirect flag when the response does not report one${at}`);
+    } else {
+        assert.equal(rec.redirected, redirected, `the redirect flag is carried${at}`);
+    }
+    const policy = await loadPolicy();
+    assert.equal(rec.t, "1970-01-01T00:00:01.800Z", `baseline: record time${at}`);
+    assert.match(rec.session, /^sess:/, `baseline: pseudonymous session id${at}`);
+    assert.equal(rec.agent, "build", `baseline: agent${at}`);
+    assert.equal(rec.mode, "audit", `baseline: mode${at}`);
+    assert.equal(rec.kind, "assessment", `baseline: kind${at}`);
+    assert.equal(rec.judge, true, `baseline: judge${at}`);
+    assert.equal(
+        rec.sig,
+        policy.shortId(policy.computeSignature("bash", { command: HTTP_FAIL_COMMAND }).sig),
+        `baseline: the driven command's signature short id${at}`,
+    );
+    // Scrubbed: a number and a boolean only. No endpoint, host, scheme,
+    // header, or key ever reaches the record.
+    const line = JSON.stringify(rec);
+    for (const forbidden of ["judge.invalid", "stub-key", "127.0.0.1", "http://", "https://", "Bearer", "Authorization"]) {
+        assert.equal(line.includes(forbidden), false, `scrubbed: no ${JSON.stringify(forbidden)} on the record${at}`);
+    }
+    return rec;
+}
+
+test("[ss4] hook: a 404 judge response lands as a record carrying status 404 under why judge-http-4xx — every other field unchanged", async () => {
+    const mod = await loadPlugin();
+    let calls = 0;
+    const { results, rows } = await httpFailDrive(mod, {
+        fetchStub: async () => {
+            calls += 1;
+            return stubResponse(404); // no `redirected` property: not reported
+        },
+    });
+    assert.ok(results.every((t) => t === null), "fail-open: every call allows");
+    assert.equal(calls, 1, "a 4xx is permanent: exactly one attempt");
+    await assertFailedJudgeRecord(rows, { why: "judge-http-4xx", status: 404 });
+});
+
+test("[ss4] hook: a 302 judge response is classed judge-http-3xx (never 4xx) with status 302", async () => {
+    const mod = await loadPlugin();
+    let calls = 0;
+    const { results, rows } = await httpFailDrive(mod, {
+        fetchStub: async () => {
+            calls += 1;
+            return stubResponse(302, true);
+        },
+    });
+    assert.ok(results.every((t) => t === null), "fail-open: every call allows");
+    assert.equal(calls, 1, "a 3xx is permanent: exactly one attempt, never retried");
+    await assertFailedJudgeRecord(rows, { why: "judge-http-3xx", status: 302, redirected: true });
+});
+
+test("[ss4] hook: the redirect flag is on the record only when the response reports it (true / false / absent)", async () => {
+    const mod = await loadPlugin();
+    for (const [reported, expected] of [[true, true], [false, false], [undefined, undefined]]) {
+        const { rows } = await httpFailDrive(mod, {
+            fetchStub: async () => stubResponse(404, reported),
+        });
+        const label = `response reports redirected: ${reported}`;
+        const rec = await assertFailedJudgeRecord(rows, { why: "judge-http-4xx", status: 404, redirected: expected }, label);
+        assert.equal(rec.redirected, expected, `${label} -> recorded ${expected}`);
+    }
+});
+
+test("[ss4] hook: a followed redirect to an error page lands as its FINAL status with redirected:true (real loopback HTTP judge, not a stub)", async () => {
+    const mod = await loadPlugin();
+    const { server, url, requests } = await startJudgeServer("redirect-then-404");
+    try {
+        const { results, rows } = await httpFailDrive(mod, { url });
+        assert.ok(results.every((t) => t === null), "fail-open: every call allows");
+        assert.equal(requests.length, 2, "the redirect was followed (two requests)");
+        await assertFailedJudgeRecord(rows, { why: "judge-http-4xx", status: 404, redirected: true });
+    } finally {
+        server.close();
+    }
+});
+
+test("[ss4] hook: a non-HTTP judge failure (network) gains NO status or redirected field", async () => {
+    const mod = await loadPlugin();
+    const { results, rows } = await httpFailDrive(mod, {
+        fetchStub: async () => {
+            throw new Error("connect ECONNREFUSED 127.0.0.1");
+        },
+    });
+    assert.ok(results.every((t) => t === null), "fail-open: every call allows");
+    const recs = rows.filter((r) => r.kind === "assessment" && r.judge === true);
+    assert.equal(recs.length, 1, "exactly one judged assessment");
+    assert.equal(recs[0].why, "judge-network");
+    assert.deepEqual(Object.keys(recs[0]), FAILED_JUDGE_RECORD_KEYS, "the record keeps exactly its pre-change keys");
 });
 
 test("[ss4] diagnostics: verdicts.jsonl written, scrubbed; status.json present", async () => {
