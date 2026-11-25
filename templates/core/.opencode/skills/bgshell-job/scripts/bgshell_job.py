@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import unicodedata
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,37 +95,88 @@ def pause_sentinel_path() -> Path:
     return repo_root() / ".opencode" / "state" / PAUSE_SENTINEL_FILENAME
 
 
-def pause_engaged() -> tuple[bool, str]:
-    """Read the pause sentinel. Returns (engaged, message).
+# PAUSE_ADVISORY_KEYS are the sentinel fields the refusal echoes back. They
+# are advisory only: the refusal is raised whether or not they exist.
+PAUSE_ADVISORY_KEYS = ("reason", "engaged_at")
 
-    message is "" normally, or "degraded: ..." on an indeterminate FS failure.
-    Lockstep with the JS/Go consumers: malformed content (including non-UTF-8
-    bytes) -> engaged fail-safe, NOT degraded (content is advisory).
+# Unicode categories that must never reach a terminal message from the
+# sentinel: control and format characters (escape sequences, bidi overrides),
+# lone surrogates, and Unicode line/paragraph separators.
+_PAUSE_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
+def pause_printable(value: str) -> bool:
+    """Report whether value can be echoed on one line of a terminal message.
+
+    False for anything that could restyle or rearrange the refusal, so
+    sentinel text cannot do either.
+    """
+    return not any(unicodedata.category(char) in _PAUSE_UNSAFE_CATEGORIES for char in value)
+
+
+def pause_advisory(raw: str) -> dict[str, str]:
+    """Pick the advisory fields out of a sentinel body, when they parse safely.
+
+    "Safely" is deliberately narrow: a JSON object whose field is a non-empty
+    string that pause_printable() accepts. Anything else - malformed JSON, a
+    non-object, a non-string or a multi-line value - yields nothing for that
+    field. The result only decorates the refusal, so sentinel content can
+    neither weaken the refusal nor break the message layout.
+    """
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    advisory: dict[str, str] = {}
+    for key in PAUSE_ADVISORY_KEYS:
+        value = parsed.get(key)
+        if isinstance(value, str) and value and pause_printable(value):
+            advisory[key] = value
+    return advisory
+
+
+def pause_engaged() -> tuple[bool, str, dict[str, str]]:
+    """Read the pause sentinel. Returns (engaged, note, advisory).
+
+    note is "" normally, or "degraded: ..." on an indeterminate FS failure.
+    advisory is what pause_advisory() found in the body, or {} when there is
+    nothing it can echo. Lockstep with the JS/Go consumers: malformed content
+    (including non-UTF-8 bytes) -> engaged fail-safe, NOT degraded (content is
+    advisory).
     """
     sp = pause_sentinel_path()
     try:
-        sp.read_text()
+        raw = sp.read_text()
     except FileNotFoundError:
-        return False, ""
+        return False, "", {}
     except OSError as exc:
         # Indeterminate filesystem failure -> fail safe + degraded.
-        return True, f"degraded: could not read pause sentinel ({exc})"
+        return True, f"degraded: could not read pause sentinel ({exc})", {}
     except UnicodeDecodeError:
         # Malformed content (non-UTF-8 bytes): engaged fail-safe, NOT degraded.
         # Content is advisory; existence is the authority.
-        return True, ""
+        return True, "", {}
     # Present -> engaged regardless of content.
-    return True, ""
+    return True, "", pause_advisory(raw)
 
 
-def pause_refuse(detail: str, note: str = "") -> None:
+def pause_refuse(detail: str, note: str = "", advisory: dict[str, str] | None = None) -> None:
     """Raise a SystemExit with the operator-facing refusal message.
 
-    Callers pass the already-read degraded note to avoid a second read.
+    The refusal is raised unconditionally. `note` (the already-read degraded
+    note) and `advisory` (the already-read reason and engaged_at) only shape
+    its text, the way the JS contract's formatRefusal() does. Callers pass
+    both so nothing here reads the sentinel a second time.
     """
+    advisory = advisory or {}
+    when = f" at {advisory['engaged_at']}" if "engaged_at" in advisory else ""
     suffix = f" ({note})" if note else ""
+    reason = f"  reason: {advisory['reason']}\n" if "reason" in advisory else ""
     raise SystemExit(
-        f"Pause on new work is ENGAGED{suffix}.\n"
+        f"Pause on new work is ENGAGED{when}{suffix}.\n"
+        f"{reason}"
         f"  refused: {detail}\n"
         f"  This is a repo-scoped pause on NEW work across enumerated dispatch "
         f"entrypoints. In-flight work is NOT affected. Disengage with "
@@ -399,9 +451,9 @@ def command_launch(args: argparse.Namespace) -> dict[str, Any]:
     }
     # Pause-on-new-work gate: refuse NEW bgshell spawn before writing the job
     # state / spawning the wrapper. The stop path (command_stop) is untouched.
-    engaged, note = pause_engaged()
+    engaged, note, advisory = pause_engaged()
     if engaged:
-        pause_refuse(f"bgshell launch (session={session_name}, job={job_name}).", note)
+        pause_refuse(f"bgshell launch (session={session_name}, job={job_name}).", note, advisory)
     write_json(job_file, payload)
 
     wrapper_pid = spawn_wrapper(job_dir)
@@ -519,9 +571,9 @@ def command_resume(args: argparse.Namespace) -> dict[str, Any]:
     job["child_pgid"] = None
     # Pause-on-new-work gate: resume (re-spawn) is NEW work too. Refuse before
     # writing/spawning. The stop path (command_stop) is untouched.
-    engaged, note = pause_engaged()
+    engaged, note, advisory = pause_engaged()
     if engaged:
-        pause_refuse(f"bgshell resume (job={job.get('job_name')}).", note)
+        pause_refuse(f"bgshell resume (job={job.get('job_name')}).", note, advisory)
     write_json(job_file, job)
 
     wrapper_pid = spawn_wrapper(job_file.parent)

@@ -24,6 +24,8 @@
 //   - bgshell runs as a subprocess with a minimal environment: its repo-root
 //     override is mandatory, its cwd is a fixture directory, and its session
 //     lookup can never consult the operator's OpenCode database.
+//   - These guards are shown REFUSING, not assumed from the happy path: see
+//     "fixture isolation guards: negative controls" below.
 //   - REPO is only ever READ (template sources, the rendered scripts tree to
 //     relocate, command frontmatter). No test derives a state root from it.
 //
@@ -460,10 +462,19 @@ async function spawnAndSettle(t, { verb, sandbox, stateRoot, cwd = sandbox, sess
 }
 
 // assertCleanSpawn is the strengthened "launch really happened" proof.
+//
+// The state in the LAUNCH SNAPSHOT is not load-bearing. The child lives 1.5 s,
+// and the snapshot is whatever the job file held when the launcher re-read it,
+// so under load the wrapper can already report "succeeded" by then. Demanding
+// "starting" or "running" there made this proof depend on catching a 1.5 s
+// window, which is a timing flake, not a defect signal. What IS load-bearing is
+// everything observed afterwards: a refused launch never gets here (spawnAndSettle
+// asserts exit 0, a wrapper pid and the job file first), and the settled job
+// record below must show the child really ran to completion inside the sandbox.
 function assertCleanSpawn(spawned, sandbox, verb) {
     assert.ok(
-        ["starting", "running"].includes(spawned.status.state),
-        `${verb} must report a started job, got ${spawned.status.state}: ${JSON.stringify(spawned.status)}`,
+        ["starting", "running", "succeeded"].includes(spawned.status.state),
+        `${verb} must report a job the wrapper started, got ${spawned.status.state}: ${JSON.stringify(spawned.status)}`,
     );
     assert.equal(
         spawned.settled,
@@ -477,6 +488,111 @@ function assertCleanSpawn(spawned, sandbox, verb) {
     // The child really ran, and it ran INSIDE the sandbox.
     assert.equal(readFileSync(join(sandbox, "child-ran.txt"), "utf8"), "ran", "the child must have executed in the sandbox cwd");
 }
+
+// === fixture isolation guards: negative controls ============================
+//
+// The guards that keep a paused fixture away from the operator's real state
+// (assertInside, the override check in contractHarness, and the two
+// preconditions in runBgshell) all sit on the happy path, where they never
+// fire. These controls REMOVE the isolation and show each guard refusing. A
+// guard that has never been seen refusing might be dead code, and every
+// isolation claim in this file rests on these.
+//
+// Each control stays safe if its guard were broken: the one without a
+// repo-root sandbox passes only read-only arguments, so a regression there
+// cannot write into the real source tree.
+
+test("isolation guard (negative control): assertInside refuses every escape from the fixture root", (t) => {
+    const fx = fixture(t, "guard");
+    const root = join(fx, "root");
+    const inside = join(root, "inside", "deep");
+    // A sibling whose name merely STARTS with the root's own name: the trap a
+    // string-prefix check falls into and a path-relative check does not.
+    const prefixSibling = join(fx, "root-sibling");
+    mkdirSync(inside, { recursive: true });
+    mkdirSync(prefixSibling, { recursive: true });
+
+    const refuse = (p, label = "path") =>
+        assert.throws(
+            () => assertInside(p, root, label),
+            (err) => {
+                assert.equal(err.code, "ERR_ASSERTION", `want the guard's own assertion, got ${err}`);
+                assert.match(err.message, new RegExp(`^${label} `), "the refusal must name the guarded path");
+                assert.match(err.message, /must resolve inside the fixture/);
+                return true;
+            },
+            `${p} escapes ${root} and must be refused`,
+        );
+
+    // Control for the control: a path inside is accepted, so the refusals below
+    // come from the escape, not from a guard that always throws.
+    assert.doesNotThrow(() => assertInside(join(inside, "a.json"), root));
+
+    refuse(join(root, "..", "escape.json")); // the parent directory
+    refuse(join(inside, "..", "..", "..", "escape.json")); // climbing out from below
+    refuse(root, "root itself"); // the root is not inside itself
+    refuse(join(prefixSibling, SENTINEL_NAME), "prefix sibling"); // "root-sibling" is not under "root"
+    refuse(join(fx, "elsewhere", "a.json")); // outside the root, still inside the fixture
+});
+
+test("isolation guard (negative control): contractHarness refuses an override that escapes the fixture, before any env is set", async (t) => {
+    const inherited = process.env[STATE_ROOT_ENV];
+    const escapes = ["../escape", "nested/../../escape", "..", "../pause-nw-contract-escape/x"];
+    for (const override of escapes) {
+        await assert.rejects(
+            () => contractHarness(t, { override }),
+            (err) => {
+                assert.equal(err.code, "ERR_ASSERTION", `want the guard's own assertion, got ${err}`);
+                assert.match(err.message, /override sentinel .* must resolve inside the fixture/);
+                return true;
+            },
+            `override ${JSON.stringify(override)} escapes the fixture and must be refused`,
+        );
+    }
+    // The guard runs BEFORE setEnvFor(): a refusal leaves the variable exactly
+    // as the surrounding process had it instead of pointing it at the escape.
+    assert.equal(process.env[STATE_ROOT_ENV], inherited);
+});
+
+test("isolation guard (negative control): runBgshell refuses to spawn without an isolated repo-root sandbox", (t) => {
+    // Without the repo-root override bgshell would resolve its repo root from
+    // its own file location: the real source tree. So this control passes ONLY
+    // read-only arguments; if the guard were broken nothing would be written.
+    const a = sandboxFixture(t);
+    assert.throws(
+        () => runBgshell(["--help"], { stateRoot: a.stateDir }),
+        (err) => {
+            assert.equal(err.code, "ERR_ASSERTION", `want the guard's own assertion, got ${err}`);
+            assert.match(err.message, /bgshell must be given an isolated repo-root sandbox/);
+            return true;
+        },
+    );
+    // Control for the control: the same read-only call is allowed once the
+    // isolation is present, so the refusal above is about the missing sandbox.
+    const b = sandboxFixture(t);
+    const allowed = runBgshell(["--help"], { sandbox: b.sb, stateRoot: b.stateDir });
+    assert.ifError(allowed.error);
+    assert.doesNotMatch(refusalText(allowed), /bgshell must be given/);
+});
+
+test("isolation guard (negative control): runBgshell refuses to spawn without an explicit OPENCODE_STATE_ROOT, and nothing is launched", (t) => {
+    const { sb } = sandboxFixture(t);
+    // The same trace command the real-launch proofs use: if the guard were
+    // broken this launch would leave a job dir and child-ran.txt in the sandbox.
+    assert.throws(
+        () =>
+            runBgshell(["launch", "--session", "s", "--job", "j", "--", "sh", "-c", "sleep 1.5; printf ran > child-ran.txt"], {
+                sandbox: sb,
+            }),
+        (err) => {
+            assert.equal(err.code, "ERR_ASSERTION", `want the guard's own assertion, got ${err}`);
+            assert.match(err.message, /bgshell must be given an explicit OPENCODE_STATE_ROOT/);
+            return true;
+        },
+    );
+    assert.equal(existsSync(join(sb, "tmp", "agent-runs", "s", "bg-jobs", "j")), false, "the refusal must precede the job write");
+    assert.equal(existsSync(join(sb, "child-ran.txt")), false, "the refusal must precede any child");
+});
 
 // === state-lib activation gate (seam #1) ====================================
 //
@@ -1310,22 +1426,15 @@ test("bgshell: engaged sentinel -> stop is not gated", (t) => {
     assert.ok(stopped.stop_requested_at, "stop must still record its request");
 });
 
-// FAILING EXPECTATION (slice 3) — recorded, deliberately skipped, NOT green.
+// The Python port's pause_refuse() echoes the advisory `at <engaged_at>` and
+// `reason: <reason>` lines, the way the JS contract's formatRefusal() does, so
+// an operator refused by bgshell can see why the pause is on and since when.
 //
-// The JS contract's formatRefusal() reports the advisory `at <engaged_at>` and
-// `reason: <reason>` lines. The Python port's pause_refuse() reports neither,
-// so an operator refused by bgshell cannot see why the pause is on or since
-// when. Slice 3 adds reason and time to the Python refusal; that slice
-// deletes the guard line to turn this body on.
-//
-// Evidence captured at baseline (2026-11-25, HEAD d915c0f, targeted
-// `node --test tests/scripts/pause-new-work.test.js` with the skip removed):
-// for a sentinel {"engaged_at":"2026-11-25T09:00:00.000Z","reason":"maintenance"}
-// the refusal was exactly
+// Evidence at baseline (2026-11-25, HEAD d915c0f) for a sentinel
+// {"engaged_at":"2026-11-25T09:00:00.000Z","reason":"maintenance"}: exactly
 //   Pause on new work is ENGAGED.
 //     refused: bgshell launch (session=s, job=j).
-test("bgshell: FAILING EXPECTATION (slice 3) -> refusal carries the advisory reason and time", (t) => {
-    if (skipFailingExpectation(t, "failing expectation for slice 3: the Python refusal omits the sentinel's reason and engaged_at (evidence in the comment above)")) return;
+test("bgshell: refusal carries the advisory reason and engaged_at", (t) => {
     const { sb, stateDir, sentinel } = sandboxFixture(t);
     writeFileSync(sentinel, JSON.stringify({ engaged_at: "2026-11-25T09:00:00.000Z", reason: "maintenance" }));
     const r = runBgshell(["launch", "--session", "s", "--job", "j", "--", "sh", "-c", "sleep 30"], {
@@ -1334,20 +1443,110 @@ test("bgshell: FAILING EXPECTATION (slice 3) -> refusal carries the advisory rea
     });
     const combined = refusalText(r);
     assert.notEqual(r.status, 0);
-    assert.match(combined, /Pause on new work is ENGAGED/);
-    assert.match(combined, /reason: maintenance/, `refusal must carry the advisory reason; got:\n${combined}`);
-    assert.match(combined, /2026-11-25T09:00:00\.000Z/, `refusal must carry the advisory engaged_at; got:\n${combined}`);
+    assert.match(combined, /^Pause on new work is ENGAGED at 2026-11-25T09:00:00\.000Z\.$/m, `refusal must carry the advisory engaged_at; got:\n${combined}`);
+    assert.match(combined, /^  reason: maintenance$/m, `refusal must carry the advisory reason; got:\n${combined}`);
+    assert.match(combined, /refused: bgshell launch/);
+    assert.doesNotMatch(combined, /degraded/, "a readable sentinel is not a degraded read");
+    assert.equal(existsSync(join(sb, "tmp", "agent-runs", "s", "bg-jobs", "j")), false, "a refused launch must not create the job dir");
 });
 
-// FAILING EXPECTATION (slice 3) — recorded, deliberately skipped, NOT green.
+// What the Python port echoes is deliberately narrow (pause_advisory()): a
+// field of a JSON object whose value is a non-empty, single-line string of
+// printable characters. Everything else is left out, and the refusal is raised
+// regardless: sentinel content can decorate the refusal, never weaken it or
+// rearrange it (a control character or a bidi override could).
+test("bgshell: refusal echoes only what parses safely, and refuses all of it", (t) => {
+    const { sb, stateDir, sentinel } = sandboxFixture(t);
+    const jobDir = join(sb, "tmp", "agent-runs", "s", "bg-jobs", "j");
+    // Unicode categories the refusal must never carry from the sentinel:
+    // control and format characters, lone surrogates, line/paragraph
+    // separators. The refusal's own line breaks are removed before the check.
+    const unsafe = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+    const refusalHead = (combined) => (combined.match(/^Pause on new work is ENGAGED.*$/m) || ["(no refusal line)"])[0];
+    const plain = "Pause on new work is ENGAGED.";
+    const stamp = "2026-11-25T09:00:00Z";
+    const at = `Pause on new work is ENGAGED at ${stamp}.`;
+    const cases = [
+        // [label, sentinel body, expected refusal head, expected "reason:" line (null = none)]
+        ["reason only", JSON.stringify({ reason: "maintenance" }), plain, "  reason: maintenance"],
+        ["engaged_at only", JSON.stringify({ engaged_at: stamp }), at, null],
+        ["seconds and fractional precision", JSON.stringify({ engaged_at: "2026-11-25T09:00:00.123456Z", reason: "maintenance" }), "Pause on new work is ENGAGED at 2026-11-25T09:00:00.123456Z.", "  reason: maintenance"],
+        ["non-string fields", JSON.stringify({ engaged_at: 1764061200, reason: ["maintenance"], nested: { reason: "maintenance" } }), plain, null],
+        ["null and empty-string fields", JSON.stringify({ engaged_at: null, reason: "" }), plain, null],
+        ["multi-line reason", JSON.stringify({ engaged_at: stamp, reason: "line one\nline two" }), at, null],
+        ["carriage return in the reason", JSON.stringify({ reason: "maintenance\rreplayed" }), plain, null],
+        ["terminal escape in the reason", JSON.stringify({ engaged_at: stamp, reason: "\u001b[31mred" }), at, null],
+        ["bidi override in engaged_at", JSON.stringify({ engaged_at: `${stamp}\u202e`, reason: "maintenance" }), plain, "  reason: maintenance"],
+        ["lone surrogate escape in the reason", '{"reason": "bad \\ud800"}', plain, null],
+        ["line separator in the reason", JSON.stringify({ reason: "line two" }), plain, null],
+        ["paragraph separator in engaged_at", JSON.stringify({ engaged_at: `${stamp}\u2029`, reason: "maintenance" }), plain, "  reason: maintenance"],
+        ["a JSON array at the top level", '[{"reason": "maintenance"}]', plain, null],
+        ["a JSON string at the top level", '"maintenance"', plain, null],
+        ["a JSON literal at the top level", "null", plain, null],
+        ["malformed JSON", '{"reason": "maintenance",}', plain, null],
+        // Valid JSON nested far past any JSON parser's recursion limit. That
+        // limit is about 1,000 levels on some Python builds and several
+        // thousand on others, so this goes to 100,000. json.loads then raises
+        // RecursionError, which is NOT a ValueError. The parse fails as a
+        // whole, so not even the valid reason beside the nesting is echoed.
+        [
+            "nesting beyond the JSON parser's recursion limit",
+            `{"reason": "maintenance", "pad": ${"[".repeat(100000)}${"]".repeat(100000)}}`,
+            plain,
+            null,
+        ],
+    ];
+    for (const [label, body, expectedHead, expectedReason] of cases) {
+        writeFileSync(sentinel, body);
+        const r = runBgshell(["launch", "--session", "s", "--job", "j", "--", "sh", "-c", "sleep 30"], {
+            sandbox: sb,
+            stateRoot: stateDir,
+        });
+        const combined = refusalText(r);
+        assert.notEqual(r.status, 0, `${label}: must refuse`);
+        assert.equal(refusalHead(combined), expectedHead, `${label}: refusal head; got:\n${combined}`);
+        if (expectedReason === null) {
+            assert.doesNotMatch(combined, /^  reason: /m, `${label}: no reason line must be echoed; got:\n${combined}`);
+        } else {
+            assert.match(combined, new RegExp(`^  reason: ${expectedReason.slice("  reason: ".length)}$`, "m"), `${label}: reason line; got:\n${combined}`);
+        }
+        assert.match(combined, /refused: bgshell launch/, `${label}: it must be the pause refusal`);
+        assert.doesNotMatch(combined, /degraded/, `${label}: a readable sentinel is not a degraded read`);
+        assert.doesNotMatch(combined.replace(/\n/g, ""), unsafe, `${label}: sentinel text must not reach the terminal unprintable`);
+        assert.equal(existsSync(jobDir), false, `${label}: a refused launch must not create the job dir`);
+    }
+});
+
+test("bgshell: a refused resume carries the advisory reason and engaged_at too", (t) => {
+    const { sb, stateDir, sentinel } = sandboxFixture(t);
+    writeFileSync(sentinel, JSON.stringify({ engaged_at: "2026-11-25T09:00:00Z", reason: "maintenance" }));
+    const jobFile = seedFinishedJob(sb);
+    const before = readFileSync(jobFile, "utf8");
+    const r = runBgshell(["resume", "--session", "s", "--job", "j"], { sandbox: sb, stateRoot: stateDir });
+    const combined = refusalText(r);
+    assert.notEqual(r.status, 0);
+    assert.match(combined, /^Pause on new work is ENGAGED at 2026-11-25T09:00:00Z\.$/m, `refusal must carry the advisory engaged_at; got:\n${combined}`);
+    assert.match(combined, /^  reason: maintenance$/m, `refusal must carry the advisory reason; got:\n${combined}`);
+    assert.match(combined, /refused: bgshell resume/);
+    assert.equal(readFileSync(jobFile, "utf8"), before, "a refused resume must leave the job state untouched");
+});
+
+// FAILING EXPECTATION — recorded, deliberately skipped, NOT green.
 //
 // The contract returns a relative OPENCODE_STATE_ROOT verbatim, so the sentinel
 // path is re-resolved against process.cwd() on EVERY call. In a long-lived
 // process a cwd change silently moves the sentinel: a pause that was engaged
-// reads as disengaged afterwards (and a disengaged repo as engaged). The Go
-// verb prints the same relative form (see
-// TestPauseOverride_RelativeFollowsProcessCwd). Slice 3 normalizes relative
-// overrides against the existing process cwd; that slice deletes the guard
+// reads as disengaged afterwards (and a disengaged repo as engaged). The fix
+// is to normalize a relative override against the process cwd once, the way
+// the Go verb now does (TestPauseStateRoot_RelativeOverrideIsNormalizedAgainstProcessCwd).
+//
+// STILL FAILING, and it cannot be fixed in slice 3: the contract module is a
+// core template, and internal/eslink/corpus_test.go pins the byte digest of
+// the core .js/.mjs corpus (TestGate4_CorpusGoldenPins). Any edit to
+// templates/core/.opencode/scripts/pause-new-work.js turns that test red until
+// the digest is re-pinned, which is slice 5's render-and-re-pin step. So this
+// expectation is carried to slice 5, together with the atomic sentinel write
+// for the JS engage() and the refusal wording. That slice deletes the guard
 // line to turn this body on.
 //
 // Evidence captured at baseline (2026-11-25, HEAD d915c0f, targeted
@@ -1356,8 +1555,8 @@ test("bgshell: FAILING EXPECTATION (slice 3) -> refusal carries the advisory rea
 // OPENCODE_STATE_ROOT=rel-state wrote <fixture>/work/rel-state/pause-new-work.json;
 // after process.chdir(<fixture>/elsewhere) the same module instance reported
 // { path: "rel-state/pause-new-work.json", state: { engaged: false } }.
-test("contract: FAILING EXPECTATION (slice 3) -> a relative override names one destination for the life of the process", (t) => {
-    if (skipFailingExpectation(t, "failing expectation for slice 3: a relative OPENCODE_STATE_ROOT is re-resolved against process.cwd() on every call (evidence in the comment above)")) return;
+test("contract: FAILING EXPECTATION (carried to slice 5) -> a relative override names one destination for the life of the process", (t) => {
+    if (skipFailingExpectation(t, "failing expectation carried to slice 5 (blocked by the eslink corpus digest pin): a relative OPENCODE_STATE_ROOT is re-resolved against process.cwd() on every call (evidence in the comment above)")) return;
     const { fx, url } = contractTree(t);
     const work = join(fx, "work");
     const elsewhere = join(fx, "elsewhere");
