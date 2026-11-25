@@ -108,6 +108,15 @@
 //     unsupported fields), and every refusal leaves the stored bytes
 //     deepEqual-unchanged.
 //
+// Destination-status history arms (2026-11-24):
+//   - every status-changing writer stamps its history event with the
+//     DESTINATION status it persisted. The degraded-core repair branch
+//     stamped `task_repaired` with the PRE-repair status (an invalid stored
+//     status reads as draft), so the newest event could contradict the card
+//     it sits on. Pinned through the public plan-state dispatcher for
+//     repair (degraded, corrupted-status, research-contract) and for
+//     restage (success, idempotent refresh, and byte-identical refusals).
+//
 // Run:  vh-agent-harness exec node --test tests/scripts/task-repair-deadlock-restage.test.js
 //       (or: node --test tests/scripts/task-repair-deadlock-restage.test.js)
 
@@ -1172,87 +1181,104 @@ test(
 // @opencode-ai/plugin stub — the repo has no node_modules, and the stub
 // only needs tool() to hand execute(args, context) through), asserting the
 // SAME outcomes as the state-lib-direct arms.
+
+// Shared dispatcher harness for the plan-state arms: builds the sandboxed
+// @opencode-ai/plugin stub plus a sandbox copy of the rendered tools/ and
+// scripts/ trees, and returns the loaded planStateTool with a verification
+// context. The sandbox copy resolves its own repo root (two levels up from
+// the copied scripts/ directory), so the session binding that
+// withIsolatedTransport establishes in THIS process's module instance is
+// not visible to it: every dispatcher arm binds its session through the
+// dispatcher itself (`bind_session_name`).
+async function loadPlanStateDispatcher(root, sandboxName) {
+    const sandbox = path.join(root, sandboxName);
+    const pluginDir = path.join(
+        sandbox,
+        "node_modules",
+        "@opencode-ai",
+        "plugin",
+    );
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(
+        path.join(pluginDir, "package.json"),
+        JSON.stringify(
+            {
+                name: "@opencode-ai/plugin",
+                version: "0.0.0-test-stub",
+                type: "module",
+                main: "index.js",
+                exports: { ".": "./index.js" },
+            },
+            null,
+            2,
+        ),
+    );
+    // Minimal permissive tool() factory: schema builders return
+    // chainable no-ops (arg validation is the real host's job); execute
+    // passes (args, context) straight through to the tool definition.
+    fs.writeFileSync(
+        path.join(pluginDir, "index.js"),
+        [
+            "function chainable() {",
+            "    const o = {};",
+            "    for (const m of [\"optional\", \"describe\", \"minLength\", \"maxLength\", \"minItems\", \"maxItems\", \"items\", \"properties\", \"default\"]) {",
+            "        o[m] = () => o;",
+            "    }",
+            "    return o;",
+            "}",
+            "export function tool(def) {",
+            "    return {",
+            "        description: def.description,",
+            "        args: def.args,",
+            "        async execute(args, context) {",
+            "            return def.execute(args, context);",
+            "        },",
+            "    };",
+            "}",
+            "tool.schema = {",
+            "    string: () => chainable(),",
+            "    boolean: () => chainable(),",
+            "    number: () => chainable(),",
+            "    array: () => chainable(),",
+            "    object: () => chainable(),",
+            "    enum: () => chainable(),",
+            "};",
+            "",
+        ].join("\n"),
+    );
+    fs.mkdirSync(path.join(sandbox, "tools"), { recursive: true });
+    fs.copyFileSync(
+        path.join(REPO_ROOT, ".opencode", "tools", "plan-state.js"),
+        path.join(sandbox, "tools", "plan-state.js"),
+    );
+    // state-lib.js statically imports its sibling script modules
+    // (f3-design-readiness.js, rewrite-parity-validate.js,
+    // pause-new-work.js) — copy the whole scripts tree so the sandbox
+    // module graph resolves exactly like the rendered one.
+    fs.cpSync(
+        path.join(REPO_ROOT, ".opencode", "scripts"),
+        path.join(sandbox, "scripts"),
+        { recursive: true },
+    );
+
+    const { planStateTool } = await import(
+        pathToFileURL(path.join(sandbox, "tools", "plan-state.js")).href
+    );
+    const context = {
+        sessionID: SESSION_ID,
+        directory: REPO_ROOT,
+        metadata: () => {},
+    };
+    return { planStateTool, context };
+}
+
 test(
     "round-2 C-F6: plan-state restage_coordination_task dispatcher end-to-end (sandboxed tool entry)",
     withIsolatedTransport(async (root) => {
-        const sandbox = path.join(root, "plan-state-sandbox");
-        const pluginDir = path.join(
-            sandbox,
-            "node_modules",
-            "@opencode-ai",
-            "plugin",
+        const { planStateTool, context } = await loadPlanStateDispatcher(
+            root,
+            "plan-state-sandbox",
         );
-        fs.mkdirSync(pluginDir, { recursive: true });
-        fs.writeFileSync(
-            path.join(pluginDir, "package.json"),
-            JSON.stringify(
-                {
-                    name: "@opencode-ai/plugin",
-                    version: "0.0.0-test-stub",
-                    type: "module",
-                    main: "index.js",
-                    exports: { ".": "./index.js" },
-                },
-                null,
-                2,
-            ),
-        );
-        // Minimal permissive tool() factory: schema builders return
-        // chainable no-ops (arg validation is the real host's job); execute
-        // passes (args, context) straight through to the tool definition.
-        fs.writeFileSync(
-            path.join(pluginDir, "index.js"),
-            [
-                "function chainable() {",
-                "    const o = {};",
-                "    for (const m of [\"optional\", \"describe\", \"minLength\", \"maxLength\", \"minItems\", \"maxItems\", \"items\", \"properties\", \"default\"]) {",
-                "        o[m] = () => o;",
-                "    }",
-                "    return o;",
-                "}",
-                "export function tool(def) {",
-                "    return {",
-                "        description: def.description,",
-                "        args: def.args,",
-                "        async execute(args, context) {",
-                "            return def.execute(args, context);",
-                "        },",
-                "    };",
-                "}",
-                "tool.schema = {",
-                "    string: () => chainable(),",
-                "    boolean: () => chainable(),",
-                "    number: () => chainable(),",
-                "    array: () => chainable(),",
-                "    object: () => chainable(),",
-                "    enum: () => chainable(),",
-                "};",
-                "",
-            ].join("\n"),
-        );
-        fs.mkdirSync(path.join(sandbox, "tools"), { recursive: true });
-        fs.copyFileSync(
-            path.join(REPO_ROOT, ".opencode", "tools", "plan-state.js"),
-            path.join(sandbox, "tools", "plan-state.js"),
-        );
-        // state-lib.js statically imports its sibling script modules
-        // (f3-design-readiness.js, rewrite-parity-validate.js,
-        // pause-new-work.js) — copy the whole scripts tree so the sandbox
-        // module graph resolves exactly like the rendered one.
-        fs.cpSync(
-            path.join(REPO_ROOT, ".opencode", "scripts"),
-            path.join(sandbox, "scripts"),
-            { recursive: true },
-        );
-
-        const { planStateTool } = await import(
-            pathToFileURL(path.join(sandbox, "tools", "plan-state.js")).href
-        );
-        const context = {
-            sessionID: SESSION_ID,
-            directory: REPO_ROOT,
-            metadata: () => {},
-        };
 
         // Bind the session through the dispatcher itself (same setup the
         // direct arms get from bindSessionName).
@@ -1375,6 +1401,469 @@ test(
             "ready",
             "refused dispatcher restage must not move the card",
         );
+    }),
+);
+
+// --- destination-status history arms (2026-11-24) ----------------------------
+//
+// Lifecycle history is an append-only audit trail whose `status` field
+// records the DESTINATION status the writer persisted — the convention every
+// other status-changing writer (create/update, ready, restage, closeout,
+// review) already follows. Pre-fix the degraded-core repair branch stamped
+// its `task_repaired` event with `current.status`: the PRE-repair status as
+// the fault-tolerant read projects it (an invalid stored status coerces to
+// draft), while the card body persisted the repaired destination. The newest
+// event could therefore contradict the card it sits on.
+//
+// These arms drive the PUBLIC plan-state dispatcher and assert after reload
+// that the card's persisted status, the returned status and the newest
+// history event's status agree, exactly one event was appended, every
+// earlier entry is unchanged, and no `previous_status` field was introduced
+// (history is never rewritten; the preceding entry preserves the last
+// status a writer recorded, which for a corrupted-status fixture can differ
+// from the value that was stored). The restage arms additionally pin that
+// every refusal is ATOMIC: the card file stays byte-identical and no event
+// is appended.
+//
+// Coverage note: these arms assert the destination convention on the
+// writers the plan lists (repair, restage), from both degraded and sound
+// fixture cards. The plain save path's behaviour on a claim-less
+// stored-working card (which the read path already projects as ready) is
+// NOT asserted here.
+
+function historySnapshot(root, id) {
+    return readRawCard(root, id).history || [];
+}
+
+function cardFileText(root, id) {
+    return fs.readFileSync(cardPath(root, id), "utf8");
+}
+
+// A seeded prior entry, so "earlier entries unchanged" is a real claim
+// rather than a vacuous comparison against an empty list.
+function seededHistory(status) {
+    return [
+        {
+            at: "2026-11-16T00:00:00Z",
+            event: "task_created",
+            session_name: "fixture-author",
+            status,
+            note: "Seeded fixture entry that no later writer may rewrite.",
+        },
+    ];
+}
+
+async function repairViaDispatcher(planStateTool, context, id, payload) {
+    return JSON.parse(
+        await planStateTool.execute(
+            {
+                operation: "repair_coordination_task",
+                task_id: id,
+                task_payload: JSON.stringify(payload),
+            },
+            context,
+        ),
+    );
+}
+
+async function restageViaDispatcher(planStateTool, context, args) {
+    return JSON.parse(
+        await planStateTool.execute(
+            { operation: "restage_coordination_task", ...args },
+            context,
+        ),
+    );
+}
+
+function expectAppendedDestinationEvent(root, id, before, expected) {
+    const raw = readRawCard(root, id);
+    const history = raw.history || [];
+    assert.equal(
+        history.length,
+        before.length + 1,
+        `${expected.label}: exactly one history event must be appended`,
+    );
+    assert.deepEqual(
+        history.slice(0, before.length),
+        before,
+        `${expected.label}: earlier history entries must be unchanged`,
+    );
+    const newest = history[history.length - 1];
+    assert.equal(newest.event, expected.event, `${expected.label}: event name`);
+    assert.equal(
+        newest.status,
+        raw.status,
+        `${expected.label}: the history event must record the persisted card status`,
+    );
+    assert.equal(
+        newest.status,
+        expected.status,
+        `${expected.label}: destination status`,
+    );
+    assert.equal(
+        Object.prototype.hasOwnProperty.call(newest, "previous_status"),
+        false,
+        `${expected.label}: no previous_status field is introduced`,
+    );
+    // Reload through the public read path: the normalized view agrees with
+    // the persisted bytes.
+    const reloaded = readCoordinationTask(SESSION_ID, id);
+    assert.equal(
+        reloaded.task.status,
+        raw.status,
+        `${expected.label}: the reloaded card must carry the persisted status`,
+    );
+    return newest;
+}
+
+test(
+    "destination-status history (2026-11-24): dispatcher repair records the persisted destination; dispatcher restage lands correct history and refuses atomically",
+    withIsolatedTransport(async (root) => {
+        const { planStateTool, context } = await loadPlanStateDispatcher(
+            root,
+            "plan-state-sandbox",
+        );
+        // Bind through the dispatcher: the sandbox copy cannot see the
+        // test process's binding (see the harness comment above).
+        const bound = JSON.parse(
+            await planStateTool.execute(
+                { operation: "bind_session_name", session_name: "destination-history-dispatch" },
+                context,
+            ),
+        );
+        assert.ok(
+            bound.session_name,
+            "bind_session_name must succeed through the dispatcher",
+        );
+
+        // Arm 1 — a degraded ready errata card (enums missing), repaired
+        // into staged. Pre-fix the event said "ready" (the pre-repair
+        // status) while the card persisted "staged".
+        const idToStaged = "errata-dlk-dest-to-staged";
+        writeCard(root, idToStaged, {
+            task_type: "",
+            coordination_mode: "",
+            primary_lane: "",
+            status: "ready",
+            rough_scope: ["degraded enum card repaired into staged"],
+            files_in_scope: FILL_FIX.files_in_scope,
+            success_criteria: FILL_FIX.success_criteria,
+            validation_plan: FILL_FIX.validation_plan,
+            history: seededHistory("ready"),
+        });
+        let before = historySnapshot(root, idToStaged);
+        const toStaged = await repairViaDispatcher(
+            planStateTool,
+            context,
+            idToStaged,
+            {
+                ...ENUM_FIX,
+                status: "staged",
+                staged_path: FIXTURE_STAGED_PATH,
+            },
+        );
+        assert.equal(
+            toStaged.task.status,
+            "staged",
+            "arm 1: the dispatcher must return the repaired destination status",
+        );
+        assert.equal(
+            toStaged.task.staged_path,
+            FIXTURE_STAGED_PATH,
+            "arm 1: the staged-target repair must persist staged_path",
+        );
+        expectAppendedDestinationEvent(root, idToStaged, before, {
+            label: "arm 1 (degraded ready -> staged)",
+            event: "task_repaired",
+            status: "staged",
+        });
+
+        // Arm 2 — a CORRUPTED stored status (coerces to draft on read),
+        // repaired into ready with a fresh F3 envelope. Pre-fix the event
+        // said "draft" — a status the card never persisted.
+        const idCorrupt = "errata-dlk-dest-corrupt-status";
+        writeCard(root, idCorrupt, {
+            task_type: "",
+            coordination_mode: "",
+            primary_lane: "",
+            status: "bogus-status",
+            rough_scope: ["corrupted stored status repaired into ready"],
+            files_in_scope: FILL_FIX.files_in_scope,
+            success_criteria: FILL_FIX.success_criteria,
+            validation_plan: FILL_FIX.validation_plan,
+            history: seededHistory("ready"),
+        });
+        before = historySnapshot(root, idCorrupt);
+        const toReady = await repairViaDispatcher(
+            planStateTool,
+            context,
+            idCorrupt,
+            {
+                ...ENUM_FIX,
+                status: "ready",
+                f3_design_readiness: {
+                    ownership_hazards: [],
+                    design_digest: expectedMergedDigest(idCorrupt, {
+                        ...ENUM_FIX,
+                        ...FILL_FIX,
+                    }),
+                },
+            },
+        );
+        assert.equal(
+            toReady.task.status,
+            "ready",
+            "arm 2: the dispatcher must return the repaired destination status",
+        );
+        expectAppendedDestinationEvent(root, idCorrupt, before, {
+            label: "arm 2 (corrupted status -> ready)",
+            event: "task_repaired",
+            status: "ready",
+        });
+
+        // Arm 3 — the preserved research-contract repair branch (a HEALTHY
+        // research card whose contract is missing-but-tolerated) stays on
+        // the destination convention: the status does not move and the new
+        // event says so.
+        const idResearch = "dlk-dest-legacy-research";
+        writeCard(root, idResearch, {
+            task_type: "research",
+            coordination_mode: "short",
+            primary_lane: "research",
+            status: "ready",
+            research_question: "",
+            source_policy: null,
+            desired_artifact_type: null,
+            files_in_scope: ["researches/README.md"],
+            constraints: ["Compatibility fixture only."],
+            non_goals: ["No durable migration output."],
+            success_criteria: [
+                "Legacy incomplete research cards remain readable.",
+            ],
+            validation_plan: ["Mutate fixture and reopen it."],
+            history: seededHistory("ready"),
+        });
+        before = historySnapshot(root, idResearch);
+        const researchRepaired = await repairViaDispatcher(
+            planStateTool,
+            context,
+            idResearch,
+            {
+                research_question:
+                    "Does the research-contract repair record the persisted status?",
+                source_policy: "repo_only",
+                desired_artifact_type: "sources",
+                target_artifact_path:
+                    "researches/sources/2026-11-24-destination-history.md",
+            },
+        );
+        assert.ok(
+            researchRepaired.task.research_question,
+            "arm 3: the research-contract repair must land the contract field",
+        );
+        assert.equal(
+            researchRepaired.task.status,
+            "ready",
+            "arm 3: the dispatcher must return the unchanged status",
+        );
+        expectAppendedDestinationEvent(root, idResearch, before, {
+            label: "arm 3 (research-contract repair)",
+            event: "task_repaired",
+            status: "ready",
+        });
+
+        // Arm 4a — restage through the dispatcher appends a destination
+        // event carrying the caller's note.
+        const idRestage = "errata-dlk-dest-restage";
+        writeCard(root, idRestage, {
+            ...ENUM_FIX,
+            primary_lane: "release",
+            report_envelope: "minimal",
+            status: "ready",
+            rough_scope: ["destination-status restage arms"],
+            files_in_scope: ["docs/migration-errata/dest.md"],
+            success_criteria: [
+                "next release note carries the errata section",
+            ],
+            validation_plan: ["plan-state restage_coordination_task arm"],
+            history: seededHistory("ready"),
+        });
+        before = historySnapshot(root, idRestage);
+        const staged = await restageViaDispatcher(planStateTool, context, {
+            task_id: idRestage,
+            staged_path: "docs/migration-errata/dest.md",
+            note: "destination-status arm",
+        });
+        assert.equal(
+            staged.task.status,
+            "staged",
+            "arm 4a: the dispatcher restage must return status staged",
+        );
+        const stagedEvent = expectAppendedDestinationEvent(
+            root,
+            idRestage,
+            before,
+            {
+                label: "arm 4a (ready -> staged)",
+                event: "task_restaged",
+                status: "staged",
+            },
+        );
+        assert.equal(
+            stagedEvent.note,
+            "destination-status arm",
+            "arm 4a: the caller's note must ride the history event",
+        );
+
+        // Arm 4b — the idempotent staged -> staged refresh appends a second
+        // destination event, again with the earlier entries untouched.
+        before = historySnapshot(root, idRestage);
+        const refreshed = await restageViaDispatcher(planStateTool, context, {
+            task_id: idRestage,
+            staged_path: "docs/migration-errata/dest-2.md",
+        });
+        assert.equal(
+            refreshed.task.staged_path,
+            "docs/migration-errata/dest-2.md",
+            "arm 4b: the refresh must land the new staged_path",
+        );
+        assert.equal(
+            refreshed.task.status,
+            "staged",
+            "arm 4b: the refresh must return status staged",
+        );
+        expectAppendedDestinationEvent(root, idRestage, before, {
+            label: "arm 4b (staged -> staged refresh)",
+            event: "task_restaged",
+            status: "staged",
+        });
+
+        // Arm 4c — refusals are atomic. Each refused dispatch must leave
+        // the card file BYTE-IDENTICAL and append no history event.
+        const idNotErrata = "dlk-dest-not-errata";
+        writeCard(root, idNotErrata, {
+            ...ENUM_FIX,
+            primary_lane: "release",
+            status: "ready",
+            rough_scope: ["ordinary card, never errata transport"],
+            files_in_scope: ["docs/migration-errata/none.md"],
+            success_criteria: ["refused at the class boundary"],
+            validation_plan: ["class guard refuses"],
+            history: seededHistory("ready"),
+        });
+        const idDraft = "errata-dlk-dest-draft";
+        writeCard(root, idDraft, {
+            ...ENUM_FIX,
+            primary_lane: "release",
+            status: "draft",
+            rough_scope: ["x"],
+            history: seededHistory("draft"),
+        });
+        const idReported = "errata-dlk-dest-reported";
+        writeCard(root, idReported, {
+            ...ENUM_FIX,
+            primary_lane: "release",
+            status: "reported",
+            rough_scope: ["protected lifecycle status"],
+            files_in_scope: ["docs/migration-errata/none.md"],
+            success_criteria: ["verdict/execution status is never staged"],
+            validation_plan: ["source allowlist refuses"],
+            history: seededHistory("ready"),
+            latest_report: {
+                path: ".local/coordinator/reports/errata-dlk-dest-reported/closeout.md",
+                title: "fixture closeout",
+                status: "reported",
+                report_envelope: "minimal",
+                created_at: "2026-11-16T00:00:00Z",
+                summary: "fixture report for the restage source-allowlist arm",
+                promotion_recommended: false,
+            },
+        });
+        const idDegraded = "errata-dlk-dest-degraded";
+        writeCard(root, idDegraded, {
+            status: "bogus",
+            rough_scope: ["x"],
+            history: seededHistory("ready"),
+        });
+        const refusals = [
+            {
+                label: "missing staged_path",
+                id: idRestage,
+                args: { task_id: idRestage },
+                pattern: /requires a staged_path/,
+            },
+            {
+                label: "absolute staged_path",
+                id: idRestage,
+                args: { task_id: idRestage, staged_path: "/abs/not/allowed.md" },
+                pattern: /repo-relative path without parent traversal/,
+            },
+            {
+                label: "parent-traversal staged_path",
+                id: idRestage,
+                args: { task_id: idRestage, staged_path: "docs/../escape.md" },
+                pattern: /repo-relative path without parent traversal/,
+            },
+            {
+                label: "Windows drive-absolute staged_path",
+                id: idRestage,
+                args: { task_id: idRestage, staged_path: "C:/outside.md" },
+                pattern: /repo-relative path without parent traversal/,
+            },
+            {
+                label: "UNC staged_path",
+                id: idRestage,
+                args: { task_id: idRestage, staged_path: "\\\\server\\share\\x.md" },
+                pattern: /repo-relative path without parent traversal/,
+            },
+            {
+                label: "non-errata-class card",
+                id: idNotErrata,
+                args: {
+                    task_id: idNotErrata,
+                    staged_path: "docs/migration-errata/none.md",
+                },
+                pattern: /is not an errata-class card .*task_id must begin "errata-"/,
+            },
+            {
+                label: "draft source",
+                id: idDraft,
+                args: { task_id: idDraft, staged_path: FIXTURE_STAGED_PATH },
+                pattern: /is draft and cannot be staged for release inject-errata/,
+            },
+            {
+                label: "protected lifecycle source (reported)",
+                id: idReported,
+                args: { task_id: idReported, staged_path: FIXTURE_STAGED_PATH },
+                pattern: /is reported and cannot be staged for release inject-errata/,
+            },
+            {
+                label: "degraded card",
+                id: idDegraded,
+                args: { task_id: idDegraded, staged_path: FIXTURE_STAGED_PATH },
+                pattern: /is degraded .* cannot be staged for release inject-errata/,
+            },
+        ];
+        for (const refusal of refusals) {
+            const textBefore = cardFileText(root, refusal.id);
+            const historyBefore = historySnapshot(root, refusal.id);
+            await assert.rejects(
+                () => restageViaDispatcher(planStateTool, context, refusal.args),
+                (err) =>
+                    err instanceof Error && refusal.pattern.test(err.message),
+                `${refusal.label}: the dispatcher must refuse`,
+            );
+            assert.equal(
+                cardFileText(root, refusal.id),
+                textBefore,
+                `${refusal.label}: a refused restage must leave the card file byte-identical`,
+            );
+            assert.deepEqual(
+                historySnapshot(root, refusal.id),
+                historyBefore,
+                `${refusal.label}: a refused restage must append no history event`,
+            );
+        }
     }),
 );
 

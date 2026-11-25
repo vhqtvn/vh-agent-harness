@@ -14,6 +14,7 @@ import {
     readCoordinationTask,
     repairCoordinationTask,
     repoRoot,
+    restageCoordinationTask,
     reviewCoordinationTask,
     saveCoordinationTask,
     saveCoordinationTaskCloseout,
@@ -176,6 +177,92 @@ function expectStateError(fn, expectedFragment) {
             `Expected error containing "${expectedFragment}", got "${thrown.message}".`,
         );
     }
+}
+
+// -----------------------------------------------------------------------------
+// Lifecycle-history destination contract + atomic-refusal helpers
+// (introduced for case 10g; used by the destination and atomic-refusal
+// arms added alongside them — the main flow, cases 10g, 10i and 10k.
+// Refusal assertions elsewhere in this file compare inline.)
+//
+// A history writer appends its event stamped with the status it PERSISTED
+// (the destination), so a writer never leaves the newest event
+// contradicting the body it persisted. A card mutated out-of-band can
+// still carry a contradicting entry (case 10g builds one). History is
+// append-only: earlier entries are carried verbatim and no
+// `previous_status` field exists. The preceding entry preserves the last
+// status a writer RECORDED; it does not guarantee the value that was
+// stored just before the next write (a card whose stored status was
+// corrupted can carry an older entry naming a different status).
+// These helpers read the STORED card directly (never the normalized view,
+// which coerces an invalid stored status).
+// -----------------------------------------------------------------------------
+function readStoredCard(taskID) {
+    return JSON.parse(fs.readFileSync(taskCardPath(taskID), "utf8"));
+}
+
+function historySnapshot(taskID) {
+    return readStoredCard(taskID).history || [];
+}
+
+function storedCardText(taskID) {
+    return fs.readFileSync(taskCardPath(taskID), "utf8");
+}
+
+function expectHistoryDestination(taskID, label, expected) {
+    const stored = readStoredCard(taskID);
+    const history = stored.history || [];
+    if (history.length !== expected.before.length + 1) {
+        throw new StateError(
+            `Expected exactly one appended history event for ${label}, got ${history.length - expected.before.length}.`,
+        );
+    }
+    if (JSON.stringify(history.slice(0, expected.before.length)) !== JSON.stringify(expected.before)) {
+        throw new StateError(`Expected earlier history entries unchanged for ${label}.`);
+    }
+    const newest = history[history.length - 1];
+    if (newest.event !== expected.event) {
+        throw new StateError(
+            `Expected newest history event ${expected.event} for ${label}, got ${newest.event}.`,
+        );
+    }
+    if (newest.status !== stored.status) {
+        throw new StateError(
+            `Expected history event ${expected.event} for ${label} to record the persisted status "${stored.status}", got "${newest.status}".`,
+        );
+    }
+    if (expected.status && newest.status !== expected.status) {
+        throw new StateError(
+            `Expected history event ${expected.event} for ${label} to carry status "${expected.status}", got "${newest.status}".`,
+        );
+    }
+    if (Object.prototype.hasOwnProperty.call(newest, "previous_status")) {
+        throw new StateError(
+            `Expected no previous_status field on the ${expected.event} event for ${label}; history is append-only.`,
+        );
+    }
+    return newest;
+}
+
+// A refused action must be ATOMIC: the card file stays byte-identical (no
+// status move, no history event, no field rewrite).
+function expectAtomicRefusal(taskID, label, fn, expectedFragment) {
+    const textBefore = storedCardText(taskID);
+    expectStateError(fn, expectedFragment);
+    if (storedCardText(taskID) !== textBefore) {
+        throw new StateError(
+            `Expected refused ${label} to leave the card file byte-identical.`,
+        );
+    }
+}
+
+// The decision-record consumer reads `task_reviewed` history events ONLY
+// (their status classifies the verdict). Filter to those items so a check
+// never implies the consumer reads repair, restage, or closeout events.
+function historyReviewedDecisionItems(task) {
+    return collectDecisionItems(task).filter(
+        (item) => item.source === "history.task_reviewed",
+    );
 }
 
 // =============================================================================
@@ -1990,6 +2077,15 @@ async function main() {
                 "Expected research target_artifact_path to persist on the task card.",
             );
         }
+        // Lifecycle-history destination contract: the create event is
+        // stamped with the status the card was persisted with.
+        expectHistoryDestination(primary.task.task_id, "task create", {
+            before: [],
+            event: "task_created",
+        });
+        const primaryHistoryBeforeUpdate = historySnapshot(
+            primary.task.task_id,
+        );
         const updatedPrimary = updateCoordinationTaskMetadata(
             coordinatorSessionID,
             primary.task.task_id,
@@ -2017,6 +2113,15 @@ async function main() {
                 "Expected /task-update to persist broader metadata changes.",
             );
         }
+        // On this sound card the metadata update leaves the status
+        // unchanged; its event is stamped with that persisted status. (A
+        // card whose stored status the read path projects differently — a
+        // stored working card with no recoverable claim metadata — is
+        // outside this assertion.)
+        expectHistoryDestination(primary.task.task_id, "task metadata update", {
+            before: primaryHistoryBeforeUpdate,
+            event: "task_metadata_updated",
+        });
         // F3 dispatch backstop (Slice 4): stamp an explicit-empty envelope so
         // the create-as-ready task can pass the ready -> working freshness
         // re-check. Placed AFTER updateCoordinationTaskMetadata (which changes
@@ -2256,6 +2361,63 @@ async function main() {
             },
         );
         createdTaskIDs.push(draft.task.task_id);
+        expectHistoryDestination(draft.task.task_id, "draft create", {
+            before: [],
+            event: "task_created",
+            status: "draft",
+        });
+
+        // The plain save path on an EXISTING card is the update writer: it
+        // appends task_updated stamped with the status the card is persisted
+        // with. Its `status` input cannot move a sound card between
+        // lifecycle statuses: the transition validator refuses any change
+        // and leaves the dedicated lifecycle operations as the only
+        // transitions. So a successful update carries the unchanged status,
+        // which IS the destination, and the refused status change is
+        // atomic. The validator compares the status as the fault-tolerant
+        // read projects it; this arm uses a sound draft card, and the
+        // claim-less stored-working projection is outside this assertion.
+        // owner_notes sits outside the design digest, so the ready envelope
+        // below still binds to this card.
+        const draftHistoryBeforePlainUpdate = historySnapshot(
+            draft.task.task_id,
+        );
+        const plainlyUpdatedDraft = saveCoordinationTask(
+            coordinatorSessionID,
+            {
+                task_id: draft.task.task_id,
+                owner_notes: ["Note refreshed through the plain save path."],
+            },
+            {
+                cwd: "/verification",
+            },
+        );
+        if (plainlyUpdatedDraft.created) {
+            throw new StateError(
+                "Expected the plain save to update the existing draft card, not to create a card.",
+            );
+        }
+        if (plainlyUpdatedDraft.task.status !== "draft") {
+            throw new StateError(
+                "Expected the plain save update to keep the draft card in draft.",
+            );
+        }
+        expectHistoryDestination(draft.task.task_id, "plain save update", {
+            before: draftHistoryBeforePlainUpdate,
+            event: "task_updated",
+            status: "draft",
+        });
+        expectAtomicRefusal(
+            draft.task.task_id,
+            "plain save status change",
+            () =>
+                saveCoordinationTask(
+                    coordinatorSessionID,
+                    { task_id: draft.task.task_id, status: "ready" },
+                    { cwd: "/verification" },
+                ),
+            "Use dedicated lifecycle commands to move coordination tasks from draft to ready.",
+        );
 
         expectStateError(
             () =>
@@ -2282,6 +2444,7 @@ async function main() {
             ownership_hazards: [],
             design_digest: computeTaskDesignDigest(draft.task, readyPayload),
         };
+        const draftHistoryBeforeReady = historySnapshot(draft.task.task_id);
         const readied = readyCoordinationTask(
             coordinatorSessionID,
             draft.task.task_id,
@@ -2293,7 +2456,15 @@ async function main() {
         if (readied.task.status !== "ready") {
             throw new StateError("Expected promoted draft task status to be ready.");
         }
+        expectHistoryDestination(draft.task.task_id, "draft -> ready", {
+            before: draftHistoryBeforeReady,
+            event: "task_readied",
+            status: "ready",
+        });
 
+        const primaryHistoryBeforeActivate = historySnapshot(
+            primary.task.task_id,
+        );
         const resumed = activateCoordinationTask(
             subagentSessionID,
             primary.task.task_id,
@@ -2304,6 +2475,12 @@ async function main() {
         if (resumed.task.status !== "working") {
             throw new StateError("Expected resumed task status to be working.");
         }
+        // The activate writer (ready -> working) follows the same contract.
+        expectHistoryDestination(primary.task.task_id, "activate ready -> working", {
+            before: primaryHistoryBeforeActivate,
+            event: "task_resumed",
+            status: "working",
+        });
         if (!resumed.task.session_aliases.includes(`${prefix}-subagent`)) {
             throw new StateError(
                 "Expected subagent session alias to be attached to the task card.",
@@ -2476,6 +2653,9 @@ async function main() {
             "only that active session can save the closeout",
         );
 
+        const primaryHistoryBeforeCloseout = historySnapshot(
+            primary.task.task_id,
+        );
         const firstCloseout = saveCoordinationTaskCloseout(
             secondSubagentSessionID,
             primary.task.task_id,
@@ -2513,6 +2693,11 @@ async function main() {
                 "Expected closeout to clear the active subagent session alias.",
             );
         }
+        expectHistoryDestination(primary.task.task_id, "closeout", {
+            before: primaryHistoryBeforeCloseout,
+            event: "task_closeout_saved",
+            status: "reported",
+        });
         const updatedReported = updateCoordinationTaskMetadata(
             coordinatorSessionID,
             primary.task.task_id,
@@ -2587,6 +2772,9 @@ async function main() {
             "task_review should resolve to ready, reported, blocked, completed, or cancelled",
         );
 
+        const primaryHistoryBeforeReview = historySnapshot(
+            primary.task.task_id,
+        );
         const reviewedReady = reviewCoordinationTask(
             coordinatorSessionID,
             primary.task.task_id,
@@ -2607,6 +2795,31 @@ async function main() {
         if (reviewedReady.task.active_session_alias !== null) {
             throw new StateError(
                 "Expected ready review to keep the task unclaimed until a subagent resumes it.",
+            );
+        }
+        expectHistoryDestination(primary.task.task_id, "review to ready", {
+            before: primaryHistoryBeforeReview,
+            event: "task_reviewed",
+            status: "ready",
+        });
+        // The review-status consumer (collectDecisionItems) reads the status
+        // of `task_reviewed` history events to classify the verdict: a
+        // non-process review is decision-class, and the item content binds
+        // the destination status the event recorded. Exactly one such event
+        // exists so far, and it yields exactly one history-sourced item.
+        const reviewItemsAfterReady = historyReviewedDecisionItems(
+            readCoordinationTask(coordinatorSessionID, primary.task.task_id, {
+                cwd: "/verification",
+            }).task,
+        );
+        if (reviewItemsAfterReady.length !== 1) {
+            throw new StateError(
+                `Expected exactly one history-sourced decision item after the ready review, got ${reviewItemsAfterReady.length}.`,
+            );
+        }
+        if (!reviewItemsAfterReady[0].content.includes("status: ready")) {
+            throw new StateError(
+                "Expected the review decision item to bind the persisted review status (status: ready).",
             );
         }
 
@@ -2673,6 +2886,9 @@ async function main() {
             },
         );
 
+        const primaryHistoryBeforeFinalReview = historySnapshot(
+            primary.task.task_id,
+        );
         const reviewed = reviewCoordinationTask(
             coordinatorSessionID,
             primary.task.task_id,
@@ -2696,6 +2912,23 @@ async function main() {
         if (reviewed.task.active_session_alias !== null) {
             throw new StateError(
                 "Expected coordinator review to leave no active subagent session alias.",
+            );
+        }
+        expectHistoryDestination(primary.task.task_id, "review to completed", {
+            before: primaryHistoryBeforeFinalReview,
+            event: "task_reviewed",
+            status: "completed",
+        });
+        // A completed review is a PROCESS record: the consumer still yields
+        // only the earlier non-process review event, never the completing one.
+        const reviewItemsAfterCompleted = historyReviewedDecisionItems(
+            readCoordinationTask(coordinatorSessionID, primary.task.task_id, {
+                cwd: "/verification",
+            }).task,
+        );
+        if (reviewItemsAfterCompleted.length !== 1) {
+            throw new StateError(
+                `Expected the completed review to add no history-sourced decision item (still 1), got ${reviewItemsAfterCompleted.length}.`,
             );
         }
         expectStateError(
@@ -2856,6 +3089,9 @@ async function main() {
                 ),
             "Use /task-repair",
         );
+        const legacyHistoryBeforeRepair = historySnapshot(
+            legacyResearch.task.task_id,
+        );
         const repairedLegacyResearch = repairCoordinationTask(
             coordinatorSessionID,
             legacyResearch.task.task_id,
@@ -2884,6 +3120,15 @@ async function main() {
                 "Expected /task-repair to persist desired_artifact_type on the legacy research task.",
             );
         }
+        // On this sound ready card the research-contract repair leaves the
+        // stored status unchanged; its event is stamped with that persisted
+        // status. (A card whose stored status the read path projects
+        // differently is outside this assertion.)
+        expectHistoryDestination(
+            legacyResearch.task.task_id,
+            "legacy research-contract repair",
+            { before: legacyHistoryBeforeRepair, event: "task_repaired" },
+        );
         expectStateError(
             () =>
                 repairCoordinationTask(
@@ -4173,6 +4418,11 @@ async function main() {
             { cwd: "/verification" },
         );
         createdTaskIDs.push(statusDegraded.task.task_id);
+        // Destination-contract baseline: the history as stored BEFORE the
+        // card is degraded. Both refused repairs below must append nothing.
+        const statusDegradedHistoryBaseline = historySnapshot(
+            statusDegraded.task.task_id,
+        );
         degradeCard(statusDegraded.task.task_id, (data) => {
             data.task_type = "";
             data.status = "bogus-status";
@@ -4188,7 +4438,9 @@ async function main() {
         if (!statusDegradedRead.diagnostics.offending_fields.includes("status")) {
             throw new StateError("Case 10g: expected status in offending fields.");
         }
-        expectStateError(
+        expectAtomicRefusal(
+            statusDegraded.task.task_id,
+            "Case 10g partial repair",
             () =>
                 repairCoordinationTask(
                     coordinatorSessionID,
@@ -4203,7 +4455,9 @@ async function main() {
         // refused (missing_envelope), with a current explicit-empty
         // envelope bound to the post-repair design digest it passes and
         // the envelope persists on the repaired card.
-        expectStateError(
+        expectAtomicRefusal(
+            statusDegraded.task.task_id,
+            "Case 10g envelope-free ready repair",
             () =>
                 repairCoordinationTask(
                     coordinatorSessionID,
@@ -4244,6 +4498,40 @@ async function main() {
                 statusRepairPayload.f3_design_readiness.design_digest
         ) {
             throw new StateError("Case 10g: ready-target repair must persist the validated F3 envelope.");
+        }
+        // Destination contract: the repair event records the status the
+        // card was PERSISTED with ("ready"), not the coerced pre-repair
+        // status an invalid stored value reads as ("draft"). Exactly one
+        // event was appended across the two refusals and the one success.
+        const statusRepairEvent = expectHistoryDestination(
+            statusDegraded.task.task_id,
+            "Case 10g status repair",
+            {
+                before: statusDegradedHistoryBaseline,
+                event: "task_repaired",
+                status: "ready",
+            },
+        );
+        if (statusRepairEvent.status !== statusRepairedRead.task.status) {
+            throw new StateError("Case 10g: repair event status must equal the reloaded card status.");
+        }
+        // Consumer honesty: the decision-record consumer reads `task_reviewed`
+        // events only. This repaired card carries a create event and a
+        // repair event and no review event, so on the UNFILTERED consumer
+        // output no decision item may be history-sourced: a create or
+        // repair event that surfaced as a history-sourced decision item
+        // would fail here (an item under some other source name is outside
+        // this check's reach).
+        const repairDecisionItems = collectDecisionItems(statusRepairedRead.task);
+        const repairHistorySourced = repairDecisionItems.filter((item) =>
+            String((item && item.source) || "").startsWith("history."),
+        );
+        if (repairHistorySourced.length !== 0) {
+            throw new StateError(
+                `Case 10g: create and repair events must not surface as history-sourced decision items (got ${repairHistorySourced
+                    .map((item) => item.source)
+                    .join(", ")}).`,
+            );
         }
 
         // 10h. Ordinary update unchanged: task_type still rejected by ordinary
@@ -4310,6 +4598,9 @@ async function main() {
             "repair never accepts a target status outside the pre-execution/holding class",
         );
         // Restore-only repair (title only) succeeds and leaves status untouched.
+        const titleRestoreHistoryBefore = historySnapshot(
+            titleDegraded.task.task_id,
+        );
         repairCoordinationTask(
             coordinatorSessionID,
             titleDegraded.task.task_id,
@@ -4330,6 +4621,13 @@ async function main() {
         if (titleRestoredRead.task.title !== "Restored title") {
             throw new StateError("Case 10i: title must be restored.");
         }
+        // Destination contract: a non-status repair appends one event stamped
+        // with the unchanged persisted status.
+        expectHistoryDestination(
+            titleDegraded.task.task_id,
+            "Case 10i restore-only repair",
+            { before: titleRestoreHistoryBefore, event: "task_repaired", status: "ready" },
+        );
 
         // 10j. Non-core-only list-field degradation: a card degraded EXCLUSIVELY
         // via a list field (files_in_scope=[]) has NO repairable offender
@@ -4459,6 +4757,328 @@ async function main() {
                 `Case 10j: save-path backstop must NOT append a task_repaired history entry (found ${spuriousRepairedEntries.length}).`,
             );
         }
+
+        // 10k. Errata restage matrix — the dedicated ready -> staged transport
+        // (restageCoordinationTask) for a sound errata card. It is not the
+        // only sanctioned staged writer: the degraded-card repair has its
+        // own guarded staged-target branch, which this matrix does not
+        // exercise. Success and the idempotent staged -> staged refresh
+        // each append ONE task_restaged event stamped with the persisted
+        // destination; every refusal is ATOMIC (card file byte-identical,
+        // no history event). No lifecycle transition is invented: each
+        // fixture reaches its status through an existing writer or the
+        // raw-mutation helper above.
+        const restageFragmentA = "docs/release-notes/errata/fixture-a.md";
+        const restageFragmentB = "docs/release-notes/errata/fixture-b.md";
+        const errataCardPayload = (taskID, title) => ({
+            task_id: taskID,
+            title,
+            task_type: "implementation",
+            coordination_mode: "short",
+            primary_lane: "release",
+            files_in_scope: [`docs/release-notes/errata/${taskID}.md`],
+            success_criteria: ["Next release note carries the errata section."],
+            validation_plan: [
+                "Release ceremony inject-errata step reads the card.",
+            ],
+        });
+
+        // 10k-1. Invalid staged_path forms are refused before any write:
+        // missing value, POSIX-absolute, parent traversal, Windows
+        // drive-absolute, and UNC (each is an out-of-repo read at inject time).
+        const restageOk = saveCoordinationTask(
+            coordinatorSessionID,
+            errataCardPayload("errata-verify-restage", "Errata restage verifier card"),
+            { cwd: "/verification" },
+        );
+        createdTaskIDs.push(restageOk.task.task_id);
+        if (!restageOk.task.task_id.startsWith("errata-")) {
+            throw new StateError("Case 10k: expected the explicit errata-class task_id to persist.");
+        }
+        expectHistoryDestination(restageOk.task.task_id, "Case 10k create", {
+            before: [],
+            event: "task_created",
+            status: "ready",
+        });
+        for (const [label, payload, fragment] of [
+            ["missing staged_path", {}, "requires a staged_path"],
+            [
+                "POSIX-absolute staged_path",
+                { staged_path: "/abs/not/allowed.md" },
+                "repo-relative path without parent traversal",
+            ],
+            [
+                "parent-traversal staged_path",
+                { staged_path: "docs/../escape.md" },
+                "repo-relative path without parent traversal",
+            ],
+            [
+                "Windows drive-absolute staged_path",
+                { staged_path: "C:/outside.md" },
+                "repo-relative path without parent traversal",
+            ],
+            [
+                "UNC staged_path",
+                { staged_path: "\\\\server\\share\\x.md" },
+                "repo-relative path without parent traversal",
+            ],
+        ]) {
+            expectAtomicRefusal(
+                restageOk.task.task_id,
+                `Case 10k restage (${label})`,
+                () =>
+                    restageCoordinationTask(
+                        coordinatorSessionID,
+                        restageOk.task.task_id,
+                        payload,
+                        { cwd: "/verification" },
+                    ),
+                fragment,
+            );
+        }
+
+        // 10k-2. Success: ready -> staged with the caller's note on the event.
+        const restageOkHistoryBefore = historySnapshot(restageOk.task.task_id);
+        const restagedOk = restageCoordinationTask(
+            coordinatorSessionID,
+            restageOk.task.task_id,
+            {
+                staged_path: restageFragmentA,
+                note: "Staged by the registry verifier.",
+            },
+            { cwd: "/verification" },
+        );
+        if (restagedOk.task.status !== "staged") {
+            throw new StateError("Case 10k: expected restage to persist status staged.");
+        }
+        if (restagedOk.task.staged_path !== restageFragmentA) {
+            throw new StateError("Case 10k: expected restage to persist staged_path.");
+        }
+        const restagedOkEvent = expectHistoryDestination(
+            restageOk.task.task_id,
+            "Case 10k ready -> staged",
+            {
+                before: restageOkHistoryBefore,
+                event: "task_restaged",
+                status: "staged",
+            },
+        );
+        if (restagedOkEvent.note !== "Staged by the registry verifier.") {
+            throw new StateError("Case 10k: expected the caller's note on the task_restaged event.");
+        }
+
+        // 10k-3. Idempotent refresh: staged -> staged with a new fragment path
+        // appends a second destination-stamped event; the first is untouched.
+        const restageRefreshHistoryBefore = historySnapshot(
+            restageOk.task.task_id,
+        );
+        const restagedRefresh = restageCoordinationTask(
+            coordinatorSessionID,
+            restageOk.task.task_id,
+            { staged_path: restageFragmentB },
+            { cwd: "/verification" },
+        );
+        if (restagedRefresh.task.status !== "staged") {
+            throw new StateError("Case 10k: expected the staged refresh to keep status staged.");
+        }
+        if (restagedRefresh.task.staged_path !== restageFragmentB) {
+            throw new StateError("Case 10k: expected the staged refresh to persist the new staged_path.");
+        }
+        expectHistoryDestination(
+            restageOk.task.task_id,
+            "Case 10k staged -> staged refresh",
+            {
+                before: restageRefreshHistoryBefore,
+                event: "task_restaged",
+                status: "staged",
+            },
+        );
+
+        // 10k-4. Non-errata-class card: refused at the class boundary with a
+        // pointer at the ordinary lifecycle ops.
+        const restageNotErrata = saveCoordinationTask(
+            coordinatorSessionID,
+            errataCardPayload(
+                "verify-restage-not-errata",
+                "Ordinary card, never errata transport",
+            ),
+            { cwd: "/verification" },
+        );
+        createdTaskIDs.push(restageNotErrata.task.task_id);
+        expectAtomicRefusal(
+            restageNotErrata.task.task_id,
+            "Case 10k restage (non-errata class)",
+            () =>
+                restageCoordinationTask(
+                    coordinatorSessionID,
+                    restageNotErrata.task.task_id,
+                    { staged_path: restageFragmentA },
+                    { cwd: "/verification" },
+                ),
+            'is not an errata-class card (task_id must begin "errata-")',
+        );
+
+        // 10k-5. Draft source: refused (draft cannot jump to staged); the
+        // card then reaches ready through the ordinary ready writer and the
+        // SAME restage call succeeds.
+        const restageDraft = saveCoordinationTask(
+            coordinatorSessionID,
+            {
+                task_id: "errata-verify-restage-draft",
+                title: "Errata restage draft-source sentinel",
+                status: "draft",
+                task_type: "implementation",
+                coordination_mode: "short",
+                primary_lane: "release",
+                rough_scope: ["Draft errata card that has not been readied."],
+                open_questions: ["Which fragment will this erratum carry?"],
+                ready_criteria: ["Name the fragment path before staging."],
+                constraints: ["Do not stage from the draft itself."],
+                non_goals: ["No release side effects."],
+            },
+            { cwd: "/verification" },
+        );
+        createdTaskIDs.push(restageDraft.task.task_id);
+        expectAtomicRefusal(
+            restageDraft.task.task_id,
+            "Case 10k restage (draft source)",
+            () =>
+                restageCoordinationTask(
+                    coordinatorSessionID,
+                    restageDraft.task.task_id,
+                    { staged_path: restageFragmentA },
+                    { cwd: "/verification" },
+                ),
+            "is draft and cannot be staged for release inject-errata",
+        );
+        const restageDraftReadyPayload = {
+            files_in_scope: ["docs/release-notes/errata/errata-verify-restage-draft.md"],
+            success_criteria: ["Draft errata card promoted into ready."],
+            validation_plan: ["Restage the readied card."],
+            next_action: "Stage the readied card for release inject-errata.",
+        };
+        restageDraftReadyPayload.f3_design_readiness = {
+            ownership_hazards: [],
+            design_digest: computeTaskDesignDigest(
+                restageDraft.task,
+                restageDraftReadyPayload,
+            ),
+        };
+        const restageDraftHistoryBeforeReady = historySnapshot(
+            restageDraft.task.task_id,
+        );
+        const restageDraftReadied = readyCoordinationTask(
+            coordinatorSessionID,
+            restageDraft.task.task_id,
+            restageDraftReadyPayload,
+            { cwd: "/verification" },
+        );
+        if (restageDraftReadied.task.status !== "ready") {
+            throw new StateError("Case 10k: expected the draft errata card to become ready.");
+        }
+        expectHistoryDestination(
+            restageDraft.task.task_id,
+            "Case 10k errata draft -> ready",
+            {
+                before: restageDraftHistoryBeforeReady,
+                event: "task_readied",
+                status: "ready",
+            },
+        );
+        const restageDraftHistoryBeforeStaging = historySnapshot(
+            restageDraft.task.task_id,
+        );
+        const restageDraftStaged = restageCoordinationTask(
+            coordinatorSessionID,
+            restageDraft.task.task_id,
+            { staged_path: restageFragmentB },
+            { cwd: "/verification" },
+        );
+        if (restageDraftStaged.task.status !== "staged") {
+            throw new StateError("Case 10k: expected the readied errata card to restage.");
+        }
+        expectHistoryDestination(
+            restageDraft.task.task_id,
+            "Case 10k readied errata -> staged",
+            {
+                before: restageDraftHistoryBeforeStaging,
+                event: "task_restaged",
+                status: "staged",
+            },
+        );
+
+        // 10k-6. Protected lifecycle source: a stored `working` status (an
+        // execution status, never a staging source) is refused on the
+        // STORED value even though the fault-tolerant read projects the
+        // claim-less card as ready — the read projection is never a write
+        // authority. 10k-7. Degraded card: refused at the action boundary.
+        const restageWorking = saveCoordinationTask(
+            coordinatorSessionID,
+            errataCardPayload(
+                "errata-verify-restage-working",
+                "Errata restage protected-source sentinel",
+            ),
+            { cwd: "/verification" },
+        );
+        createdTaskIDs.push(restageWorking.task.task_id);
+        degradeCard(restageWorking.task.task_id, (data) => {
+            data.status = "working";
+        });
+        const restageWorkingRead = readCoordinationTask(
+            coordinatorSessionID,
+            restageWorking.task.task_id,
+            { cwd: "/verification" },
+        );
+        if (restageWorkingRead.degraded) {
+            throw new StateError("Case 10k: expected the stored-working fixture to be non-degraded.");
+        }
+        if (restageWorkingRead.task.status !== "ready") {
+            throw new StateError("Case 10k: expected the claim-less stored-working card to project as ready.");
+        }
+        expectAtomicRefusal(
+            restageWorking.task.task_id,
+            "Case 10k restage (stored working source)",
+            () =>
+                restageCoordinationTask(
+                    coordinatorSessionID,
+                    restageWorking.task.task_id,
+                    { staged_path: restageFragmentA },
+                    { cwd: "/verification" },
+                ),
+            "is working and cannot be staged for release inject-errata",
+        );
+        const restageDegraded = saveCoordinationTask(
+            coordinatorSessionID,
+            errataCardPayload(
+                "errata-verify-restage-degraded",
+                "Errata restage degraded sentinel",
+            ),
+            { cwd: "/verification" },
+        );
+        createdTaskIDs.push(restageDegraded.task.task_id);
+        degradeCard(restageDegraded.task.task_id, (data) => {
+            data.status = "bogus-status";
+        });
+        const restageDegradedRead = readCoordinationTask(
+            coordinatorSessionID,
+            restageDegraded.task.task_id,
+            { cwd: "/verification" },
+        );
+        if (!restageDegradedRead.degraded) {
+            throw new StateError("Case 10k: expected the status-corrupted errata card to be degraded.");
+        }
+        expectAtomicRefusal(
+            restageDegraded.task.task_id,
+            "Case 10k restage (degraded card)",
+            () =>
+                restageCoordinationTask(
+                    coordinatorSessionID,
+                    restageDegraded.task.task_id,
+                    { staged_path: restageFragmentA },
+                    { cwd: "/verification" },
+                ),
+            "is degraded",
+        );
 
         // ------------------------------------------------------------------
         // Case 10 (recovery re-scan): a degraded card repaired in place must

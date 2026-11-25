@@ -520,7 +520,27 @@ func corpusDigest(tree map[string][]byte) string {
 // the new bytes before this pin landed). Mirrored into the rendered twins
 // by the required make update. Same discipline: re-derived before
 // re-pinning, not a re-pin-to-absorb.
-const pinnedCorpusDigest = "969202a7149fe559377b4aa1a8d54c6b73e5e94003451a1230fdacd6cfbee1dc"
+// Re-derived again 2026-11-25 (eighteenth move; NOT content-only) for the
+// task-registry lifecycle history contract slice: (1) the state-lib.js hub
+// repair path now computes the persisted destination status once and
+// records it on both the card and the appended task_repaired history
+// event (block-bodied updater callback, no new imports or exports); (2)
+// the shipped verify-task-registry.js gained one named import,
+// restageCoordinationTask (own line, sorted after repoRoot), to run the
+// restage contract matrix through the public route, plus history
+// destination assertions (including the activate writer and the plain
+// save path's task_updated event with its refused status change) and
+// helper functions. Effects: the
+// verify-task-registry.js → state-lib.js ledger row gained one symbol and
+// its specifier moved from line 22 to line 23 (the 49-row golden ledger
+// row re-pinned in the same change); no new modules, edges, exports,
+// specifiers, or import spans otherwise. Counters and the hub's 74-export
+// surface re-derived IDENTICAL against the new bytes before this pin
+// landed (61/46/15, 49/0/5, 14/3/32, classes 5/3/15, reasons 14+1, ledger
+// 49; every non-pin gate green). Mirrored into the rendered twins by the
+// required make update. Same discipline: re-derived before re-pinning,
+// not a re-pin-to-absorb.
+const pinnedCorpusDigest = "ee49cfb49a7d379ba6cfe821a5041f13615d76aaf61f94cb429096a27554d826"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

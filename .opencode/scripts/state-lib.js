@@ -10069,47 +10069,61 @@ function repairDegradedCoordinationTaskCoreFields(actor, loaded, payload) {
     // updateCoordinationTask would re-enter this transaction's non-reentrant
     // per-task lock, and its absent-tolerant semantics are the resurrection
     // vector this locked boundary exists to close).
-    const saved = applyCoordinationTaskUpdateLocked(loaded.payload.task_id, (current) => ({
-        ...current,
-        task_type:
-            repairedTaskType !== null ? repairedTaskType : current.task_type,
-        status: repairedStatus !== null ? repairedStatus : current.status,
-        coordination_mode:
-            repairedCoordinationMode !== null
-                ? repairedCoordinationMode
-                : current.coordination_mode,
-        report_envelope:
-            repairedReportEnvelope !== null
-                ? repairedReportEnvelope
-                : current.report_envelope,
-        title: repairedTitle !== null ? repairedTitle : current.title,
-        primary_lane:
-            repairedPrimaryLane !== null
-                ? repairedPrimaryLane
-                : current.primary_lane,
-        // Transition-contract supplements (validated above): the staged
-        // fragment path on a staged-target repair, and the F3 envelope on
-        // a ready-target repair (persisted when supplied, mirroring
-        // readyCoordinationTask's envelope refresh).
-        staged_path:
-            targetStatus === "staged" && stagedPath
-                ? stagedPath
-                : current.staged_path,
-        f3_design_readiness:
-            payload.f3_design_readiness !== undefined
-                ? payload.f3_design_readiness
-                : current.f3_design_readiness,
-        history: [
-            ...(current.history || []),
-            {
-                at: isoZ(),
-                event: "task_repaired",
-                session_name: actor.session_name,
-                status: current.status,
-                note: `Repaired degraded core fields (${repairedFields.join(", ")}).`,
-            },
-        ],
-    }));
+    const saved = applyCoordinationTaskUpdateLocked(loaded.payload.task_id, (current) => {
+        // History records the DESTINATION status — the lifecycle-wide
+        // convention every status-changing writer follows (the event sits on
+        // the card that carries the persisted status, so the two must
+        // agree). `current.status` alone is the PRE-repair status as the
+        // fault-tolerant read projects it (an invalid stored status coerces
+        // to draft), which would stamp an event contradicting the card it
+        // is appended to. Derive the effective persisted status ONCE and
+        // use it for both the card body and the appended event. Earlier
+        // entries are carried verbatim (history is append-only) and no
+        // previous_status field is introduced.
+        const persistedStatus =
+            repairedStatus !== null ? repairedStatus : current.status;
+        return {
+            ...current,
+            task_type:
+                repairedTaskType !== null ? repairedTaskType : current.task_type,
+            status: persistedStatus,
+            coordination_mode:
+                repairedCoordinationMode !== null
+                    ? repairedCoordinationMode
+                    : current.coordination_mode,
+            report_envelope:
+                repairedReportEnvelope !== null
+                    ? repairedReportEnvelope
+                    : current.report_envelope,
+            title: repairedTitle !== null ? repairedTitle : current.title,
+            primary_lane:
+                repairedPrimaryLane !== null
+                    ? repairedPrimaryLane
+                    : current.primary_lane,
+            // Transition-contract supplements (validated above): the staged
+            // fragment path on a staged-target repair, and the F3 envelope on
+            // a ready-target repair (persisted when supplied, mirroring
+            // readyCoordinationTask's envelope refresh).
+            staged_path:
+                targetStatus === "staged" && stagedPath
+                    ? stagedPath
+                    : current.staged_path,
+            f3_design_readiness:
+                payload.f3_design_readiness !== undefined
+                    ? payload.f3_design_readiness
+                    : current.f3_design_readiness,
+            history: [
+                ...(current.history || []),
+                {
+                    at: isoZ(),
+                    event: "task_repaired",
+                    session_name: actor.session_name,
+                    status: persistedStatus,
+                    note: `Repaired degraded core fields (${repairedFields.join(", ")}).`,
+                },
+            ],
+        };
+    });
     return {
         ...actor,
         path: relativeToRepo(coordinationTaskPath(saved.task_id)),
