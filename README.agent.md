@@ -1377,12 +1377,11 @@ export default function transform({ context }) {
   process or OpenCode response, but that is NOT a promise that a running
   workflow can finish: a workflow stalls when its next step needs a new child
   dispatch. Nothing resumes by itself: the refused step has to be retried
-   after you disengage. The `engage` output and the refusal messages still
-   say "In-flight work is NOT affected.", and `status` still says "in-flight
-   work is unaffected"; read both as "nothing running is cancelled", not as
-   a finish guarantee.
-   Covered seams (refused when engaged): coordination task activation
-   (`ready`->`working` only), bgshell
+  after you disengage. The `engage` output and the refusal messages still
+  say "In-flight work is NOT affected.", and `status` still says "in-flight
+  work is unaffected"; read both as "nothing running is cancelled", not as
+  a finish guarantee. Covered seams (refused when engaged): coordination
+  task activation (`ready`->`working` only), bgshell
   **launch + resume** (NEW spawn only; the stop/SIGTERM path is deliberately
   untouched), OpenCode TaskTool dispatch (`@subagent` / new child task — the
   plugin blocks ONLY `tool:"task"`, never a blanket `tool.execute.before`), and

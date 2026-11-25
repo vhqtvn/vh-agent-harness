@@ -312,8 +312,9 @@ numeric line anchors in the original text have drifted.
   module (`formatRefusal`) and in the bgshell port (`pause_refuse`), and the
   `engage` output of the CLI verb, still say "In-flight work is NOT
   affected."; its `status` output still says "in-flight work is unaffected".
-  Read both as "nothing running is cancelled", not as a finish guarantee. The
-  Go and JS tests pin those strings, so aligning them is a separate change.
+  Read both as "nothing running is cancelled", not as a finish guarantee. Go
+  tests pin the CLI strings and a JS test pins the `formatRefusal` string, so
+  aligning them is a separate change.
 - **Chat-event caveat and evidence.** A command typed as ordinary chat text,
   instead of dispatched as a real command, never reaches the plugin. Live
   evidence covers headless runs only (`opencode run --command`, OpenCode
