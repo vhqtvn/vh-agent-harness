@@ -1125,9 +1125,9 @@ func assertPauseDisengageRefusesEmptyDirectory(t *testing.T, fx pauseFixture) {
 
 // A present-but-malformed run-shape makes project-root resolution fail. Every
 // verb must surface that error and write nothing. This is the behaviour the
-// status help describes when it says status exits non-zero only when the
-// harness project root cannot be resolved (the earlier "Exits 0 in all cases"
-// wording was wrong about this case and has been corrected; the semantics it
+// status help describes when it says status exits non-zero when the harness
+// project root cannot be resolved (the earlier "Exits 0 in all cases" wording
+// was wrong about this case and has been corrected; the semantics it
 // misdescribed are unchanged and pinned here).
 func TestPauseMalformedRunShape_ErrorsEveryVerbAndWritesNothing(t *testing.T) {
 	fx := newPauseFixture(t)
@@ -1452,7 +1452,11 @@ func TestPauseHelp_StatesTheContractAsImplemented(t *testing.T) {
 		"names match exactly and are case-sensitive",
 		// Scope: one checkout, the state-root override, no auto-engagement.
 		"OPENCODE_STATE_ROOT",
+		"linked git worktrees included",
 		"there is no auto-engagement",
+		// The override applies only inside a harness install.
+		"locate the harness install from the current directory first",
+		"without consulting the override",
 	} {
 		if !strings.Contains(long, want) {
 			t.Errorf("long help must state %q", want)
@@ -1477,7 +1481,12 @@ func TestPauseHelp_CarriesNoOverclaims(t *testing.T) {
 	if strings.Contains(status, "Exits 0 in all cases") {
 		t.Errorf("status help must not claim %q: status exits non-zero when the project root cannot be resolved", "Exits 0 in all cases")
 	}
-	for _, want := range []string{"Exits 0", "Exits non-zero", "malformed run-shape.yml", "degraded"} {
+	// Usage errors exit non-zero too, so the non-zero exit is not reserved
+	// for a root that cannot be resolved.
+	if strings.Contains(status, "Exits non-zero only") {
+		t.Error("status help must not reserve the non-zero exit for root-resolution failures: a usage error exits non-zero as well")
+	}
+	for _, want := range []string{"Exits 0", "Exits non-zero", "malformed run-shape.yml", "degraded", "usage error"} {
 		if !strings.Contains(status, want) {
 			t.Errorf("status help must state %q", want)
 		}
@@ -1522,8 +1531,9 @@ func TestPauseCommandMetadata(t *testing.T) {
 // seam main() uses: Execute() turns whatever rootCmd.Execute() returns into
 // os.Exit(exitCodeFromError(err)). Status exits 0 whenever a state can be
 // reported — engaged, disengaged, degraded, or no installation — and non-zero
-// only when the harness project root cannot be resolved. Every row runs inside
-// the fixture; no row can reach a real state root (see FIXTURE ISOLATION).
+// when the harness project root cannot be resolved, or for a usage error like
+// any other command. Every row runs inside the fixture; no row can reach a
+// real state root (see FIXTURE ISOLATION).
 func TestPauseExitCode_ThroughTheRealCommandTree(t *testing.T) {
 	type row struct {
 		name string
@@ -1599,6 +1609,76 @@ func TestPauseExitCode_ThroughTheRealCommandTree(t *testing.T) {
 			assertNoSentinelUnder(t, fx.root)
 		}
 	})
+
+	// Usage errors exit non-zero like any other command's: the non-zero exit
+	// is not reserved for a root that cannot be resolved (the status help
+	// says so).
+	t.Run("usage errors exit non-zero and write nothing", func(t *testing.T) {
+		fx := newPauseFixture(t)
+		for _, args := range [][]string{{"status", "stray"}, {"disengage", "stray"}, {"status", "--bogus"}, {"bogus-subcommand"}} {
+			label := "pause-new-work " + strings.Join(args, " ")
+			out, err := runPauseVerb(t, fx, args...)
+			if got := exitCodeFromError(err); got == 0 {
+				t.Errorf("%s: exit code 0, want non-zero for a usage error:\n%s", label, out)
+			}
+			if _, statErr := os.Stat(fx.sentinel); !os.IsNotExist(statErr) {
+				t.Errorf("%s: a usage error must not create the sentinel (err=%v)", label, statErr)
+			}
+		}
+	})
+}
+
+// CHARACTERIZATION, not endorsement. The override relocates the sentinel only
+// INSIDE a harness install: every verb locates the install from the current
+// directory first and returns before OPENCODE_STATE_ROOT is consulted. Run
+// outside any install, status therefore reports "disengaged" while the
+// sentinel at the override root is engaged, disengage leaves that sentinel in
+// place, and engage errors. The help says so. Whether the verbs should consult
+// the override without an install is a separate decision; if it is ever taken,
+// this test and the help move together.
+func TestPauseOverride_IsNotConsultedOutsideAnyInstall(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "shared-state")
+	sharedSentinel := filepath.Join(shared, pauseSentinelFilename)
+	const body = `{"engaged_at":"2026-11-25T09:00:00Z","reason":"shared"}` + "\n"
+	if err := os.MkdirAll(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sharedSentinel, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENCODE_STATE_ROOT", shared)
+	runWithCwd(t, dir, func() {
+		if root, err := pauseProjectRoot(); err != nil || root != "" {
+			t.Skipf("cwd %s resolves to a harness install (%q, err=%v): no install-free cwd is available here", dir, root, err)
+		}
+		out, err := executeCapture(t, []string{"pause-new-work", "status"})
+		if err != nil {
+			t.Fatalf("status outside any install: %v", err)
+		}
+		if want := "disengaged\n  (no harness installation found in this directory or any parent)\n"; !strings.Contains(out, want) {
+			t.Errorf("status outside any install must report %q, got:\n%s", want, out)
+		}
+		if strings.Contains(out, "engaged (DEGRADED)") || strings.Contains(out, "state:    engaged\n") {
+			t.Errorf("status outside any install must not report the override sentinel as engaged, got:\n%s", out)
+		}
+
+		out, err = executeCapture(t, []string{"pause-new-work", "disengage"})
+		if err != nil {
+			t.Fatalf("disengage outside any install: %v", err)
+		}
+		if want := "disengaged\n  (no harness installation found; nothing to remove)\n"; !strings.Contains(out, want) {
+			t.Errorf("disengage outside any install must report %q, got:\n%s", want, out)
+		}
+
+		out, err = executeCapture(t, []string{"pause-new-work", "engage", "x"})
+		if err == nil {
+			t.Errorf("engage outside any install must error, got:\n%s", out)
+		}
+	})
+	if got, readErr := os.ReadFile(sharedSentinel); readErr != nil || string(got) != body {
+		t.Errorf("the override sentinel must be left untouched outside any install (err=%v, body=%q)", readErr, got)
+	}
 }
 
 // runPauseVerb runs `vh-agent-harness pause-new-work <args...>` through the

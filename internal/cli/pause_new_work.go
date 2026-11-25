@@ -87,9 +87,13 @@ forbid in-flight continuation), and /write-task (it creates candidate transport
 and does not begin execution).
 
 Not covered: processes started outside bgshell, and other checkouts (one
-sentinel per checkout unless OPENCODE_STATE_ROOT points them at one shared
-state root). Engage and disengage are operator-driven only; there is no
-auto-engagement.
+sentinel per checkout, linked git worktrees included, unless
+OPENCODE_STATE_ROOT points them at one shared state root). These verbs locate
+the harness install from the current directory first and apply
+OPENCODE_STATE_ROOT only inside one: outside any install, engage errors, while
+status and disengage report disengaged without consulting the override, even
+if a sentinel exists at the override root. Engage and disengage are
+operator-driven only; there is no auto-engagement.
 
 Subcommands:
   engage [reason]    write the sentinel; refuse covered new child dispatch
@@ -106,7 +110,8 @@ var pauseEngageCmd = &cobra.Command{
 	Short: "Engage the pause on new work (write the sentinel)",
 	Long: `Engage the repo-scoped pause on new work.
 
-Writes the sentinel file under .opencode/state/. Covered dispatch seams will
+Writes the sentinel file under .opencode/state/ (or under OPENCODE_STATE_ROOT
+when it is set). Covered dispatch seams will
 refuse new child dispatch with a clear message. Nothing running is cancelled,
 but a workflow whose next step needs a new child dispatch stalls until you
 disengage. An optional reason string is stored as advisory metadata in the
@@ -122,9 +127,11 @@ var pauseStatusCmd = &cobra.Command{
 
 Exits 0 whenever the state can be reported: engaged, disengaged, degraded (the
 sentinel could not be read cleanly, so the pause counts as engaged), or no
-harness installation found. Exits non-zero only when the state cannot be
+harness installation found. Exits non-zero when the state cannot be
 determined because the harness project root cannot be resolved, for example
-from a malformed run-shape.yml; the sentinel is neither read nor written then.`,
+from a malformed run-shape.yml; the sentinel is neither read nor written then.
+A usage error (an unknown flag or a stray argument) also exits non-zero, as for
+any command.`,
 	Args: cobra.NoArgs,
 	RunE: runPauseStatus,
 }
