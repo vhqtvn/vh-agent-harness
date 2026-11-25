@@ -68,7 +68,10 @@ Caveats worth reporting when asked: the pause covers one checkout, and linked
 git worktrees are not covered unless `OPENCODE_STATE_ROOT` points them at one
 shared state root; processes started outside bgshell are not covered; it is
 not a single-writer lock, a reservation, a drain, or a quiescence guarantee,
-so ordinary writes by running work continue. A dispatch command typed as
+so ordinary writes by running work continue. The `engage` output and the
+refusal messages still say "In-flight work is NOT affected.", and `status`
+still says "in-flight work is unaffected"; report both as "nothing running
+is cancelled", not as a finish guarantee. A dispatch command typed as
 ordinary chat text, instead of dispatched as a real command, never reaches the
 plugin.
 

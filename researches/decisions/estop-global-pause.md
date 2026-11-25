@@ -308,6 +308,12 @@ numeric line anchors in the original text have drifted.
   not on the denylist (they are admitted by name). The pause is not a
   single-writer lock, not a reservation, not a drain, and not a quiescence
   guarantee: ordinary writes by running work continue.
+- **Runtime wording, not yet aligned.** The refusal text in the contract
+  module (`formatRefusal`) and in the bgshell port (`pause_refuse`), and the
+  `engage` output of the CLI verb, still say "In-flight work is NOT
+  affected."; its `status` output still says "in-flight work is unaffected".
+  Read both as "nothing running is cancelled", not as a finish guarantee. The
+  Go and JS tests pin those strings, so aligning them is a separate change.
 - **Chat-event caveat and evidence.** A command typed as ordinary chat text,
   instead of dispatched as a real command, never reaches the plugin. Live
   evidence covers headless runs only (`opencode run --command`, OpenCode
@@ -335,7 +341,7 @@ numeric line anchors in the original text have drifted.
 | `state-lib.js:1560-1572` | `normalizeCoordinationTaskRecord` in the same file |
 | `drift.go:137-142` | `managedSubtreesToSkip` in `internal/drift/drift.go` |
 | `bgshell_job.py:371-399` and `:383-394` | `command_stop` in `templates/core/.opencode/skills/bgshell-job/scripts/bgshell_job.py` |
-| `bgshell_job.py:191-206` | the job-state table in the same file (not re-verified for this correction) |
+| `bgshell_job.py:191-206` | `FINAL_STATES` and `ACTIVE_STATES` at the top of the same file, and `compute_state` in it, which derives `stopped` and `interrupted` |
 | `refs/hermes-agent` and `refs/opencode` | gitignored transport (not re-verified for this correction) |
 
 ### Regression matrix (2026-11-25)
