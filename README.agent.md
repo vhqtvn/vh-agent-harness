@@ -1372,37 +1372,80 @@ export default function transform({ context }) {
   REFUSE new-work admissions with a clear message. **Naming is load-bearing: this
   is NOT a global pause, NOT an abort/kill switch, and NOT an agent-loop
   interlock** — it pauses only NEW work across the enumerated dispatch
-  entrypoints. Covered seams (refused when engaged): coordination task
-  activation (`ready`->`working`), bgshell **launch + resume** (NEW spawn only;
-  the stop/SIGTERM path is deliberately untouched), OpenCode TaskTool dispatch
-  (  `@subagent` / new child task), and the dispatch commands `/implement`
-  `/implement-goal` `/research` `/solution-brief` `/deep-research` (the "begin
-  new delegated work" class; `/deep-research` ships via the
-  native-deep-research-pilot overlay pack — in repos without that pack the
-  blocklist entry is inert). **In-flight work is NEVER affected:** engaging
-  sends no signal
-  and cancels no running process or OpenCode response; existing child work may
-  complete and report; and `working`->`working` task resume/reclaim/takeover
-  (continuation, not new dispatch) stays available — only the `ready`->`working`
-  activation is gated. Deliberately NOT blocked (so
-  status/closeout/recovery/drafting/continuation stay reachable while engaged):
-  ordinary chat, diagnostic tools, ordinary non-dispatch tool calls by an
-  in-flight root turn (the plugin blocks ONLY `tool:"task"`, never a blanket
-  `tool.execute.before`), `/resume-task` (it is BOTH a new-dispatch AND a
+  entrypoints. **While engaged, the pause refuses every new child dispatch made
+  through a covered seam.** Engaging sends no signal and cancels no running
+  process or OpenCode response, but that is NOT a promise that a running
+  workflow can finish: a workflow stalls when its next step needs a new child
+  dispatch. Nothing resumes by itself: the refused step has to be retried
+  after you disengage. Covered seams (refused when
+  engaged): coordination task activation (`ready`->`working` only), bgshell
+  **launch + resume** (NEW spawn only; the stop/SIGTERM path is deliberately
+  untouched), OpenCode TaskTool dispatch (`@subagent` / new child task — the
+  plugin blocks ONLY `tool:"task"`, never a blanket `tool.execute.before`), and
+  the dispatch commands `/implement` `/implement-goal` `/research`
+  `/solution-brief` `/deep-research` (the "begin new delegated work" class;
+  names match exactly and are case-sensitive; the list is
+  `PAUSE_BLOCKED_DISPATCH_COMMANDS` in `.opencode/scripts/pause-new-work.js`;
+  `/deep-research` ships via the native-deep-research-pilot overlay pack — in
+  repos without that pack the blocklist entry is inert). **Commands that still
+  fail while engaged:** a command that runs by spawning a child task
+  (`subtask: true` in its command frontmatter — the way to re-derive this
+  list) is admitted by name, because it is not one of the five, and is then
+  refused when it dispatches its child. Current list: `task-list`,
+  `commit-review`, `ship-review`, `checkpoint-open`, `docs-sync`, `read-files`,
+  `repo-map`, `plans`, `adopt-plan`, `approve-plan`, `backlog-cleanup`,
+  `workstream-open`, `session-name`, `task-contract-open`. **Commits:** a
+  session that has not yet handed off to `committer` cannot start that
+  hand-off while paused. Work already dispatched is not cancelled, but the
+  same rule applies to its next step: a running `committer` must delegate to
+  `commit-reviewer` before it commits, and that reviewer dispatches its own
+  cascade leaves, so the hand-off stalls whenever its next such dispatch has
+  not already happened. No review or commit gate is relaxed. **Task cards:**
+  `normalizeCoordinationTaskRecord` reads a `working` card as `ready` when it
+  has no recoverable owner. Two repairs run first: a sole historical session
+  alias becomes the active owner, and a missing claim time is borrowed from
+  `updated_at`, then `created_at`. If an owner or a claim time is still
+  missing, the card becomes `ready` and `activateCoordinationTask` refuses it
+  as new dispatch. A `working`->`working` resume, or a forced takeover, of a
+  card that is still `working` after normalization (valid owner and claim
+  time) is continuation and is not gated. Deliberately NOT blocked at the
+  command seam: ordinary chat, diagnostic tools, ordinary non-dispatch tool
+  calls by a running turn, `/resume-task` (it is BOTH a new-dispatch AND a
   continuation entry point — the precise `ready`->`working` gate in
-  `activateCoordinationTask` is the seam, so blanket-blocking the command would
-  forbid in-flight continuation), and all state/utility/diagnosis/review/
-  planning commands (including `/write-task`, which creates candidate transport
-  and does not begin execution). The sentinel contract is ONE shared state table
-  (absent=disengaged; present=engaged; malformed/unreadable=engaged fail-safe;
-  indeterminate FS failure=engaged+degraded) implemented identically by the JS
-  contract module (`.opencode/scripts/pause-new-work.js`), the OpenCode plugin
-  (`.opencode/plugins/pause-new-work.js`), and the Python bgshell port. There is
-  **NO auto-engagement in this slice** — a watchdog/auto-detection layer is
-  explicitly deferred; engage/disengage are operator-driven only. The slash
-  command `/pause-new-work {engage|status|disengage}` is the OpenCode-side UX
-  (it shells to the CLI verb). The sentinel lives under the drift-exempt
-  `.opencode/state/` subtree, so creating/removing it never trips managed-drift.
+  `activateCoordinationTask` is the seam, so a `ready` card is refused while a
+  `working` card resumes), and `/write-task` (which creates candidate
+  transport and does not begin execution). **Scope:** one sentinel per checkout
+  by default; linked git worktrees are not covered (each has its own
+  untracked `.opencode/state/`). Setting `OPENCODE_STATE_ROOT` points the JS
+  consumers, the bgshell port and the CLI verbs at one shared state root (the
+  CLI verbs locate the harness install from the current directory first and
+  apply the override only inside one; outside any install, `engage` errors and
+  `status`/`disengage` report disengaged without consulting it). **Not
+  covered:** processes started outside bgshell, and commands that are not on
+  the denylist (they are admitted by name). **Evidence:** a command typed as
+  ordinary chat text, instead of dispatched as a real command, never reaches
+  the plugin. Live evidence covers headless runs only (`opencode run
+  --command`, 2026-11-23: `/deep-research` refused at the command seam;
+  `/task-list` admitted there and then refused at the TaskTool seam — see
+  `docs/checkpoints/2026-11-15-restudy-resolve-now-retirement-carrier.md`,
+  entry `defer-018-pause-new-work-live-opencode-plugin-validation`);
+  the other 13 commands rest on the same mechanism and on tests, and the
+  interactive TUI path is unverified. **What the pause is not:** not a
+  single-writer lock, not a reservation, not a drain, and not a quiescence
+  guarantee — ordinary writes by running work continue. The sentinel contract
+  is ONE shared state table (absent=disengaged; present=engaged;
+  malformed/unreadable=engaged fail-safe; indeterminate FS
+  failure=engaged+degraded) implemented identically by the JS contract module
+  (`.opencode/scripts/pause-new-work.js`), the OpenCode plugin
+  (`.opencode/plugins/pause-new-work.js`), and the Python bgshell port.
+  **There is NO auto-engagement:** a watchdog/auto-detection layer is declined
+  and closed (same checkpoint, entry
+  `defer-016-pause-new-work-watchdog-auto-engagement`), and engage/disengage
+  are operator-driven only. The slash command
+  `/pause-new-work {engage|status|disengage}` is the OpenCode-side UX (it
+  shells to the CLI verb). The sentinel lives under the drift-exempt
+  `.opencode/state/` subtree, so creating/removing it never trips
+  managed-drift.
 
 ### Refresh & migration
 

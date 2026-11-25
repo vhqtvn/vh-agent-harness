@@ -8,6 +8,11 @@ source-basis: refs/hermes-agent @ 005421d888a40865cc61d143ff77efd87a037a1e (giti
 
 # Bounded Repo-Scoped Pause on New Work — Decision Memo
 
+> **Current contract (2026-11-25 correction).** The sections below are the
+> 2026-08 decision record and are kept as history. Where they disagree with
+> current behaviour, the section "Current contract (2026-11-25 correction)" at
+> the end of this memo is authoritative.
+
 ## Decision statement
 
 Implement a **bounded repo-scoped pause on new work across enumerated harness and OpenCode dispatch entrypoints** — explicitly NOT "global ESTOP," NOT "pause every agent," NOT an agent-loop interlock, and NOT an abort/kill switch. Engaging the pause holds back new dispatch (subagent spawn, background-job launch, coordinator/cron tick) without killing in-flight work. It is a resumable circuit breaker, honestly named `pause-new-work`. This gives the operator a one-action lever for the runaway-turn / stranded-work / token-loop failure class that saturates the dogfood opencode history.
@@ -221,3 +226,121 @@ write; see session handoff).
 This was implemented as `ad5f2e16` on main (reachable) "pause on new work". The slice shipped the ESTOP helper, the 3 gate seams (JS `activateCoordinationTask`, Python `bgshell_job.py` pre-spawn, OpenCode plugin `tool.execute.before` TaskTool + 4-command dispatch interception), and the `pause-new-work` CLI command.
 
 Behavioral-closure proven: engaged sentinel refuses covered new-work admissions while in-flight work is untouched (16/16 JS tests + 10/10 Go tests + live e2e CLI).
+
+## Current contract (2026-11-25 correction)
+
+This section records what the implemented pause does, re-derived from source on
+2026-11-25. It supersedes the statements it names; the sections above stay as
+the 2026-08 record. References are by function, export and section name: the
+numeric line anchors in the original text have drifted.
+
+### What the pause does
+
+- **Every new child dispatch is refused (decision O1).** While engaged, the
+  pause refuses every new child dispatch through a covered seam. It cancels
+  nothing that is running, but it does not guarantee that a running workflow
+  can finish: a workflow stalls when its next step needs a new child dispatch.
+  Nothing resumes by itself: a refusal is an error at the seam, not a queue,
+  so the refused step has to be retried after disengagement. This corrects
+  "In-flight work is NEVER killed by the pause — it finishes or is interrupted
+  separately" in [Recommendation](#recommendation) item 3, and qualifies the
+  "Auto-resume on disengage" of item 6.
+- **Covered seams.** Coordination task activation (`ready`->`working` only) in
+  `activateCoordinationTask` (`templates/core/.opencode/scripts/state-lib.js`);
+  bgshell launch and resume in `command_launch` and `command_resume`
+  (`templates/core/.opencode/skills/bgshell-job/scripts/bgshell_job.py`); and
+  the OpenCode plugin (`templates/core/.opencode/plugins/pause-new-work.js`) at
+  `tool.execute.before` (TaskTool, `input.tool === "task"`) and
+  `command.execute.before` (dispatch commands). The contract module
+  `templates/core/.opencode/scripts/pause-new-work.js` plus those three
+  consumers are the whole set of gates that read the sentinel; there is no
+  cron-tick seam.
+- **Denylist.** `PAUSE_BLOCKED_DISPATCH_COMMANDS` holds five names:
+  `implement`, `implement-goal`, `research`, `solution-brief` and
+  `deep-research` (the fifth was added in `097b133`). `isBlockedDispatchCommand`
+  trims, strips leading slashes, and then matches exactly and
+  case-sensitively. This corrects "4-command dispatch interception" in
+  [Recommendation](#recommendation) item 3 and in
+  [Promotion targets](#promotion-targets-implemented).
+- **Commands that still fail.** A command that runs by spawning a child task
+  (`subtask: true` in its command frontmatter — the way to re-derive the
+  list) is admitted by name and then refused when it dispatches its child.
+  Current list: `task-list`, `commit-review`, `ship-review`, `checkpoint-open`,
+  `docs-sync`, `read-files`, `repo-map`, `plans`, `adopt-plan`, `approve-plan`,
+  `backlog-cleanup`, `workstream-open`, `session-name`, `task-contract-open`.
+  This corrects "closeout/status/recovery commands (command-name whitelist)"
+  in [Recommendation](#recommendation) item 4: the command seam is a denylist,
+  not a whitelist.
+- **Commits.** A session that has not yet handed off to `committer` cannot
+  start that hand-off while paused. A committer already running must delegate
+  to `commit-reviewer` before it commits ("Never commit without review" in
+  `templates/core/.opencode/agents/committer.md`), and that reviewer dispatches
+  its own cascade leaves (`templates/core/.opencode/agents/commit-reviewer.md`),
+  so the hand-off stalls whenever its next such dispatch has not already
+  happened. No review or commit gate is relaxed.
+- **Task cards, in both directions.** `normalizeCoordinationTaskRecord`
+  (`templates/core/.opencode/scripts/state-lib.js`) reads a `working` card as
+  `ready` when it has no recoverable owner. Two repairs run first: a sole
+  historical session alias becomes the active owner, and a missing claim time
+  is borrowed from `updated_at`, then `created_at`. If an owner or a claim
+  time is still missing, the card becomes `ready` and
+  `activateCoordinationTask` refuses it as new dispatch. A `working`->`working`
+  resume, or a forced takeover, of a card that is still `working` after
+  normalization (valid owner and claim time) is continuation and is not gated:
+  the pause check in `activateCoordinationTask` runs only for a `ready` card,
+  and the takeover guard is skipped when `forceTakeover` is set. This refines
+  the ownerless `working` finding in [Findings](#findings).
+- **Scope.** One sentinel per checkout by default. The sentinel is
+  `<stateRoot>/pause-new-work.json`, where `stateRoot` is
+  `OPENCODE_STATE_ROOT` when that is set and `<repo>/.opencode/state`
+  otherwise (`stateRoot` and `sentinelPath` in the contract module;
+  `pause_sentinel_path` in the bgshell port; `pauseStateRoot` in
+  `internal/cli/pause_new_work.go`). `.opencode/state/` is gitignored, so
+  linked git worktrees are not covered: each has its own, normally absent,
+  sentinel. The CLI verbs locate the harness install from the current
+  directory first and apply `OPENCODE_STATE_ROOT` only inside one; outside
+  any install, `engage` errors and `status` and `disengage` report disengaged
+  without consulting the override. This closes the "Sentinel location"
+  question in [Risks / open-questions](#risks--open-questions): the file is
+  `pause-new-work.json`, not `ESTOP` or `PAUSE_NEW_WORK`, and one sentinel
+  covers task-card activation as well as the other seams.
+- **Not covered.** Processes started outside bgshell, and commands that are
+  not on the denylist (they are admitted by name). The pause is not a
+  single-writer lock, not a reservation, not a drain, and not a quiescence
+  guarantee: ordinary writes by running work continue.
+- **Chat-event caveat and evidence.** A command typed as ordinary chat text,
+  instead of dispatched as a real command, never reaches the plugin. Live
+  evidence covers headless runs only (`opencode run --command`, OpenCode
+  1.19.6, 2026-11-23: `/deep-research` refused at the command seam;
+  `/task-list` admitted there and then refused at the TaskTool seam). The
+  other 13 commands rest on the same mechanism and on tests, and the
+  interactive TUI path is unverified. This updates "Live OpenCode Runtime
+  Execution" in [Risks / open-questions](#risks--open-questions); the
+  "This-harness posture" section describes the harness before the pause
+  existed.
+- **Auto-engagement is declined and closed.** Engage and disengage are
+  operator-driven only. The watchdog layer that [Risks /
+  open-questions](#risks--open-questions) calls "a later, separately-authorized
+  layer" was declined and closed by operator ratification on 2026-11-19
+  (`docs/checkpoints/2026-11-15-restudy-resolve-now-retirement-carrier.md`,
+  entry `defer-016-pause-new-work-watchdog-auto-engagement`). The live receipt
+  is recorded in the same checkpoint, entry
+  `defer-018-pause-new-work-live-opencode-plugin-validation`.
+
+### Stale anchors and their durable references
+
+| Anchor in the text above | Durable reference |
+| --- | --- |
+| `activateCoordinationTask @ state-lib.js:6137-6255` and the brief's `5961-6044` | `activateCoordinationTask` in `templates/core/.opencode/scripts/state-lib.js`; the pause check is the `ready`-only block at the top of the function |
+| `state-lib.js:1560-1572` | `normalizeCoordinationTaskRecord` in the same file |
+| `drift.go:137-142` | `managedSubtreesToSkip` in `internal/drift/drift.go` |
+| `bgshell_job.py:371-399` and `:383-394` | `command_stop` in `templates/core/.opencode/skills/bgshell-job/scripts/bgshell_job.py` |
+| `bgshell_job.py:191-206` | the job-state table in the same file (not re-verified for this correction) |
+| `refs/hermes-agent` and `refs/opencode` | gitignored transport (not re-verified for this correction) |
+
+### Regression matrix (2026-11-25)
+
+`tests/scripts/pause-new-work.test.js` pins the denylist, exact and
+case-sensitive matching, command metadata, downstream TaskTool refusal and the
+rendered `subtask: true` inventory. `go test ./internal/cli/ -run TestPause`
+pins the CLI help, the exit semantics and the sentinel behaviour.
