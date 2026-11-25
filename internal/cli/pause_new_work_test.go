@@ -42,11 +42,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	corpus "github.com/vhqtvn/vh-agent-harness"
 )
 
 const pauseRunShapeFixture = "runtime:\n  backend: host-shell\n"
@@ -1121,9 +1124,11 @@ func assertPauseDisengageRefusesEmptyDirectory(t *testing.T, fx pauseFixture) {
 // === broken / absent install =================================================
 
 // A present-but-malformed run-shape makes project-root resolution fail. Every
-// verb must surface that error and write nothing. (The status help text
-// promises "Exits 0 in all cases"; the wording is slice 2's to correct — this
-// test pins the actual error semantics it must preserve.)
+// verb must surface that error and write nothing. This is the behaviour the
+// status help describes when it says status exits non-zero only when the
+// harness project root cannot be resolved (the earlier "Exits 0 in all cases"
+// wording was wrong about this case and has been corrected; the semantics it
+// misdescribed are unchanged and pinned here).
 func TestPauseMalformedRunShape_ErrorsEveryVerbAndWritesNothing(t *testing.T) {
 	fx := newPauseFixture(t)
 	rsPath := filepath.Join(fx.root, ".vh-agent-harness", "run-shape.yml")
@@ -1347,4 +1352,287 @@ func TestPauseSymlink_EngageThroughLinkOverwritesTarget(t *testing.T) {
 			t.Errorf("engage through a link: want the target overwritten, got %v", meta)
 		}
 	})
+}
+
+// === contract wording + command metadata ====================================
+//
+// The pause contract is stated on several surfaces that must not drift apart:
+// the JS contract module (the authority for what is blocked), the Go --help
+// text (the operator UX), and the cobra command metadata. The Go help omitted
+// /deep-research from the denylist and promised that status "exits 0 in all
+// cases" for as long as nothing compared those surfaces. The tests below pin
+// the Go side against the JS authority, against the statements the contract
+// makes, and against the behaviour the verbs already had.
+
+// pauseHelpDispatchCommands returns the command names named by the "dispatch
+// commands" bullet of the pause-new-work long help, in the order written. That
+// bullet is the only place the help states the denylist, so it is the only
+// place these tests look.
+func pauseHelpDispatchCommands(long string) []string {
+	var names []string
+	inBullet := false
+	token := regexp.MustCompile(`(?:^|\s)/([a-z][a-z0-9-]*)`)
+	for _, line := range strings.Split(long, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "- the dispatch commands ") {
+			inBullet = true
+		} else if inBullet && (trimmed == "" || strings.HasPrefix(trimmed, "- ")) {
+			inBullet = false
+		}
+		if inBullet {
+			for _, m := range token.FindAllStringSubmatch(line, -1) {
+				names = append(names, m[1])
+			}
+		}
+	}
+	return names
+}
+
+// jsContractBlockedCommands reads the denylist out of the embedded JS contract
+// module, which is what the plugin actually enforces. Reading the real array
+// (rather than a copy kept in this test) is what keeps the Go help and the
+// plugin from drifting apart unnoticed.
+func jsContractBlockedCommands(t *testing.T) []string {
+	t.Helper()
+	src, err := fs.ReadFile(corpus.CoreFS, corpus.CoreDir+"/.opencode/scripts/pause-new-work.js")
+	if err != nil {
+		t.Fatalf("read the embedded JS contract: %v", err)
+	}
+	const startMarker = "PAUSE_BLOCKED_DISPATCH_COMMANDS = Object.freeze(["
+	start := strings.Index(string(src), startMarker)
+	if start < 0 {
+		t.Fatalf("the embedded JS contract no longer declares %q", startMarker)
+	}
+	rest := string(src)[start+len(startMarker):]
+	end := strings.Index(rest, "]);")
+	if end < 0 {
+		t.Fatalf("the embedded JS denylist array is not closed")
+	}
+	var names []string
+	for _, m := range regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(rest[:end], -1) {
+		names = append(names, m[1])
+	}
+	if len(names) == 0 {
+		t.Fatalf("the embedded JS denylist is empty")
+	}
+	return names
+}
+
+// squash folds whitespace runs to single spaces so an assertion is independent
+// of where the help text happens to wrap a line.
+func squash(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// The help must name all five blocked dispatch commands, exactly the five the
+// JS contract freezes, and nothing else.
+func TestPauseHelp_NamesExactlyTheBlockedDispatchCommands(t *testing.T) {
+	want := []string{"implement", "implement-goal", "research", "solution-brief", "deep-research"}
+	if got := jsContractBlockedCommands(t); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("JS denylist: want %q, got %q", want, got)
+	}
+	if got := pauseHelpDispatchCommands(pauseNewWorkCmd.Long); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("long help 'dispatch commands' bullet: want exactly %q, got %q", want, got)
+	}
+}
+
+// The help must carry the statements the implemented contract actually makes.
+func TestPauseHelp_StatesTheContractAsImplemented(t *testing.T) {
+	long := squash(pauseNewWorkCmd.Long)
+	for _, want := range []string{
+		// Pausing cancels nothing and does not guarantee a workflow can finish.
+		"does NOT guarantee that a running workflow can finish",
+		"stalls at its next step whenever that step needs a new child dispatch",
+		// A commit hand-off is a child dispatch.
+		"cannot start that hand-off while paused",
+		// A command that spawns a child task passes the command seam by name.
+		"subtask: true in its frontmatter",
+		"admitted by name",
+		// Denylist matching is exact and case-sensitive.
+		"names match exactly and are case-sensitive",
+		// Scope: one checkout, the state-root override, no auto-engagement.
+		"OPENCODE_STATE_ROOT",
+		"there is no auto-engagement",
+	} {
+		if !strings.Contains(long, want) {
+			t.Errorf("long help must state %q", want)
+		}
+	}
+}
+
+// The overclaims the help used to make must stay out.
+func TestPauseHelp_CarriesNoOverclaims(t *testing.T) {
+	long := squash(pauseNewWorkCmd.Long)
+	for _, stale := range []string{
+		// Review, closeout and utility commands that spawn a child task FAIL
+		// while engaged.
+		"remain reachable while engaged",
+		"all state/utility/diagnosis/review/planning",
+	} {
+		if strings.Contains(long, stale) {
+			t.Errorf("long help must not claim %q", stale)
+		}
+	}
+	status := squash(pauseStatusCmd.Long)
+	if strings.Contains(status, "Exits 0 in all cases") {
+		t.Errorf("status help must not claim %q: status exits non-zero when the project root cannot be resolved", "Exits 0 in all cases")
+	}
+	for _, want := range []string{"Exits 0", "Exits non-zero", "malformed run-shape.yml", "degraded"} {
+		if !strings.Contains(status, want) {
+			t.Errorf("status help must state %q", want)
+		}
+	}
+}
+
+// Command metadata: the verb exposes exactly the three operator-driven
+// subcommands (no auto-engage or watchdog verb) and takes no positional
+// argument of its own. The validators are exercised rather than compared,
+// because function values are not comparable in Go.
+func TestPauseCommandMetadata(t *testing.T) {
+	if pauseNewWorkCmd.Use != "pause-new-work" {
+		t.Errorf("Use: want %q, got %q", "pause-new-work", pauseNewWorkCmd.Use)
+	}
+	var names []string
+	for _, c := range pauseNewWorkCmd.Commands() {
+		names = append(names, c.Name())
+	}
+	sort.Strings(names)
+	if got, want := strings.Join(names, ","), "disengage,engage,status"; got != want {
+		t.Errorf("subcommands: want exactly %q (operator-driven only), got %q", want, got)
+	}
+	if pauseNewWorkCmd.RunE == nil {
+		t.Error("pause-new-work without a subcommand must print status (RunE is nil)")
+	}
+	for _, c := range []*cobra.Command{pauseNewWorkCmd, pauseStatusCmd, pauseDisengageCmd, pauseEngageCmd} {
+		if c.Args == nil {
+			t.Errorf("%s: Args validator is nil", c.Name())
+		}
+	}
+	for _, c := range []*cobra.Command{pauseNewWorkCmd, pauseStatusCmd, pauseDisengageCmd} {
+		if err := c.Args(c, []string{"stray"}); err == nil {
+			t.Errorf("%s: a positional argument must be rejected", c.Name())
+		}
+	}
+	if err := pauseEngageCmd.Args(pauseEngageCmd, []string{"maintenance", "window"}); err != nil {
+		t.Errorf("engage: the reason words must be accepted as positional arguments, got %v", err)
+	}
+}
+
+// The exit code of each verb, through the real root command tree. This is the
+// seam main() uses: Execute() turns whatever rootCmd.Execute() returns into
+// os.Exit(exitCodeFromError(err)). Status exits 0 whenever a state can be
+// reported — engaged, disengaged, degraded, or no installation — and non-zero
+// only when the harness project root cannot be resolved. Every row runs inside
+// the fixture; no row can reach a real state root (see FIXTURE ISOLATION).
+func TestPauseExitCode_ThroughTheRealCommandTree(t *testing.T) {
+	type row struct {
+		name string
+		args []string // after "pause-new-work"
+		seed string   // sentinel body; "" leaves it absent
+		want string   // expected fragment of the output
+	}
+	statusRows := []row{
+		{name: "absent sentinel", args: []string{"status"}, want: "state:    disengaged\n"},
+		{name: "valid sentinel", args: []string{"status"}, seed: `{"engaged_at":"2026-08-10T00:00:00Z","reason":"maintenance"}` + "\n", want: "state:    engaged\n"},
+		{name: "malformed sentinel is engaged, not an error", args: []string{"status"}, seed: "{not json", want: "state:    engaged\n"},
+		{name: "no subcommand prints status", args: nil, want: "state:    disengaged\n"},
+		{name: "disengage over an absent sentinel is a no-op", args: []string{"disengage"}, want: "disengaged\n"},
+	}
+	for _, tc := range statusRows {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newPauseFixture(t)
+			if tc.seed != "" {
+				fx.inRepo(t, func() { fx.writeSentinel(t, tc.seed) })
+			}
+			out, err := runPauseVerb(t, fx, tc.args...)
+			if got := exitCodeFromError(err); got != 0 {
+				t.Errorf("exit code %d, want 0 (err=%v):\n%s", got, err, out)
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("output must report %q, got:\n%s", tc.want, out)
+			}
+		})
+	}
+
+	// A degraded read (a directory at the sentinel path) is still a report.
+	t.Run("degraded sentinel is reported, exit 0", func(t *testing.T) {
+		fx := newPauseFixture(t)
+		fx.inRepo(t, func() {
+			fx.assertOwns(t, fx.sentinel)
+			if err := os.MkdirAll(fx.sentinel, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		})
+		out, err := runPauseVerb(t, fx, "status")
+		if got := exitCodeFromError(err); got != 0 {
+			t.Errorf("exit code %d, want 0 for a degraded state (err=%v):\n%s", got, err, out)
+		}
+		if want := "state:    engaged (DEGRADED)\n"; !strings.Contains(out, want) {
+			t.Errorf("output must report %q, got:\n%s", want, out)
+		}
+	})
+
+	// A malformed run-shape.yml: the project root cannot be resolved, so no
+	// state can be reported. Every verb, and the bare verb, exit non-zero and
+	// touch nothing.
+	t.Run("malformed run-shape: every verb exits non-zero and writes nothing", func(t *testing.T) {
+		fx := newPauseFixture(t)
+		rsPath := filepath.Join(fx.root, ".vh-agent-harness", "run-shape.yml")
+		if err := os.WriteFile(rsPath, []byte("runtime: [unclosed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{nil, {"status"}, {"engage", "x"}, {"disengage"}} {
+			label := strings.Join(append([]string{"pause-new-work"}, args...), " ")
+			out, err := runPauseVerbFromBrokenRoot(t, fx, args...)
+			if got := exitCodeFromError(err); got == 0 {
+				t.Errorf("%s: exit code 0, want non-zero when the project root cannot be resolved:\n%s", label, out)
+			}
+			if !strings.Contains(out, "Error:") || !strings.Contains(out, "run-shape") {
+				t.Errorf("%s: the root-resolution error must be surfaced, got:\n%s", label, out)
+			}
+			if strings.Contains(out, "state:") {
+				t.Errorf("%s: no pause state may be reported when the root is unknown:\n%s", label, out)
+			}
+			if _, statErr := os.Stat(fx.sentinel); !os.IsNotExist(statErr) {
+				t.Errorf("%s: no verb may create the sentinel when the root is unknown (err=%v)", label, statErr)
+			}
+			assertNoSentinelUnder(t, fx.root)
+		}
+	})
+}
+
+// runPauseVerb runs `vh-agent-harness pause-new-work <args...>` through the
+// real root command from the fixture root and returns its output with the
+// error rootCmd.Execute() reported.
+func runPauseVerb(t *testing.T, fx pauseFixture, args ...string) (string, error) {
+	t.Helper()
+	var out string
+	var err error
+	fx.inRepo(t, func() {
+		out, err = executeCapture(t, append([]string{"pause-new-work"}, args...))
+	})
+	return out, err
+}
+
+// runPauseVerbFromBrokenRoot is runPauseVerb for the one fixture whose
+// run-shape is deliberately malformed. fx.inRepo cannot be used there: it
+// proves the fixture through pauseProjectRoot, which is exactly the call that
+// must fail. The proof that the verbs are aimed at the fixture is the cwd
+// itself, and in this state every verb returns the load error before it
+// resolves any path, so nothing can be read or written. The state root is
+// pinned INSIDE the fixture as well: with the override empty the default root
+// derives from the resolved project root, so should root resolution ever stop
+// failing here, a verb still could not resolve a sentinel outside the fixture.
+func runPauseVerbFromBrokenRoot(t *testing.T, fx pauseFixture, args ...string) (string, error) {
+	t.Helper()
+	t.Setenv("OPENCODE_STATE_ROOT", filepath.Join(fx.root, "pinned-state"))
+	var out string
+	var err error
+	runWithCwd(t, fx.root, func() {
+		if cwd, cwdErr := os.Getwd(); cwdErr != nil || !sameDirPath(cwd, fx.root) {
+			t.Fatalf("cwd %q (err=%v) is not the fixture %q: refusing to run a verb outside the fixture", cwd, cwdErr, fx.root)
+		}
+		out, err = executeCapture(t, append([]string{"pause-new-work"}, args...))
+	})
+	return out, err
 }

@@ -56,6 +56,7 @@ const TEMPLATE_SCRIPTS = join(REPO, "templates", "core", ".opencode", "scripts")
 const TEMPLATE_PLUGINS = join(REPO, "templates", "core", ".opencode", "plugins");
 const RENDERED_SCRIPTS = join(REPO, ".opencode", "scripts");
 const COMMANDS_DIR = join(REPO, ".opencode", "commands");
+const TEMPLATE_COMMANDS_DIR = join(REPO, "templates", "core", ".opencode", "commands");
 const BGSHELL = join(REPO, "templates", "core", ".opencode", "skills", "bgshell-job", "scripts", "bgshell_job.py");
 
 const SENTINEL_NAME = "pause-new-work.json";
@@ -79,10 +80,29 @@ const STATE_LIB_FILES = [
 ];
 const FINAL_JOB_STATES = new Set(["succeeded", "failed", "stopped"]);
 const BLOCKED_DISPATCH_COMMANDS = ["implement", "implement-goal", "research", "solution-brief", "deep-research"];
-// Anchors of the current `subtask: true` set (observed, not a permanent
-// whitelist): if one of these stops declaring subtask: true the chain test
-// below is testing something other than what it claims.
-const SUBTASK_ANCHORS = ["task-list", "commit-review", "ship-review", "read-files", "repo-map"];
+// The CURRENT `subtask: true` set, as documented (the /pause-new-work
+// operating contract and the command doc list it together with the way to
+// re-derive it). Each of these commands runs by spawning a child task, so
+// while the pause is engaged it is admitted at the command seam and refused at
+// the TaskTool seam. The set itself is read from the command frontmatter
+// (subtaskCommands below); this pin only keeps the documented list and the real
+// surface in step. When it fails, one of them moved: update both together.
+const SUBTASK_COMMANDS_DOCUMENTED = [
+    "adopt-plan",
+    "approve-plan",
+    "backlog-cleanup",
+    "checkpoint-open",
+    "commit-review",
+    "docs-sync",
+    "plans",
+    "read-files",
+    "repo-map",
+    "session-name",
+    "ship-review",
+    "task-contract-open",
+    "task-list",
+    "workstream-open",
+];
 
 // FAIL-SAFE (module load): replace any OPENCODE_STATE_ROOT inherited from the
 // operator's environment with a throwaway directory for the whole test process.
@@ -937,19 +957,30 @@ test("plugin: dispatch commands blocked when engaged, write-task/status pass", a
     }
 });
 
+// commandFrontmatter returns the raw frontmatter block of <dir>/<name>.md, or
+// null when the file has none.
+function commandFrontmatter(dir, name) {
+    const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(join(dir, `${name}.md`), "utf8"));
+    return match ? match[1] : null;
+}
+
+// commandNames lists every command file in a command directory, sorted.
+function commandNames(dir) {
+    return readdirSync(dir)
+        .filter((entry) => entry.endsWith(".md"))
+        .map((entry) => basename(entry, ".md"))
+        .sort();
+}
+
 // subtaskCommands derives the commands that declare `subtask: true` in their
 // frontmatter. Such a command is executed as a CHILD TASK, i.e. through the
 // TaskTool seam, not the command seam. The set is read from the rendered
-// surface rather than hard-coded: it is the current observed set, not a
-// permanent whitelist.
+// surface rather than hard-coded: this IS the documented way to re-derive it.
 function subtaskCommands() {
-    const names = [];
-    for (const entry of readdirSync(COMMANDS_DIR)) {
-        if (!entry.endsWith(".md")) continue;
-        const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(readFileSync(join(COMMANDS_DIR, entry), "utf8"));
-        if (match && /^subtask:[ \t]*true[ \t]*$/m.test(match[1])) names.push(basename(entry, ".md"));
-    }
-    return names.sort();
+    return commandNames(COMMANDS_DIR).filter((name) => {
+        const frontmatter = commandFrontmatter(COMMANDS_DIR, name);
+        return frontmatter !== null && /^subtask:[ \t]*true[ \t]*$/m.test(frontmatter);
+    });
 }
 
 // command -> TaskTool chain. What this logic-level suite can observe is the
@@ -959,10 +990,11 @@ function subtaskCommands() {
 // is OpenCode runtime behaviour and is not executed here.
 test("plugin: subtask commands pass the command seam and are refused at the TaskTool seam while engaged", async (t) => {
     const subtask = subtaskCommands();
-    assert.ok(subtask.length > 0, "expected `subtask: true` commands in the rendered surface");
-    for (const anchor of SUBTASK_ANCHORS) {
-        assert.ok(subtask.includes(anchor), `expected /${anchor} to declare subtask: true`);
-    }
+    assert.deepEqual(
+        subtask,
+        SUBTASK_COMMANDS_DOCUMENTED,
+        "the `subtask: true` set drifted from the documented list (update the docs and the list together)",
+    );
     const { fx, mod, handlers, sentinel } = await pluginHarness(t);
     assertInside(sentinel, fx, "plugin fixture sentinel");
     mod.engage("maintenance");
@@ -982,6 +1014,146 @@ test("plugin: subtask commands pass the command seam and are refused at the Task
         await handlers["command.execute.before"]({ command, sessionID: "s", arguments: "" }, { parts: [] });
         await handlers["tool.execute.before"]({ tool: "task", sessionID: "s", callID: `c-${command}` }, { args: {} });
     }
+});
+
+// === regression matrix (the contract as implemented) ========================
+//
+// One row per statement the help text and the operating contract make. These
+// tests pin what IS; none of them widens what is blocked.
+
+test("matrix: the denylist is exactly the five documented names, matched exactly and case-sensitively", async (t) => {
+    const { mod } = await contractHarness(t);
+    const { isBlockedDispatchCommand, PAUSE_BLOCKED_DISPATCH_COMMANDS } = mod;
+    assert.deepEqual(
+        [...PAUSE_BLOCKED_DISPATCH_COMMANDS],
+        ["implement", "implement-goal", "research", "solution-brief", "deep-research"],
+    );
+    for (const name of BLOCKED_DISPATCH_COMMANDS) {
+        assert.equal(isBlockedDispatchCommand(name), true, `${name} must be refused`);
+        assert.equal(isBlockedDispatchCommand(`/${name}`), true, `/${name} must be refused`);
+        assert.equal(isBlockedDispatchCommand(`  /${name}  `), true, `whitespace around /${name} is tolerated`);
+    }
+    // Near misses never match: no case folding, no separator folding, no
+    // prefix, suffix or substring match. In particular, blocking
+    // /deep-research does not block every "deep research" spelling.
+    const nearMisses = [
+        "Deep-Research",
+        "DEEP-RESEARCH",
+        "deep_research",
+        "deep research",
+        "deep-researchx",
+        "xdeep-research",
+        "Implement",
+        "IMPLEMENT",
+        "implement-goall",
+        "ximplement",
+        "Research",
+        "researcher",
+        "re-search",
+        "Solution-Brief",
+        "solutionbrief",
+        "solution-brief-x",
+    ];
+    for (const name of nearMisses) {
+        assert.equal(isBlockedDispatchCommand(name), false, `"${name}" must not match the denylist`);
+        assert.equal(isBlockedDispatchCommand(`/${name}`), false, `"/${name}" must not match the denylist`);
+    }
+    assert.equal(isBlockedDispatchCommand(""), false, "the empty name never matches");
+    assert.equal(isBlockedDispatchCommand(null), false, "a non-string never matches");
+});
+
+test("matrix: the documented `subtask: true` list is exactly what the rendered command surface declares", async (t) => {
+    const subtask = subtaskCommands();
+    assert.deepEqual(
+        subtask,
+        SUBTASK_COMMANDS_DOCUMENTED,
+        "the `subtask: true` set drifted from the documented list (update the docs and the list together)",
+    );
+    for (const name of SUBTASK_COMMANDS_DOCUMENTED) {
+        assert.ok(existsSync(join(COMMANDS_DIR, `${name}.md`)), `/${name} must exist as a command file`);
+    }
+    // The two documented lists do not overlap: a denylist command is refused
+    // at the command seam and is not a child-task command.
+    for (const name of BLOCKED_DISPATCH_COMMANDS) {
+        assert.equal(subtask.includes(name), false, `/${name} is on the denylist and must not also declare subtask: true`);
+    }
+});
+
+test("matrix: no unrelated blocklist expansion — the command seam refuses exactly the five names across the whole rendered surface", async (t) => {
+    const { mod, handlers } = await pluginHarness(t);
+    mod.engage("maintenance");
+    const every = commandNames(COMMANDS_DIR);
+    assert.ok(
+        every.length > SUBTASK_COMMANDS_DOCUMENTED.length + BLOCKED_DISPATCH_COMMANDS.length,
+        `expected a real command surface, found ${every.length} commands`,
+    );
+    const refused = [];
+    for (const name of every) {
+        assert.equal(
+            mod.isBlockedDispatchCommand(name),
+            BLOCKED_DISPATCH_COMMANDS.includes(name),
+            `${name}: the exported predicate disagrees with the documented denylist`,
+        );
+        let refusal = null;
+        try {
+            await handlers["command.execute.before"]({ command: name, sessionID: "s", arguments: "" }, { parts: [] });
+        } catch (err) {
+            refusal = err;
+        }
+        if (BLOCKED_DISPATCH_COMMANDS.includes(name)) {
+            assert.ok(refusal, `/${name} must be refused at the command seam while engaged`);
+            assert.match(refusal.message, new RegExp(`Pause on new work is ENGAGED[\\s\\S]*refused: dispatch command /${name}\\.`));
+            refused.push(name);
+        } else {
+            assert.equal(refusal, null, `/${name} is not on the denylist and must be admitted by name, got: ${refusal}`);
+        }
+    }
+    // Compared as sets: `refused` is in command-file order, the denylist in
+    // its declared order.
+    assert.deepEqual([...refused].sort(), [...BLOCKED_DISPATCH_COMMANDS].sort());
+    assert.equal(refused.length, 5, "exactly the five denylist commands are refused at the command seam");
+    // Every `subtask: true` command is among those admitted by name: its
+    // refusal happens one stage later, at the child dispatch.
+    for (const name of SUBTASK_COMMANDS_DOCUMENTED) {
+        assert.ok(every.includes(name) && !refused.includes(name), `/${name} must be admitted by name and refused downstream`);
+    }
+});
+
+test("matrix: a `subtask: true` command is admitted by name, then refused at its child-dispatch stage", async (t) => {
+    const { fx, mod, handlers, sentinel } = await pluginHarness(t);
+    assertInside(sentinel, fx, "plugin fixture sentinel");
+    // the one command of the set whose live refusal has been observed
+    // (headless run, 2026-11-23); the rest share its frontmatter and seam
+    const command = "task-list";
+    assert.equal(BLOCKED_DISPATCH_COMMANDS.includes(command), false);
+    assert.equal(SUBTASK_COMMANDS_DOCUMENTED.includes(command), true);
+    mod.engage("maintenance");
+    // Stage 1 (command seam): admitted by name...
+    await handlers["command.execute.before"]({ command, sessionID: "s", arguments: "" }, { parts: [] });
+    // Stage 2 (the child task it spawns): refused.
+    await assert.rejects(
+        () => handlers["tool.execute.before"]({ tool: "task", sessionID: "s", callID: "c" }, { args: {} }),
+        /Pause on new work is ENGAGED[\s\S]*TaskTool dispatch/,
+    );
+    // Control: disengaged, both stages pass.
+    mod.disengage();
+    await handlers["command.execute.before"]({ command, sessionID: "s", arguments: "" }, { parts: [] });
+    await handlers["tool.execute.before"]({ tool: "task", sessionID: "s", callID: "c" }, { args: {} });
+});
+
+test("matrix: /pause-new-work itself stays reachable while engaged (command metadata, template and rendered)", async (t) => {
+    for (const dir of [TEMPLATE_COMMANDS_DIR, COMMANDS_DIR]) {
+        const frontmatter = commandFrontmatter(dir, "pause-new-work");
+        assert.ok(frontmatter !== null, `${dir}/pause-new-work.md must carry frontmatter`);
+        assert.match(frontmatter, /^agent:[ \t]*build[ \t]*$/m, `${dir}/pause-new-work.md must run in the calling session (agent: build)`);
+        assert.match(frontmatter, /^subtask:[ \t]*false[ \t]*$/m, `${dir}/pause-new-work.md must not spawn a child task (subtask: false)`);
+    }
+    // Were it `subtask: true`, the child task it needs would be refused while
+    // engaged and the pause could not be disengaged from inside OpenCode.
+    const { mod, handlers } = await pluginHarness(t);
+    mod.engage("maintenance");
+    assert.equal(mod.isBlockedDispatchCommand("pause-new-work"), false);
+    await handlers["command.execute.before"]({ command: "pause-new-work", sessionID: "s", arguments: "status" }, { parts: [] });
 });
 
 // === bgshell gate (Python port) ============================================

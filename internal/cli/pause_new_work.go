@@ -9,7 +9,10 @@ package cli
 // sentinel file under .opencode/state/ that the JS contract
 // (.opencode/scripts/pause-new-work.js), the OpenCode plugin
 // (.opencode/plugins/pause-new-work.js), and the Python bgshell port all read
-// to REFUSE covered NEW-work admissions. In-flight work is NEVER touched.
+// to REFUSE covered NEW-work admissions. In-flight work is NEVER touched:
+// nothing running is cancelled or signalled. Finishability is NOT guaranteed,
+// though — a workflow stalls at any step that needs a new child dispatch until
+// the pause is disengaged (the --help text states this; keep both in step).
 //
 // The Go binary owns the sentinel WRITE/DELETE operations so engage/status/
 // disengage work from a plain terminal with no node dependency, and so status
@@ -49,30 +52,47 @@ var pauseNewWorkCmd = &cobra.Command{
 
 This is NOT a global pause, NOT an abort/kill switch, and NOT an agent-loop
 interlock. When engaged, a sentinel file is written under .opencode/state/ that
-covered dispatch seams read to REFUSE new-work admissions with a clear message.
-IN-FLIGHT WORK IS NEVER TOUCHED: engaging sends no signal and cancels no
-running process or OpenCode response. Existing child work may complete and
-report. Closeout, status, diagnosis, and disengage remain reachable while
-engaged.
+the covered dispatch seams below read to REFUSE new child dispatch with a clear
+message.
 
-Covered new-work seams:
-  - coordination task activation (ready->working dispatch only; in-flight
-    working->working resume/reclaim/takeover is continuation and stays available)
+Pausing cancels nothing: it sends no signal and stops no running process or
+OpenCode response. It does NOT guarantee that a running workflow can finish. A
+workflow stalls at its next step whenever that step needs a new child dispatch,
+until the pause is disengaged.
+
+Covered seams (refused when engaged):
+  - OpenCode TaskTool dispatch (@subagent / new child task), which is every
+    new subagent. A commit hand-off is such a dispatch: a session that has not
+    yet handed off to its committer cannot start that hand-off while paused.
+  - coordination task activation (ready->working only). A working->working
+    resume, or a takeover, of a card that still has a valid owner is
+    continuation and stays available; a working card with no recoverable owner
+    or claim time is read as ready and refused.
   - bgshell launch + resume (NEW spawn; the stop path is untouched)
-  - OpenCode TaskTool dispatch (@subagent / new child task)
   - the dispatch commands /implement /implement-goal /research /solution-brief
-    (the "begin new delegated work" class)
+    /deep-research (the "begin new delegated work" class; names match exactly
+    and are case-sensitive)
 
-Deliberately NOT blocked: ordinary chat, diagnostic tools, ordinary non-dispatch
-tool calls by an in-flight root turn, /resume-task (it is BOTH a new-dispatch AND
-a continuation entry point — the precise ready->working gate in
+Also fails while engaged: any command that runs by spawning a child task
+(subtask: true in its frontmatter). Such a command is admitted by name, because
+it is not on the dispatch-command list, and is then refused when it dispatches
+that child.
+
+Every other command is admitted by name and completes only if it needs no new
+child dispatch. Deliberately NOT blocked: ordinary chat, diagnostic tools,
+ordinary non-dispatch tool calls by a running turn, /resume-task (it is BOTH a
+new-dispatch AND a continuation entry point — the precise ready->working gate in
 activateCoordinationTask is the seam, so blanket-blocking the command would
-forbid in-flight continuation), and all state/utility/diagnosis/review/planning
-commands (including /write-task, which creates candidate transport and does not
-begin execution).
+forbid in-flight continuation), and /write-task (it creates candidate transport
+and does not begin execution).
+
+Not covered: processes started outside bgshell, and other checkouts (one
+sentinel per checkout unless OPENCODE_STATE_ROOT points them at one shared
+state root). Engage and disengage are operator-driven only; there is no
+auto-engagement.
 
 Subcommands:
-  engage [reason]    write the sentinel; refuse covered new work
+  engage [reason]    write the sentinel; refuse covered new child dispatch
   status             report engaged / disengaged / degraded
   disengage          remove the sentinel; resume ordinary operation
 
@@ -87,8 +107,10 @@ var pauseEngageCmd = &cobra.Command{
 	Long: `Engage the repo-scoped pause on new work.
 
 Writes the sentinel file under .opencode/state/. Covered dispatch seams will
-refuse new-work admissions with a clear message. In-flight work is NOT affected.
-An optional reason string is stored as advisory metadata in the sentinel.`,
+refuse new child dispatch with a clear message. Nothing running is cancelled,
+but a workflow whose next step needs a new child dispatch stalls until you
+disengage. An optional reason string is stored as advisory metadata in the
+sentinel.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runPauseEngage,
 }
@@ -98,7 +120,11 @@ var pauseStatusCmd = &cobra.Command{
 	Short: "Report the pause-on-new-work state",
 	Long: `Report whether the pause on new work is engaged, disengaged, or degraded.
 
-Exits 0 in all cases (status is always reachable, including under degraded).`,
+Exits 0 whenever the state can be reported: engaged, disengaged, degraded (the
+sentinel could not be read cleanly, so the pause counts as engaged), or no
+harness installation found. Exits non-zero only when the state cannot be
+determined because the harness project root cannot be resolved, for example
+from a malformed run-shape.yml; the sentinel is neither read nor written then.`,
 	Args: cobra.NoArgs,
 	RunE: runPauseStatus,
 }
