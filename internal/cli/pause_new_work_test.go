@@ -26,15 +26,24 @@ package cli
 //     fixture token, that its cwd resolves to exactly that directory, and that
 //     the sentinel lies inside it. No environment variable can select it.
 //   - Every product writer call is immediately preceded by a check that the
-//     exact path it is about to use lies inside the test's own fixture.
+//     exact path it is about to use lies inside the test's own fixture. For
+//     engage that is the directory the body is staged in and, when the
+//     sentinel is a symbolic link, the final target too — not only the
+//     sentinel path.
 //
 // These tests use runWithCwd (process-global cwd) and t.Setenv (process-global
-// env), so they MUST NOT use t.Parallel().
+// env), so they MUST NOT use t.Parallel(). A few tests also swap a package
+// variable — pauseRenameFile (the rename step of the engage writer) to force a
+// failure or to read mid-replacement, pauseResolveWriteTarget (its target
+// resolution) to hand it a wrong answer, pauseStatFile (its identity check) to
+// interleave another writer — and each puts the original back through
+// t.Cleanup, so a failing assertion can never leave a stub behind.
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
@@ -42,8 +51,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,11 +202,18 @@ func (f pauseFixture) guardWriter(t *testing.T) string {
 }
 
 // assertSentinelTarget re-derives the sentinel path a writer is about to use
-// for root and fails the test unless it lies inside the fixture.
+// for root and fails the test unless it lies inside the fixture. That covers
+// the directory the engage writer stages its body in and, when the sentinel
+// is a symbolic link, the final path engage writes through it. A sentinel the
+// writer would refuse (a directory, a link cycle, ...) has no write target to
+// check.
 func (f pauseFixture) assertSentinelTarget(t *testing.T, root string) string {
 	t.Helper()
 	sp := pauseSentinelPath(root)
 	assertPausePathInside(t, f.root, sp)
+	if target, err := pauseWriteTarget(sp); err == nil {
+		assertPausePathInside(t, f.root, target)
+	}
 	return sp
 }
 
@@ -790,6 +808,9 @@ func TestPauseOverride_ChildProtocolFailsClosed(t *testing.T) {
 
 // A relative override is resolved against the process cwd, in every process
 // that reads it (the JS contract and the Python port resolve the same way).
+// The Go verbs normalize it to an absolute path from the cwd they start in:
+// the sentinel lands under that directory, and the paths the verbs report
+// name it absolutely instead of drifting with a later chdir.
 func TestPauseOverride_RelativeFollowsProcessCwd(t *testing.T) {
 	fx := newPauseFixture(t)
 	work := filepath.Join(fx.root, "work")
@@ -804,12 +825,15 @@ func TestPauseOverride_RelativeFollowsProcessCwd(t *testing.T) {
 
 	// From <fixture>/work the sentinel lands in <fixture>/work/rel-state.
 	fx.inDir(t, work, func() {
-		if got := fx.guardWriter(t); got != filepath.Join("rel-state", pauseSentinelFilename) {
-			t.Fatalf("relative sentinel: want %q, got %q", filepath.Join("rel-state", pauseSentinelFilename), got)
+		if got := fx.guardWriter(t); got != sentinel {
+			t.Fatalf("relative sentinel: want the absolute %q, got %q", sentinel, got)
 		}
-		cmd, _ := newOutCmd()
+		cmd, buf := newOutCmd()
 		if err := runPauseEngage(cmd, []string{"maintenance"}); err != nil {
 			t.Fatalf("engage: %v", err)
+		}
+		if want := "engaged\n  sentinel: " + sentinel + "\n"; !strings.HasPrefix(buf.String(), want) {
+			t.Errorf("engage output: want the absolute sentinel path (prefix %q), got %q", want, buf.String())
 		}
 	})
 	if _, err := os.Stat(sentinel); err != nil {
@@ -819,10 +843,12 @@ func TestPauseOverride_RelativeFollowsProcessCwd(t *testing.T) {
 		t.Fatalf("default-root sentinel must stay absent under a relative override (err=%v)", err)
 	}
 
-	// The same relative name resolves elsewhere from another cwd: disengaged.
+	// The same relative name resolves elsewhere from another cwd: disengaged,
+	// and reported under that directory's absolute path.
+	other := filepath.Join(elsewhere, "rel-state", pauseSentinelFilename)
 	fx.inDir(t, elsewhere, func() {
-		if got := statusOutput(t, fx); !strings.Contains(got, "state:    disengaged") {
-			t.Errorf("status from elsewhere: want disengaged, got %q", got)
+		if got := statusOutput(t, fx); !strings.HasPrefix(got, "sentinel: "+other+"\nstate:    disengaged\n") {
+			t.Errorf("status from elsewhere: want the absolute path + disengaged, got %q", got)
 		}
 	})
 
@@ -839,6 +865,50 @@ func TestPauseOverride_RelativeFollowsProcessCwd(t *testing.T) {
 	})
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 		t.Fatalf("sentinel not removed from %s (err=%v)", sentinel, err)
+	}
+}
+
+// A relative override names one directory for a given cwd: it is normalized
+// against the process cwd it is evaluated from — never against the repo root
+// or any other invented anchor — and comes back absolute. Pure function;
+// nothing is written.
+func TestPauseStateRoot_RelativeOverrideIsNormalizedAgainstProcessCwd(t *testing.T) {
+	fx := newPauseFixture(t)
+	deep := filepath.Join(fx.root, "work", "deep")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", deep, err)
+	}
+	underRepoRoot := filepath.Join(fx.root, "rel-state")
+	cases := []struct {
+		name     string
+		cwd      string
+		override string
+		want     string
+	}{
+		{name: "plain name", cwd: deep, override: "rel-state", want: filepath.Join(deep, "rel-state")},
+		{name: "name with dot segments", cwd: deep, override: "sub/../rel-state", want: filepath.Join(deep, "rel-state")},
+		{name: "dot", cwd: deep, override: ".", want: deep},
+		{name: "from the fixture root", cwd: fx.root, override: "rel-state", want: underRepoRoot},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("OPENCODE_STATE_ROOT", tc.override)
+			runWithCwd(t, tc.cwd, func() {
+				got := pauseStateRoot(fx.root)
+				if got != tc.want {
+					t.Fatalf("override %q from %s: want %q, got %q", tc.override, tc.cwd, tc.want, got)
+				}
+				if !filepath.IsAbs(got) {
+					t.Fatalf("override %q: want an absolute state root, got %q", tc.override, got)
+				}
+				// Evaluated from another directory, the same name is another
+				// destination: the repo root is not the anchor.
+				if tc.cwd == deep && got == underRepoRoot {
+					t.Fatalf("override %q from %s must not be resolved against the repo root", tc.override, tc.cwd)
+				}
+				assertPausePathInside(t, fx.root, filepath.Join(got, pauseSentinelFilename))
+			})
+		})
 	}
 }
 
@@ -986,8 +1056,14 @@ func TestPauseStatus_DirectorySentinelReportsDegraded(t *testing.T) {
 		if !strings.Contains(out, "is a directory") {
 			t.Errorf("degraded status: want the read error surfaced, got %q", out)
 		}
-		if want := "To disengage: vh-agent-harness pause-new-work disengage\n"; !strings.HasSuffix(out, want) {
-			t.Errorf("degraded status: want suffix %q, got %q", want, out)
+		// A directory is the one degraded shape disengage cannot lift, and the
+		// report says so instead of offering disengage as the way out.
+		// (squash: the sentence is wrapped across two output lines.)
+		if want := "The sentinel path is a directory, which disengage never removes: clear it by hand to disengage."; !strings.Contains(squash(out), want) {
+			t.Errorf("degraded status over a directory: want the guidance %q, got %q", want, out)
+		}
+		if strings.Contains(out, "To disengage:") {
+			t.Errorf("degraded status over a directory must not offer disengage as the way out, got %q", out)
 		}
 	})
 }
@@ -1009,6 +1085,14 @@ func TestPauseStatus_UnreadableSentinelReportsDegraded(t *testing.T) {
 		}
 		if !strings.Contains(out, "permission denied") {
 			t.Errorf("degraded status: want the read error surfaced, got %q", out)
+		}
+		// Any other degraded shape is lifted by disengaging, and the report
+		// still says so.
+		if want := "Recover by disengaging or by correcting the file."; !strings.Contains(squash(out), want) {
+			t.Errorf("degraded status: want the recovery guidance %q, got %q", want, out)
+		}
+		if want := "To disengage: vh-agent-harness pause-new-work disengage\n"; !strings.HasSuffix(out, want) {
+			t.Errorf("degraded status: want suffix %q, got %q", want, out)
 		}
 	})
 }
@@ -1082,28 +1166,50 @@ func TestPauseDisengage_NonEmptyDirectoryErrorsAndLeavesContents(t *testing.T) {
 	})
 }
 
-// FAILING EXPECTATION (slice 3) — recorded, deliberately skipped, NOT green.
-//
-// The JS contract's disengage() refuses a directory sentinel (unlinkSync
-// raises EISDIR), so a directory left at the sentinel path can only be cleared
-// by hand. The Go verb goes through os.Remove, which removes an EMPTY
-// directory, so the two halves of "one source of truth" disagree on the same
-// sentinel shape. Slice 3 makes the directory refusal consistent; un-skip this
-// test there.
-//
-// Evidence captured at baseline (2026-11-25, HEAD d915c0f, targeted
-// `go test ./internal/cli/ -run TestPauseDisengage_EmptyDirectoryRefusalExpected -v`
-// with the skip removed): runPauseDisengage returned nil and printed
-// "(removed; covered new work is permitted again)", and the sentinel directory
-// was gone afterwards.
-func TestPauseDisengage_EmptyDirectoryRefusalExpected(t *testing.T) {
-	t.Skip("failing expectation for slice 3: the Go disengage removes an empty sentinel directory while the JS contract refuses it (evidence in the comment above)")
+// A directory at the sentinel path is not a sentinel. The JS contract's
+// disengage() refuses it (unlinkSync raises EISDIR), so a directory left there
+// can only be cleared by hand, and the Go verb refuses it the same way. Until
+// slice 3 the Go verb went through os.Remove, which removes an EMPTY
+// directory: the two halves of "one source of truth" disagreed on the same
+// sentinel shape (evidence at baseline, 2026-11-25, HEAD d915c0f: disengage
+// returned nil, printed "(removed; covered new work is permitted again)", and
+// the directory was gone afterwards).
+func TestPauseDisengage_RefusesEmptyDirectoryAndLeavesItInPlace(t *testing.T) {
 	fx := newPauseFixture(t)
 	fx.inRepo(t, func() { assertPauseDisengageRefusesEmptyDirectory(t, fx) })
 }
 
-// assertPauseDisengageRefusesEmptyDirectory is the assertion slice 3 turns on:
-// a directory at the sentinel path must be refused by BOTH writers.
+// Through the real command tree the refusal is a non-zero exit that names the
+// directory, reports nothing as disengaged, and leaves the pause in force.
+func TestPauseDisengage_DirectoryRefusalThroughTheRealCommandTree(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		fx.assertOwns(t, fx.sentinel)
+		if err := os.MkdirAll(fx.sentinel, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out, err := runPauseVerb(t, fx, "disengage")
+	if got := exitCodeFromError(err); got == 0 {
+		t.Errorf("exit code 0, want non-zero: disengage must refuse a directory sentinel; output:\n%s", out)
+	}
+	if !strings.Contains(out, "Error:") || !strings.Contains(out, "refusing to remove") || !strings.Contains(out, "it is a directory") {
+		t.Errorf("the refusal must name the directory, got:\n%s", out)
+	}
+	if strings.Contains(out, "disengaged\n  sentinel: ") {
+		t.Errorf("a refused disengage must not report disengaged, got:\n%s", out)
+	}
+	if info, statErr := os.Lstat(fx.sentinel); statErr != nil || !info.IsDir() {
+		t.Errorf("the sentinel directory must survive the refusal (info=%v err=%v)", info, statErr)
+	}
+	out, err = runPauseVerb(t, fx, "status")
+	if got := exitCodeFromError(err); got != 0 || !strings.Contains(out, "state:    engaged (DEGRADED)") {
+		t.Errorf("status after the refusal: want exit 0 and engaged (DEGRADED), got exit %d; output:\n%s", got, out)
+	}
+}
+
+// assertPauseDisengageRefusesEmptyDirectory: a directory at the sentinel path
+// must be refused by BOTH writers, and must survive the refusal.
 func assertPauseDisengageRefusesEmptyDirectory(t *testing.T, fx pauseFixture) {
 	t.Helper()
 	fx.assertOwns(t, fx.sentinel)
@@ -1115,6 +1221,13 @@ func assertPauseDisengageRefusesEmptyDirectory(t *testing.T, fx pauseFixture) {
 	err := runPauseDisengage(cmd, nil)
 	if err == nil {
 		t.Errorf("disengage over an empty sentinel directory: want a refusal error, got nil (output %q)", buf.String())
+	} else {
+		if !strings.HasPrefix(err.Error(), "disengage pause:") || !strings.Contains(err.Error(), "it is a directory") {
+			t.Errorf("disengage over an empty sentinel directory: want a 'disengage pause:' refusal naming the directory, got %q", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("a refused disengage must not report success, got %q", buf.String())
+		}
 	}
 	if _, statErr := os.Lstat(fx.sentinel); statErr != nil {
 		t.Errorf("disengage over an empty sentinel directory removed it: %v", statErr)
@@ -1351,6 +1464,947 @@ func TestPauseSymlink_EngageThroughLinkOverwritesTarget(t *testing.T) {
 		if meta["reason"] != "replacement" {
 			t.Errorf("engage through a link: want the target overwritten, got %v", meta)
 		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// === writer: atomic replacement =============================================
+//
+// Engage stages the sentinel body in a temporary file next to the sentinel and
+// renames it into place. These tests pin what that buys — no staged body
+// survives a completed or failed replace, a failed write leaves the previous
+// sentinel untouched, and a reader running while a replacement is in progress
+// still reads a whole sentinel — and what it deliberately does NOT buy: any
+// ordering between two concurrent writers. It is last-writer-wins, not a
+// locking protocol, and no test here claims otherwise.
+
+// assertNoTemporaryFileUnder fails if a staged sentinel body (the temporary
+// file the engage writer renames into place) survives anywhere under root.
+func assertNoTemporaryFileUnder(t *testing.T, root string) {
+	t.Helper()
+	staged := regexp.MustCompile(`^\.?` + regexp.QuoteMeta(pauseSentinelFilename) + `\.[0-9a-f]+\.tmp$`)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if staged.MatchString(d.Name()) {
+			t.Errorf("found a staged sentinel body at %s; an engage that failed or completed must not leave it behind", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+}
+
+// stateDirNames lists the fixture's state directory, sorted and joined.
+func (f pauseFixture) stateDirNames(t *testing.T) string {
+	t.Helper()
+	entries, err := os.ReadDir(f.stateDir)
+	if err != nil {
+		t.Fatalf("read state dir %s: %v", f.stateDir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
+}
+
+func TestPauseEngage_ReplacesSentinelWithoutLeavingATemporaryFile(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		for i, reason := range []string{"first", "second"} {
+			fx.guardWriter(t)
+			cmd, buf := newOutCmd()
+			if err := runPauseEngage(cmd, []string{reason}); err != nil {
+				t.Fatalf("engage #%d: %v", i+1, err)
+			}
+			if !strings.HasPrefix(buf.String(), "engaged\n") {
+				t.Errorf("engage #%d: want the engaged report, got %q", i+1, buf.String())
+			}
+			// Only the sentinel is in the state directory: nothing
+			// half-written and no staged body is left behind, on a first
+			// write or on a replacement.
+			if got, want := fx.stateDirNames(t), pauseSentinelFilename; got != want {
+				t.Errorf("engage #%d: want the state directory to hold only %q, got %q", i+1, want, got)
+			}
+			// Last writer wins: the sentinel carries the newest body, whole.
+			if got := readPauseMeta(t, fx); got["reason"] != reason {
+				t.Errorf("engage #%d: want reason %q, got %v", i+1, reason, got)
+			}
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// A replace that fails at its last step (the rename) leaves the previous
+// sentinel whole and removes the staged body. The failure is forced through
+// pauseRenameFile because no filesystem state fails exactly there while still
+// letting the staged body be created.
+func TestPauseEngage_FailedReplaceKeepsPreviousSentinelAndCleansUp(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		const previous = `{"engaged_at":"2026-08-10T00:00:00Z","reason":"previous"}` + "\n"
+		fx.writeSentinel(t, previous)
+
+		var staged string
+		var stagedAtFailure os.FileInfo // what the staged body was when the rename was attempted
+		forced := errors.New("forced rename failure")
+		original := pauseRenameFile
+		t.Cleanup(func() { pauseRenameFile = original })
+		pauseRenameFile = func(from, _ string) error {
+			staged = from // what the writer is about to rename over the sentinel
+			stagedAtFailure, _ = os.Stat(from)
+			return forced
+		}
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		err := runPauseEngage(cmd, []string{"replacement"})
+		if !errors.Is(err, forced) {
+			t.Fatalf("engage: want the forced rename failure, got %v", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("a failed engage must not report success, got %q", buf.String())
+		}
+
+		// The staged body existed at the failure point, as a regular file in
+		// the sentinel's own directory...
+		switch {
+		case staged == "":
+			t.Fatal("the writer never reached its rename step")
+		case stagedAtFailure == nil:
+			t.Fatalf("the staged body %s did not exist when the rename was attempted", staged)
+		case !stagedAtFailure.Mode().IsRegular():
+			t.Errorf("the staged body must be a regular file at the failure point, got mode %v", stagedAtFailure.Mode())
+		}
+		if filepath.Dir(staged) != fx.stateDir {
+			t.Errorf("the staged body must live in the sentinel's own directory, got %s", staged)
+		}
+		// ...and is gone afterwards, while the previous sentinel is untouched.
+		if _, statErr := os.Lstat(staged); !os.IsNotExist(statErr) {
+			t.Errorf("a failed replace must remove its staged body %s (err=%v)", staged, statErr)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+		if got, readErr := os.ReadFile(fx.sentinel); readErr != nil || string(got) != previous {
+			t.Errorf("a failed replace must leave the previous sentinel untouched (body=%q err=%v)", got, readErr)
+		}
+		if out := statusOutput(t, fx); !strings.Contains(out, "  reason:     previous\n") {
+			t.Errorf("after a failed replace the previous pause must still be the one in force, got %q", out)
+		}
+	})
+}
+
+// pauseObservation is one read of the sentinel by the product reader.
+type pauseObservation struct {
+	engaged  bool
+	degraded bool
+	reason   any
+	err      error
+}
+
+func readPauseOnce(fx pauseFixture) pauseObservation {
+	engaged, degraded, meta, err := pauseReadState(fx.root)
+	var reason any
+	if meta != nil {
+		reason = meta["reason"]
+	}
+	return pauseObservation{engaged: engaged, degraded: degraded, reason: reason, err: err}
+}
+
+// isWholeSentinel reports whether an observation is one of the two complete
+// sentinels the tests below publish — never a partial, empty, or unreadable
+// one.
+func (o pauseObservation) isWholeSentinel() bool {
+	return o.engaged && !o.degraded && o.err == nil && (o.reason == "previous" || o.reason == "replacement" || o.reason == "even" || o.reason == "odd")
+}
+
+// A reader that runs while a replacement is in progress — after the new body
+// is staged, before it is published — still reads the previous sentinel,
+// whole. The read is taken by the product reader inside the rename step, the
+// one point where both the staged body and the published sentinel exist.
+func TestPauseEngage_ReaderDuringReplacementSeesAWholeSentinel(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		fx.writeSentinel(t, `{"engaged_at":"2026-08-10T00:00:00Z","reason":"previous"}`+"\n")
+
+		original := pauseRenameFile
+		t.Cleanup(func() { pauseRenameFile = original })
+		var mid pauseObservation
+		read := false
+		pauseRenameFile = func(from, to string) error {
+			if _, err := os.Stat(from); err != nil {
+				t.Fatalf("staged body before publication: %v", err)
+			}
+			mid, read = readPauseOnce(fx), true
+			return original(from, to)
+		}
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		if err := runPauseEngage(cmd, []string{"replacement"}); err != nil {
+			t.Fatalf("engage: %v", err)
+		}
+		if !strings.HasPrefix(buf.String(), "engaged\n") {
+			t.Errorf("engage: want the engaged report, got %q", buf.String())
+		}
+		switch {
+		case !read:
+			t.Fatal("the reader never ran inside the rename step")
+		case !mid.isWholeSentinel() || mid.reason != "previous":
+			t.Errorf("a reader mid-replacement must still see the previous sentinel whole, got %+v", mid)
+		}
+		if got := readPauseMeta(t, fx); got["reason"] != "replacement" {
+			t.Errorf("after publication the sentinel must be the new one, got %v", got)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// The same observation under repetition: while engages replace the sentinel
+// back and forth, every read the product reader makes is a whole sentinel. This
+// only supplements the single mid-replacement read above. It depends on
+// timing, so it can catch a partial read some of the time and never proves the
+// absence of one: the claim rests on the test above and on the rename itself.
+func TestPauseEngage_ReadersSeeOnlyWholeSentinelsUnderRepeatedReplacement(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		fx.guardWriter(t)
+		cmd, _ := newOutCmd()
+		if err := runPauseEngage(cmd, []string{"even"}); err != nil {
+			t.Fatalf("engage: %v", err)
+		}
+		stop, started, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var reads atomic.Int64
+		var firstNotWhole atomic.Value // a string once set
+		note := func(obs pauseObservation) {
+			reads.Add(1)
+			if !obs.isWholeSentinel() && firstNotWhole.Load() == nil {
+				firstNotWhole.Store(fmt.Sprintf("%+v", obs))
+			}
+		}
+		go func() {
+			defer close(done)
+			note(readPauseOnce(fx))
+			close(started) // the reader is running before the first replacement
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				note(readPauseOnce(fx))
+			}
+		}()
+		<-started
+		for i := 0; i < 400; i++ {
+			reason := "even"
+			if i%2 == 1 {
+				reason = "odd"
+			}
+			if err := runPauseEngage(cmd, []string{reason}); err != nil {
+				close(stop)
+				<-done
+				t.Fatalf("engage #%d: %v", i+1, err)
+			}
+			runtime.Gosched() // let the reader in, also where only one P exists
+		}
+		close(stop)
+		<-done
+		if during := reads.Load() - 1; during == 0 {
+			t.Fatal("the reader made no read while the sentinel was being replaced: the observation was not made")
+		}
+		if got := firstNotWhole.Load(); got != nil {
+			t.Errorf("a reader saw something other than a whole sentinel while it was being replaced (%d reads): %s", reads.Load()-1, got)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// The staged body is created in the sentinel's directory, so an unwritable
+// directory stops engage before anything is written: no sentinel, no partial
+// file, no staged body. Permission-based, so it is not enforceable as root and
+// reports skipped there rather than passed.
+func TestPauseEngage_UnwritableStateDirWritesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("permission-based failure is not enforceable as root (uid 0 bypasses file modes)")
+	}
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		if err := os.Chmod(fx.stateDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(fx.stateDir, 0o755) })
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		err := runPauseEngage(cmd, []string{"x"})
+		if err == nil {
+			t.Fatal("engage into an unwritable state directory: want an error, got nil")
+		}
+		if !strings.HasPrefix(err.Error(), "engage pause:") {
+			t.Errorf("engage into an unwritable state directory: want an 'engage pause:' error, got %q", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("a failed engage must not report success, got %q", buf.String())
+		}
+		assertNoSentinelUnder(t, fx.root)
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// The sentinel keeps the mode the in-place write used to leave: a new sentinel
+// is created like any 0644 file under the process umask, and a replaced one
+// keeps the mode it already had.
+func TestPauseEngage_KeepsTheSentinelFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes are not meaningful on Windows")
+	}
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		// Reference: a plain 0644 file created the ordinary way.
+		ref := filepath.Join(fx.stateDir, "reference.bin")
+		fx.assertOwns(t, ref)
+		if err := os.WriteFile(ref, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		reference, err := os.Stat(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fx.guardWriter(t)
+		cmd, _ := newOutCmd()
+		if err := runPauseEngage(cmd, []string{"new"}); err != nil {
+			t.Fatalf("engage: %v", err)
+		}
+		info, err := os.Stat(fx.sentinel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm() != reference.Mode().Perm() {
+			t.Errorf("a new sentinel: want a regular file with mode %v, as an ordinary 0644 write leaves, got %v", reference.Mode().Perm(), info.Mode())
+		}
+
+		// Replacing an existing sentinel keeps the mode it had. 0664 differs
+		// from what creation under a common umask yields, so a writer that
+		// did not carry the mode over would show up here.
+		for _, mode := range []os.FileMode{0o600, 0o664} {
+			if err := os.Chmod(fx.sentinel, mode); err != nil {
+				t.Fatal(err)
+			}
+			fx.guardWriter(t)
+			cmd, _ = newOutCmd()
+			if err := runPauseEngage(cmd, []string{"again"}); err != nil {
+				t.Fatalf("re-engage with mode %o: %v", mode, err)
+			}
+			info, err = os.Stat(fx.sentinel)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode().Perm(); got != mode {
+				t.Errorf("a replaced sentinel must keep its mode %o, got %o", mode, got)
+			}
+		}
+	})
+}
+
+// Engage writes through a chain of links, a relative one included, and
+// replaces the file at the end of it. No link is replaced, and nothing is left
+// next to the final file.
+func TestPauseSymlink_EngageWritesThroughAChainOfLinks(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		dir := filepath.Join(fx.root, "elsewhere")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		first := filepath.Join(dir, "first.json")   // the sentinel reaches this by a relative link
+		second := filepath.Join(dir, "second.json") // an absolute link
+		final := filepath.Join(dir, "final.json")
+		for _, p := range []string{first, second, final} {
+			fx.assertOwns(t, p)
+		}
+		if err := os.WriteFile(final, []byte(`{"reason":"original"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(second, first); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(final, second); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "..", "elsewhere", "first.json"), fx.sentinel); err != nil {
+			t.Fatal(err)
+		}
+
+		// The guard refuses unless the whole chain ends inside the fixture.
+		fx.guardWriter(t)
+		cmd, _ := newOutCmd()
+		if err := runPauseEngage(cmd, []string{"through the chain"}); err != nil {
+			t.Fatalf("engage: %v", err)
+		}
+		for _, link := range []string{fx.sentinel, first, second} {
+			if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("engage must leave %s a symbolic link (info=%v err=%v)", link, info, err)
+			}
+		}
+		raw, err := os.ReadFile(final)
+		if err != nil {
+			t.Fatalf("final target: %v", err)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			t.Fatalf("parse final target: %v", err)
+		}
+		if meta["reason"] != "through the chain" {
+			t.Errorf("engage through a chain: want the final file replaced, got %v", meta)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		sort.Strings(names)
+		// The staged body was created next to the final file and renamed away.
+		if got, want := strings.Join(names, ","), "final.json,first.json,second.json"; got != want {
+			t.Errorf("want only the three files in %s, got %q", dir, got)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// Engage refuses a link chain that does not end at a regular file or at a
+// missing path, and leaves everything exactly as it found it.
+func TestPauseSymlink_EngageRefusesUnusableLinkTargets(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		dir := filepath.Join(fx.root, "elsewhere")
+		sub := filepath.Join(dir, "a-directory")
+		missing := filepath.Join(dir, "missing") // never created
+		loopA := filepath.Join(dir, "loop-a.json")
+		loopB := filepath.Join(dir, "loop-b.json")
+		for _, p := range []string{sub, filepath.Join(missing, "target.json"), loopA, loopB} {
+			fx.assertOwns(t, p)
+		}
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(loopB, loopA); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(loopA, loopB); err != nil {
+			t.Fatal(err)
+		}
+		rows := []struct {
+			name string
+			link string // what the sentinel link points at
+			want string // the error must carry this
+		}{
+			{name: "link to a directory", link: sub, want: "a directory"},
+			{name: "link into a missing directory", link: filepath.Join(missing, "target.json"), want: "no such file"},
+			{name: "link cycle", link: loopA, want: "too many levels of symbolic links"},
+		}
+		for _, row := range rows {
+			if err := os.Remove(fx.sentinel); err != nil && !os.IsNotExist(err) {
+				t.Fatalf("%s: remove the previous fixture link: %v", row.name, err)
+			}
+			fx.assertOwns(t, fx.sentinel)
+			if err := os.Symlink(row.link, fx.sentinel); err != nil {
+				t.Fatalf("%s: symlink sentinel: %v", row.name, err)
+			}
+
+			fx.guardWriter(t)
+			cmd, buf := newOutCmd()
+			err := runPauseEngage(cmd, []string{"x"})
+			if err == nil {
+				t.Errorf("%s: engage must refuse, got nil (output %q)", row.name, buf.String())
+			} else if !strings.HasPrefix(err.Error(), "engage pause:") || !strings.Contains(err.Error(), row.want) {
+				t.Errorf("%s: want an 'engage pause:' error naming %q, got %q", row.name, row.want, err)
+			}
+			if buf.Len() != 0 {
+				t.Errorf("%s: a refused engage must not report success, got %q", row.name, buf.String())
+			}
+			if after, readErr := os.Readlink(fx.sentinel); readErr != nil || after != row.link {
+				t.Errorf("%s: the sentinel link must be left as it was (value=%q err=%v)", row.name, after, readErr)
+			}
+		}
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Errorf("engage must not create a missing directory a dangling link names (err=%v)", err)
+		}
+		if info, err := os.Lstat(sub); err != nil || !info.IsDir() {
+			t.Errorf("the directory a link names must be left in place (info=%v err=%v)", info, err)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// === writer: a write-through lands where the FILESYSTEM resolves ============
+//
+// Engage replaces the file a symbolic-link sentinel resolves to, so it has to
+// find that file the way the filesystem does. Cleaning the path text is not
+// enough: "alias/../x" names a file beside alias's PARENT when alias is itself
+// a link to another directory. These tests take the kernel's own answer as the
+// ground truth, and pin that engage refuses — instead of writing elsewhere —
+// when its resolution turns out to be wrong.
+
+// pauseSymlinkOrSkip creates a symbolic link, skipping the test where the
+// platform or the user cannot create one, so the row is never reported as
+// passed where it could not be exercised.
+func pauseSymlinkOrSkip(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symbolic link here: %v", err)
+	}
+}
+
+// assertSentinelLink fails unless p is a symbolic link whose text is exactly
+// text.
+func assertSentinelLink(t *testing.T, p, text string) {
+	t.Helper()
+	got, err := os.Readlink(p)
+	if err != nil || got != text {
+		t.Errorf("%s must be left a symbolic link to %q (value=%q err=%v)", p, text, got, err)
+	}
+}
+
+// pauseReason parses a sentinel body and returns its advisory reason.
+func pauseReason(t *testing.T, body []byte) string {
+	t.Helper()
+	var meta map[string]any
+	if err := json.Unmarshal(body, &meta); err != nil {
+		t.Fatalf("parse sentinel body %q: %v", body, err)
+	}
+	reason, _ := meta["reason"].(string)
+	return reason
+}
+
+// A link reading "alias/../target.json", where alias is a link to another
+// directory, names the file beside alias's PARENT — not the file beside the
+// link. Engage writes there: the file the kernel opens at the sentinel path.
+func TestPauseSymlink_EngageWritesWhereTheFilesystemResolves(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		const linkText = "alias/../target.json"
+		state := fx.stateDir
+		other := filepath.Join(fx.root, "other")
+		deep := filepath.Join(other, "deep")
+		kernelTarget := filepath.Join(other, "target.json") // what the filesystem resolves the link to
+		beside := filepath.Join(state, "target.json")       // what cleaning the path text would pick
+		for _, p := range []string{deep, kernelTarget, beside, filepath.Join(state, "alias")} {
+			fx.assertOwns(t, p)
+		}
+		if err := os.MkdirAll(deep, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pauseSymlinkOrSkip(t, deep, filepath.Join(state, "alias"))
+		pauseSymlinkOrSkip(t, filepath.FromSlash(linkText), fx.sentinel)
+
+		// Ground truth, from the kernel: opening the sentinel path lands in
+		// other/, not beside the link. A second link with the same shape is
+		// opened for writing, the way the old in-place write used to work.
+		probe := filepath.Join(state, "probe.json")
+		pauseSymlinkOrSkip(t, filepath.FromSlash("alias/../probe-target.json"), probe)
+		if err := os.WriteFile(probe, []byte("probe"), 0o644); err != nil {
+			t.Fatalf("kernel probe: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(other, "probe-target.json")); err != nil {
+			t.Fatalf("this platform does not resolve '..' after a directory symlink the POSIX way (err=%v); the regression cannot be stated here", err)
+		}
+		if _, err := os.Stat(filepath.Join(state, "probe-target.json")); !os.IsNotExist(err) {
+			t.Fatalf("the kernel probe landed beside the link (err=%v)", err)
+		}
+
+		if got, err := pauseWriteTarget(fx.sentinel); err != nil || filepath.Base(got) != "target.json" || !sameDirPath(filepath.Dir(got), other) {
+			t.Errorf("pauseWriteTarget: want the file the filesystem resolves to under %s, got %q (err=%v)", other, got, err)
+		}
+
+		t.Run("existing file is replaced; the file beside the link is untouched", func(t *testing.T) {
+			const old = `{"engaged_at":"2026-08-10T00:00:00Z","reason":"old"}` + "\n"
+			if err := os.WriteFile(kernelTarget, []byte(old), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(beside, []byte("unrelated"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			fx.guardWriter(t)
+			cmd, _ := newOutCmd()
+			if err := runPauseEngage(cmd, []string{"filesystem"}); err != nil {
+				t.Fatalf("engage: %v", err)
+			}
+			raw, err := os.ReadFile(kernelTarget)
+			if err != nil {
+				t.Fatalf("kernel target: %v", err)
+			}
+			if reason := pauseReason(t, raw); reason != "filesystem" {
+				t.Errorf("engage must replace the file the filesystem resolves to, got %q in %s", raw, kernelTarget)
+			}
+			if got, err := os.ReadFile(beside); err != nil || string(got) != "unrelated" {
+				t.Errorf("the file beside the link is not the sentinel and must be left alone (body=%q err=%v)", got, err)
+			}
+			assertSentinelLink(t, fx.sentinel, filepath.FromSlash(linkText))
+			if out := statusOutput(t, fx); !strings.Contains(out, "  reason:     filesystem\n") {
+				t.Errorf("status must read the replaced file through the link, got %q", out)
+			}
+			assertNoTemporaryFileUnder(t, fx.root)
+		})
+
+		t.Run("missing file is created; nothing appears beside the link", func(t *testing.T) {
+			for _, p := range []string{kernelTarget, beside} {
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					t.Fatalf("remove %s: %v", p, err)
+				}
+			}
+
+			fx.guardWriter(t)
+			cmd, _ := newOutCmd()
+			if err := runPauseEngage(cmd, []string{"created where the filesystem resolves"}); err != nil {
+				t.Fatalf("engage: %v", err)
+			}
+			if info, err := os.Stat(kernelTarget); err != nil || !info.Mode().IsRegular() {
+				t.Errorf("engage must create the file the dangling chain resolves to (info=%v err=%v)", info, err)
+			}
+			if _, err := os.Lstat(beside); !os.IsNotExist(err) {
+				t.Errorf("nothing may be created beside the link (err=%v)", err)
+			}
+			assertSentinelLink(t, fx.sentinel, filepath.FromSlash(linkText))
+			if out := statusOutput(t, fx); !strings.Contains(out, "state:    engaged\n") {
+				t.Errorf("after engaging through the chain status must be engaged, got %q", out)
+			}
+			assertNoTemporaryFileUnder(t, fx.root)
+		})
+	})
+}
+
+// Engage does not trust its own resolution. Handed a wrong answer for the
+// sentinel's write target, it refuses BEFORE replacing an unrelated existing
+// file, and reports an error rather than success.
+func TestPauseEngage_RefusesAWriteTargetTheSentinelDoesNotResolveTo(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		const old = `{"engaged_at":"2026-08-10T00:00:00Z","reason":"old"}` + "\n"
+		fx.writeSentinel(t, old)
+		unrelated := filepath.Join(fx.root, "elsewhere", "unrelated.json")
+		if err := os.MkdirAll(filepath.Dir(unrelated), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fx.assertOwns(t, unrelated)
+		if err := os.WriteFile(unrelated, []byte("unrelated"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		original := pauseResolveWriteTarget
+		t.Cleanup(func() { pauseResolveWriteTarget = original })
+		pauseResolveWriteTarget = func(string) (string, error) { return unrelated, nil }
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		err := runPauseEngage(cmd, []string{"x"})
+
+		if err == nil || !strings.HasPrefix(err.Error(), "engage pause:") || !strings.Contains(err.Error(), "does not resolve to it") {
+			t.Errorf("engage must refuse a target the sentinel path does not resolve to, got %v", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("a refused engage must not report success, got %q", buf.String())
+		}
+		if got, readErr := os.ReadFile(unrelated); readErr != nil || string(got) != "unrelated" {
+			t.Errorf("the unrelated file must be left exactly as it was (body=%q err=%v)", got, readErr)
+		}
+		if got, readErr := os.ReadFile(fx.sentinel); readErr != nil || string(got) != old {
+			t.Errorf("a refused engage must leave the sentinel untouched (body=%q err=%v)", got, readErr)
+		}
+		if out := statusOutput(t, fx); !strings.Contains(out, "  reason:     old\n") {
+			t.Errorf("the pause in force must be unchanged, got %q", out)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// The same guard on the other side of the write only REPORTS. A file engage
+// created at a path the sentinel does not reach stays where it was written:
+// by then nothing can tell it from a later writer's published sentinel, and
+// removing it would undo that writer. Engage returns an error instead of
+// success, so a dangling link never silently reads as engaged to the operator
+// while every reader sees no sentinel.
+func TestPauseEngage_ReportsACreatedFileTheSentinelDoesNotReachAndLeavesIt(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		target := fx.symlinkTarget(t, "") // dangling; the kernel's answer is elsewhere/target.json
+		stray := filepath.Join(fx.root, "elsewhere", "stray.json")
+		fx.assertOwns(t, stray)
+
+		original := pauseResolveWriteTarget
+		t.Cleanup(func() { pauseResolveWriteTarget = original })
+		pauseResolveWriteTarget = func(string) (string, error) { return stray, nil }
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		err := runPauseEngage(cmd, []string{"x"})
+
+		if err == nil || !strings.Contains(err.Error(), "does not resolve to the written file") || !strings.Contains(err.Error(), "left in place") {
+			t.Errorf("engage must report that the sentinel path does not reach what it wrote, got %v", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("a refused engage must not report success, got %q", buf.String())
+		}
+		raw, readErr := os.ReadFile(stray)
+		switch {
+		case readErr != nil:
+			t.Errorf("the written file must be left in place and reported, never removed (err=%v)", readErr)
+		case pauseReason(t, raw) != "x":
+			t.Errorf("the file left in place must be the one engage wrote (body=%q)", raw)
+		}
+		if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+			t.Errorf("the dangling link's real target must not have been created (err=%v)", statErr)
+		}
+		if info, lerr := os.Lstat(fx.sentinel); lerr != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("the sentinel link must be left in place (info=%v err=%v)", info, lerr)
+		}
+		if out := statusOutput(t, fx); !strings.Contains(out, "state:    disengaged\n") {
+			t.Errorf("readers must still see no sentinel, got %q", out)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// pauseStatFunc is the type of the stat engage's identity check looks through.
+type pauseStatFunc = func(string) (os.FileInfo, error)
+
+// hookSentinelLook replaces the n-th look engage's identity check takes at the
+// sentinel path with fn, which receives the real stat for when it wants the
+// true answer. That lets a test put a second writer's publication, or a wrong
+// answer, between two looks of the check.
+func hookSentinelLook(t *testing.T, sentinel string, nth int, fn func(real pauseStatFunc) (os.FileInfo, error)) {
+	t.Helper()
+	original := pauseStatFile
+	t.Cleanup(func() { pauseStatFile = original })
+	looks := 0
+	pauseStatFile = func(p string) (os.FileInfo, error) {
+		if p != sentinel {
+			return original(p)
+		}
+		looks++
+		if looks != nth {
+			return original(p)
+		}
+		return fn(original)
+	}
+}
+
+// publishLater does on the sentinel path what a second engage's writer does:
+// it replaces the sentinel atomically with a body of its own.
+func (f pauseFixture) publishLater(t *testing.T, reason string) {
+	t.Helper()
+	body := fmt.Sprintf("{\"engaged_at\":\"2026-08-10T00:00:00Z\",\"reason\":%q}\n", reason)
+	if err := pauseReplaceFile(f.sentinel, []byte(body)); err != nil {
+		t.Fatalf("later writer: %v", err)
+	}
+}
+
+// assertPauseInForce fails unless the sentinel carries reason and status
+// reports it.
+func (f pauseFixture) assertPauseInForce(t *testing.T, reason string) {
+	t.Helper()
+	if got := readPauseMeta(t, f); got["reason"] != reason {
+		t.Errorf("want the sentinel to carry reason %q, got %v", reason, got)
+	}
+	if out := statusOutput(t, f); !strings.Contains(out, "  reason:     "+reason+"\n") {
+		t.Errorf("want status to report reason %q, got %q", reason, out)
+	}
+}
+
+// removeSentinel clears the fixture's default sentinel, so a subtest can start
+// where two concurrent engages both start: with nothing there.
+func (f pauseFixture) removeSentinel(t *testing.T) {
+	t.Helper()
+	f.assertOwns(t, f.sentinel)
+	if err := os.Remove(f.sentinel); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("remove fixture sentinel: %v", err)
+	}
+}
+
+// Two engages that both start with the sentinel absent both create it. When
+// the earlier one then looks through the sentinel path and finds a file it did
+// not write, it must neither remove that file nor fail: telling "my write went
+// somewhere else" from "someone published after me" would take a lock, and
+// this writer is not one. A target that changed during the check is not a
+// disagreement, and the later writer's sentinel stays — last writer wins.
+//
+// With a plain sentinel the target and the sentinel path are the same name,
+// and the check looks three times: at the target, then through the sentinel
+// path, then at the target again. The hooks below replace one of those looks.
+func TestPauseEngage_ANewerSentinelPublishedDuringThePostWriteCheckIsKept(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		engageEarlier := func(t *testing.T) {
+			t.Helper()
+			fx.guardWriter(t)
+			cmd, buf := newOutCmd()
+			if err := runPauseEngage(cmd, []string{"earlier"}); err != nil {
+				t.Errorf("engage: a later writer's publication must not fail the earlier engage: %v", err)
+			}
+			if !strings.HasPrefix(buf.String(), "engaged\n") {
+				t.Errorf("engage: want the engaged report, got %q", buf.String())
+			}
+		}
+
+		// The interleaving that once undid the later writer: the earlier
+		// engage has looked once and seen its own file; the later one
+		// publishes; the earlier engage looks again and finds a file it did
+		// not write. Two bare looks would call that a disagreement.
+		t.Run("published after the earlier engage's first look", func(t *testing.T) {
+			fx.removeSentinel(t)
+			hookSentinelLook(t, fx.sentinel, 1, func(real pauseStatFunc) (os.FileInfo, error) {
+				info, err := real(fx.sentinel) // its own file, as it was
+				fx.publishLater(t, "later")
+				return info, err
+			})
+			engageEarlier(t)
+			fx.assertPauseInForce(t, "later")
+			assertNoTemporaryFileUnder(t, fx.root)
+		})
+
+		// The same, one look later: the earlier engage's next look already
+		// finds the later writer's file.
+		t.Run("published between the later looks", func(t *testing.T) {
+			fx.removeSentinel(t)
+			hookSentinelLook(t, fx.sentinel, 2, func(real pauseStatFunc) (os.FileInfo, error) {
+				fx.publishLater(t, "later")
+				return real(fx.sentinel)
+			})
+			engageEarlier(t)
+			fx.assertPauseInForce(t, "later")
+			assertNoTemporaryFileUnder(t, fx.root)
+		})
+
+		// The later engage publishes first, so every look of the earlier
+		// one's check sees the later writer's file.
+		t.Run("published before the check begins", func(t *testing.T) {
+			fx.removeSentinel(t)
+			hookSentinelLook(t, fx.sentinel, 1, func(real pauseStatFunc) (os.FileInfo, error) {
+				fx.publishLater(t, "later")
+				return real(fx.sentinel)
+			})
+			engageEarlier(t)
+			fx.assertPauseInForce(t, "later")
+			assertNoTemporaryFileUnder(t, fx.root)
+		})
+
+		// A STABLE disagreement — the target did not change during the check
+		// and the sentinel path resolves elsewhere — is reported, and the
+		// published file is left exactly where it was written.
+		t.Run("a stable disagreement is reported and the file is left in place", func(t *testing.T) {
+			fx.removeSentinel(t)
+			unrelated := filepath.Join(fx.root, "unrelated.json")
+			fx.assertOwns(t, unrelated)
+			if err := os.WriteFile(unrelated, []byte("unrelated"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			hookSentinelLook(t, fx.sentinel, 2, func(real pauseStatFunc) (os.FileInfo, error) {
+				return real(unrelated) // the sentinel path "resolves" somewhere else
+			})
+			fx.guardWriter(t)
+			cmd, buf := newOutCmd()
+			err := runPauseEngage(cmd, []string{"earlier"})
+			if err == nil || !strings.Contains(err.Error(), "does not resolve to the written file") || !strings.Contains(err.Error(), "left in place") {
+				t.Errorf("engage must report a stable disagreement instead of success, got %v", err)
+			}
+			if buf.Len() != 0 {
+				t.Errorf("a reported disagreement must not also report success, got %q", buf.String())
+			}
+			// The disagreement is reported, never acted on: the file engage
+			// wrote is still there, whole.
+			fx.assertPauseInForce(t, "earlier")
+			assertNoTemporaryFileUnder(t, fx.root)
+		})
+	})
+}
+
+// === non-regular sentinel files =============================================
+
+// pauseMakeFIFO creates a named pipe at path with mkfifo(1). It reports false —
+// and skips the test — where the tool or the file type is unavailable, so a
+// FIFO row is never reported as passed where it could not be exercised.
+func pauseMakeFIFO(t *testing.T, path string) bool {
+	t.Helper()
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skipf("mkfifo is not available on this platform: named-pipe behaviour is not enforceable here")
+		return false
+	}
+	if out, err := exec.Command(mkfifo, path).CombinedOutput(); err != nil {
+		t.Skipf("mkfifo %s: %v (%s): named-pipe behaviour is not enforceable here", path, err, out)
+		return false
+	}
+	return true
+}
+
+// pauseCallBounded runs fn and fails the test if it has not returned within
+// limit: the guard that keeps a writer which (wrongly) opens a FIFO from
+// hanging the suite.
+func pauseCallBounded(t *testing.T, limit time.Duration, fn func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("the call did not return within %s: it blocked on a non-regular sentinel", limit)
+		return nil
+	}
+}
+
+// A named pipe at the sentinel path: the in-place write would have blocked
+// until something opened the pipe for reading. Engage refuses it without
+// opening it — that is what the time bound proves — and leaves it in place.
+func TestPauseEngage_RefusesFIFOSentinelWithoutOpeningIt(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		fx.assertOwns(t, fx.sentinel)
+		if !pauseMakeFIFO(t, fx.sentinel) {
+			return
+		}
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		err := pauseCallBounded(t, 5*time.Second, func() error { return runPauseEngage(cmd, []string{"x"}) })
+		if err == nil {
+			t.Fatal("engage over a named pipe: want a refusal, got nil")
+		}
+		if !strings.HasPrefix(err.Error(), "engage pause:") || !strings.Contains(err.Error(), "named pipe") {
+			t.Errorf("engage over a named pipe: want an 'engage pause:' refusal naming the pipe, got %q", err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("a refused engage must not report success, got %q", buf.String())
+		}
+		if info, statErr := os.Lstat(fx.sentinel); statErr != nil || info.Mode()&os.ModeNamedPipe == 0 {
+			t.Errorf("the named pipe must be left in place (info=%v err=%v)", info, statErr)
+		}
+		assertNoTemporaryFileUnder(t, fx.root)
+	})
+}
+
+// Disengage of a named pipe removes it, as unlink always did: every file type
+// except a directory is removed as itself.
+func TestPauseDisengage_RemovesFIFOSentinel(t *testing.T) {
+	fx := newPauseFixture(t)
+	fx.inRepo(t, func() {
+		fx.assertOwns(t, fx.sentinel)
+		if !pauseMakeFIFO(t, fx.sentinel) {
+			return
+		}
+		fx.guardWriter(t)
+		cmd, buf := newOutCmd()
+		if err := runPauseDisengage(cmd, nil); err != nil {
+			t.Fatalf("disengage over a named pipe: %v", err)
+		}
+		if !strings.Contains(buf.String(), "(removed; covered new work is permitted again)") {
+			t.Errorf("disengage of a named pipe: want the removed wording, got %q", buf.String())
+		}
+		if _, err := os.Lstat(fx.sentinel); !os.IsNotExist(err) {
+			t.Errorf("the named pipe was not removed (err=%v)", err)
+		}
 	})
 }
 
@@ -1457,9 +2511,37 @@ func TestPauseHelp_StatesTheContractAsImplemented(t *testing.T) {
 		// The override applies only inside a harness install.
 		"locate the harness install from the current directory first",
 		"without consulting the override",
+		// A relative override is resolved against the current directory.
+		"is resolved against the current directory",
+		"or use an absolute path",
 	} {
 		if !strings.Contains(long, want) {
 			t.Errorf("long help must state %q", want)
+		}
+	}
+}
+
+// The engage and disengage help state what the verbs do about a directory at
+// the sentinel path (both refuse it, neither removes it), matching the verbs.
+func TestPauseHelp_StatesTheDirectoryRefusal(t *testing.T) {
+	engage := squash(pauseEngageCmd.Long)
+	for _, want := range []string{
+		"written atomically",
+		"refuses to replace anything at the sentinel path that is neither a regular file nor a symbolic link",
+		"leaves it in place",
+	} {
+		if !strings.Contains(engage, want) {
+			t.Errorf("engage help must state %q", want)
+		}
+	}
+	disengage := squash(pauseDisengageCmd.Long)
+	for _, want := range []string{
+		"A directory at the sentinel path is never removed",
+		"reports an error and leaves it in place",
+		"remove it by hand",
+	} {
+		if !strings.Contains(disengage, want) {
+			t.Errorf("disengage help must state %q", want)
 		}
 	}
 }

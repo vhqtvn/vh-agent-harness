@@ -1423,7 +1423,9 @@ export default function transform({ context }) {
   consumers, the bgshell port and the CLI verbs at one shared state root (the
   CLI verbs locate the harness install from the current directory first and
   apply the override only inside one; outside any install, `engage` errors and
-  `status`/`disengage` report disengaged without consulting it). **Not
+  `status`/`disengage` report disengaged without consulting it). Use an
+  absolute path for the override: the CLI verbs resolve a relative one
+  against the current working directory each time they run. **Not
   covered:** processes started outside bgshell, and commands that are not on
   the denylist (they are admitted by name). **Evidence:** a command typed as
   ordinary chat text, instead of dispatched as a real command, never reaches
@@ -1440,8 +1442,10 @@ export default function transform({ context }) {
   malformed/unreadable=engaged fail-safe; indeterminate FS
   failure=engaged+degraded) implemented identically by the JS contract module
   (`.opencode/scripts/pause-new-work.js`), the OpenCode plugin
-  (`.opencode/plugins/pause-new-work.js`), and the Python bgshell port.
-  **There is NO auto-engagement:** a watchdog/auto-detection layer is declined
+  (`.opencode/plugins/pause-new-work.js`), and the Python bgshell port. A
+  directory at the sentinel path reads as engaged (degraded) and is never
+  removed by `disengage`: `engage` and `disengage` both refuse it, so clear it
+  by hand. **There is NO auto-engagement:** a watchdog/auto-detection layer
   and closed (same checkpoint, entry
   `defer-016-pause-new-work-watchdog-auto-engagement`), and engage/disengage
   are operator-driven only. The slash command

@@ -25,12 +25,25 @@ package cli
 //	sentinel present + unreadable   -> engaged (fail-safe)
 //	indeterminate FS check failure  -> engaged + DEGRADED
 //
+// The WRITE side is deliberately narrow. Engage replaces a regular sentinel
+// file atomically (temporary file in the same directory, then rename: a reader
+// sees the previous sentinel or the new one, never a half-written one). It is
+// last-writer-wins and serializes nothing, and it never removes a file it has
+// published: only the temporary file it staged is ever cleaned up. A directory
+// at the sentinel path is refused by both engage and disengage and is never
+// removed; engage also refuses anything else there that is neither a regular
+// file nor a symbolic link. A symbolic link is written THROUGH by engage — to
+// the file the filesystem resolves it to, which engage confirms against the
+// sentinel path before the write and, as a report only, after it — and removed
+// AS A LINK by disengage, exactly as before.
+//
 // The sentinel lives under stateRoot = OPENCODE_STATE_ROOT (override) or
 // <repoRoot>/.opencode/state. That subtree is drift-exempt
 // (internal/drift/drift.go managedSubtreesToSkip includes .opencode/state), so
 // creating/removing the sentinel never trips managed-drift.
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -92,8 +105,10 @@ OPENCODE_STATE_ROOT points them at one shared state root). These verbs locate
 the harness install from the current directory first and apply
 OPENCODE_STATE_ROOT only inside one: outside any install, engage errors, while
 status and disengage report disengaged without consulting the override, even
-if a sentinel exists at the override root. Engage and disengage are
-operator-driven only; there is no auto-engagement.
+if a sentinel exists at the override root. A relative OPENCODE_STATE_ROOT is
+resolved against the current directory each time it is used, so run these
+verbs from the directory the readers run in, or use an absolute path. Engage
+and disengage are operator-driven only; there is no auto-engagement.
 
 Subcommands:
   engage [reason]    write the sentinel; refuse covered new child dispatch
@@ -115,7 +130,11 @@ when it is set). Covered dispatch seams will
 refuse new child dispatch with a clear message. Nothing running is cancelled,
 but a workflow whose next step needs a new child dispatch stalls until you
 disengage. An optional reason string is stored as advisory metadata in the
-sentinel.`,
+sentinel.
+
+The sentinel file is written atomically. Engage refuses to replace anything at
+the sentinel path that is neither a regular file nor a symbolic link (a
+directory, for example) and leaves it in place.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runPauseEngage,
 }
@@ -142,7 +161,9 @@ var pauseDisengageCmd = &cobra.Command{
 	Long: `Disengage the repo-scoped pause on new work.
 
 Removes the sentinel file so covered dispatch seams resume permitting new work.
-A no-op (exit 0) when the sentinel is already absent.`,
+A no-op (exit 0) when the sentinel is already absent. A directory at the
+sentinel path is never removed: disengage reports an error and leaves it in
+place, so remove it by hand if that is what you intend.`,
 	Args: cobra.NoArgs,
 	RunE: runPauseDisengage,
 }
@@ -168,11 +189,27 @@ func pauseProjectRoot() (string, error) {
 
 // pauseStateRoot mirrors the JS contract: OPENCODE_STATE_ROOT override, else
 // <repoRoot>/.opencode/state.
+//
+// A relative override is normalized against the EXISTING process cwd — never
+// against an invented root such as the repo root or the binary's directory —
+// and returned as an absolute path, so every path the verbs report and touch
+// is the one the readers resolve. It is evaluated against the cwd on each
+// call; no verb changes directory, so within one run it is a single
+// destination. From another directory the same relative name still names
+// another destination, exactly as it does for the readers: use an absolute
+// path to share one state root.
 func pauseStateRoot(repoRoot string) string {
-	if override := strings.TrimSpace(os.Getenv("OPENCODE_STATE_ROOT")); override != "" {
+	override := strings.TrimSpace(os.Getenv("OPENCODE_STATE_ROOT"))
+	if override == "" {
+		return filepath.Join(repoRoot, ".opencode", "state")
+	}
+	if filepath.IsAbs(override) {
 		return override
 	}
-	return filepath.Join(repoRoot, ".opencode", "state")
+	if abs, err := filepath.Abs(override); err == nil {
+		return abs
+	}
+	return override
 }
 
 func pauseSentinelPath(repoRoot string) string {
@@ -203,11 +240,239 @@ func pauseReadState(repoRoot string) (engaged, degraded bool, meta map[string]an
 	return true, false, parsed, nil
 }
 
+// pauseFileKind names what sits at a path when it is neither a regular file
+// nor a symbolic link, for the refusal message.
+func pauseFileKind(mode os.FileMode) string {
+	switch {
+	case mode.IsDir():
+		return "a directory"
+	case mode&os.ModeNamedPipe != 0:
+		return "a named pipe"
+	case mode&os.ModeSocket != 0:
+		return "a socket"
+	case mode&os.ModeDevice != 0:
+		return "a device"
+	default:
+		return "not a regular file"
+	}
+}
+
+// pauseWriteTarget returns the path engage writes for the sentinel path sp.
+//
+// A symbolic link keeps the meaning the in-place write always gave it: engage
+// writes THROUGH the link. The returned path is the file the filesystem itself
+// opens at sp — the final regular file the chain names, or the (missing) path
+// a dangling link names, which engage then creates; the link itself is left in
+// place. Anything else that exists there — a directory, a named pipe, a
+// socket, a device — is refused: the in-place write failed on a directory and
+// could block on a pipe, and replace-by-rename would silently swap such a node
+// out.
+//
+// The chain is resolved the way the filesystem resolves it, never by cleaning
+// the path text. A link may read "alias/../x" while alias is itself a link to
+// another directory: the filesystem walks into alias first and lands beside
+// ITS parent, which is not the directory the link sits in. Cleaning ".."
+// lexically would name the file beside the link instead, and engage would
+// replace that one. So every hop hands the directory part of the next
+// candidate to filepath.EvalSymlinks uncleaned, and nothing here joins or
+// cleans text that still contains a link. Engage then asks the filesystem to
+// confirm the answer (pauseResolvesTo) before it writes and again after.
+func pauseWriteTarget(sp string) (string, error) {
+	dir, base := filepath.Split(sp) // Split does not clean: "alias/.." must survive
+	current, err := pauseResolvedJoin(dir, base)
+	if err != nil {
+		return "", err
+	}
+	// The kernel gives up on a link chain after a bounded number of hops;
+	// this walk stops on its own instead of looping on a cycle.
+	for hop := 0; hop < 40; hop++ {
+		info, err := os.Lstat(current)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return current, nil
+			}
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			if info.Mode().IsRegular() {
+				return current, nil
+			}
+			return "", fmt.Errorf("refusing to replace %s: it is %s, not a sentinel file; remove it by hand if that is what you intend", current, pauseFileKind(info.Mode()))
+		}
+		if current, err = pauseNextHop(current); err != nil {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%s: too many levels of symbolic links", sp)
+}
+
+// pauseNextHop returns the path the symbolic link at current names. The link
+// text is never cleaned: a relative target is appended to the link's own
+// directory (already resolved) as-is, and only the final name is joined.
+func pauseNextHop(current string) (string, error) {
+	link, err := os.Readlink(current)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(link) {
+		link = filepath.Dir(current) + string(filepath.Separator) + link
+	}
+	dir, base := filepath.Split(link)
+	return pauseResolvedJoin(dir, base)
+}
+
+// pauseResolvedJoin resolves dir through the filesystem — every symlink in
+// it, and every ".." that follows one — and appends base. dir must exist.
+func pauseResolvedJoin(dir, base string) (string, error) {
+	if dir == "" {
+		dir = "."
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(resolved, base), nil
+}
+
+// pauseStatFile is the stat pauseResolvesTo looks through. It is a variable
+// only so a test can put another writer's publication, or a wrong answer,
+// between the looks.
+var pauseStatFile = os.Stat
+
+// pauseResolvesTo reports whether the sentinel path sp resolves, exactly as
+// every reader follows it, to the file at target. This is what keeps a
+// write-through from ever landing on a file the sentinel path does not
+// resolve to — the reason pauseWriteTarget's arithmetic is confirmed rather
+// than trusted.
+//
+// The read is stable: target is looked at on both sides of the look through
+// sp, and a target that appeared, vanished, or was replaced in between
+// reports changed — NOT a mismatch. A single pair of looks could not tell
+// "the sentinel path never named this file" from "another engage published
+// after me", and acting on the second as if it were the first is how an
+// earlier writer would undo a later one.
+func pauseResolvesTo(sp, target string) (resolves, changed bool) {
+	before, errBefore := pauseStatFile(target)
+	through, errThrough := pauseStatFile(sp)
+	after, errAfter := pauseStatFile(target)
+	if errBefore != nil || errAfter != nil || !os.SameFile(before, after) {
+		return false, true
+	}
+	if errThrough != nil {
+		return false, false // the sentinel path names no file at all
+	}
+	return os.SameFile(through, before), false
+}
+
+// pauseResolveWriteTarget is the target resolution engage uses. It is a
+// variable only so a test can hand engage a wrong answer and prove that the
+// filesystem confirmation refuses it.
+var pauseResolveWriteTarget = pauseWriteTarget
+
+// pauseRenameFile is the rename step of pauseReplaceFile. It is a variable
+// only so a test can force the failure that exercises the cleanup path.
+var pauseRenameFile = os.Rename
+
+// pauseCreateSibling exclusively creates a new, uniquely named file next to
+// base in dir, with perm under the process umask.
+func pauseCreateSibling(dir, base string, perm os.FileMode) (*os.File, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		var raw [6]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, err
+		}
+		name := filepath.Join(dir, fmt.Sprintf(".%s.%x.tmp", base, raw))
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if os.IsExist(err) {
+			continue // that name is taken; draw another
+		}
+		return f, err
+	}
+	return nil, fmt.Errorf("%s: no free temporary file name for %s", dir, base)
+}
+
+// pauseReplaceFile atomically replaces (or creates) the regular file at path
+// with body. The body goes to a uniquely named temporary file in the SAME
+// directory (rename is atomic only within one filesystem), which is then
+// renamed over path. A reader therefore sees either the previous sentinel or
+// the new one, never a partially written one. Any failure before the rename
+// removes the temporary file and leaves path exactly as it was; nothing is
+// removed after a successful rename, since the temporary name is then free
+// for another writer to draw. A process killed between the two steps can
+// leave the temporary file behind; it is inert (nothing reads that name) and
+// can be deleted by hand.
+//
+// The file keeps the mode the in-place write used to leave: 0644 under the
+// process umask for a new sentinel, and the mode already on disk when an
+// existing one is replaced. This is last-writer-wins — it serializes nothing
+// and is not a locking protocol.
+func pauseReplaceFile(path string, body []byte) error {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	perm := os.FileMode(0o644)
+	keepMode := false
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		perm, keepMode = info.Mode().Perm(), true
+	}
+	tmp, err := pauseCreateSibling(dir, base, perm)
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	staged := true // until the rename succeeds, the temporary name is ours alone
+	defer func() {
+		if staged {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(body); err != nil {
+		tmp.Close()
+		return err
+	}
+	if keepMode {
+		// Creation applied the process umask; restore the mode it had.
+		if err := tmp.Chmod(perm); err != nil {
+			tmp.Close()
+			return err
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := pauseRenameFile(tmpName, path); err != nil {
+		return err
+	}
+	staged = false
+	return nil
+}
+
 // pauseEngageSentinel writes the sentinel + advisory metadata.
+//
+// A sentinel path that is a symbolic link is written THROUGH, to the file the
+// filesystem resolves it to. Because that resolution is arithmetic, it is not
+// trusted on its own: the filesystem is asked to confirm that the sentinel
+// path and the resolved target are the same file before anything existing is
+// replaced, and again after the write. A disagreement before the write
+// refuses it, so the write never lands somewhere else. A disagreement after
+// it is only REPORTED: the published file is left in place, because at that
+// point nothing can tell it from a later writer's sentinel, and removing it
+// would undo that writer.
 func pauseEngageSentinel(repoRoot, reason string) (string, error) {
 	sp := pauseSentinelPath(repoRoot)
 	if err := os.MkdirAll(filepath.Dir(sp), 0o755); err != nil {
 		return sp, err
+	}
+	target, err := pauseResolveWriteTarget(sp)
+	if err != nil {
+		return sp, err
+	}
+	if _, statErr := os.Lstat(target); statErr == nil {
+		// An existing file is about to be replaced, so it must already be
+		// the one the sentinel path resolves to.
+		if resolves, changed := pauseResolvesTo(sp, target); !resolves && !changed {
+			return sp, fmt.Errorf("refusing to write %s: the sentinel path %s does not resolve to it; leaving both untouched", target, sp)
+		}
+	} else if !os.IsNotExist(statErr) {
+		return sp, statErr
 	}
 	trimmed := strings.TrimSpace(reason)
 	meta := map[string]any{
@@ -222,15 +487,37 @@ func pauseEngageSentinel(repoRoot, reason string) (string, error) {
 		return sp, err
 	}
 	body = append(body, '\n')
-	return sp, os.WriteFile(sp, body, 0o644)
+	if err := pauseReplaceFile(target, body); err != nil {
+		return sp, err
+	}
+	// Through the sentinel path itself, the file just written should now be
+	// the one every reader opens. If it is not, that is reported and nothing
+	// is removed (see above).
+	if resolves, changed := pauseResolvesTo(sp, target); !resolves && !changed {
+		return sp, fmt.Errorf("the sentinel path %s does not resolve to the written file %s; the file was left in place", sp, target)
+	}
+	return sp, nil
 }
 
 // pauseDisengageSentinel removes the sentinel. A missing sentinel is a clean
-// no-op.
+// no-op. A symbolic link is removed as a link (its target is never touched)
+// and so is any other file type — EXCEPT a directory, which is refused and
+// left in place: it is not a sentinel, the JS contract refuses it too, and
+// the operator removes it by hand. The type is checked immediately before the
+// removal, on the same path; the two steps are not atomic.
 func pauseDisengageSentinel(repoRoot string) (path string, existed bool, err error) {
 	sp := pauseSentinelPath(repoRoot)
-	err = os.Remove(sp)
+	info, err := os.Lstat(sp)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return sp, false, nil
+		}
+		return sp, false, err
+	}
+	if info.IsDir() {
+		return sp, false, fmt.Errorf("refusing to remove %s: it is a directory, not a sentinel file; remove it by hand if that is what you intend", sp)
+	}
+	if err := os.Remove(sp); err != nil {
 		if os.IsNotExist(err) {
 			return sp, false, nil
 		}
@@ -270,7 +557,14 @@ func runPauseStatus(cmd *cobra.Command, _ []string) error {
 			fmt.Fprintf(out, "  error: %v\n", readErr)
 		}
 		fmt.Fprintln(out, "  (the sentinel could not be read cleanly; covered new work is refused")
-		fmt.Fprintln(out, "   as a precaution. Recover by disengaging or correcting the file.)")
+		if info, lerr := os.Lstat(sp); lerr == nil && info.IsDir() {
+			// The one degraded shape disengage cannot lift. Say so, instead
+			// of offering disengage as the way out.
+			fmt.Fprintln(out, "   as a precaution. The sentinel path is a directory, which disengage")
+			fmt.Fprintln(out, "   never removes: clear it by hand to disengage.)")
+			return nil
+		}
+		fmt.Fprintln(out, "   as a precaution. Recover by disengaging or by correcting the file.)")
 		fmt.Fprintf(out, "\nTo disengage: vh-agent-harness pause-new-work disengage\n")
 		return nil
 	}
