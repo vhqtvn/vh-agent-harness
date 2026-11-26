@@ -37,6 +37,23 @@ type releaseTagManifestResult struct {
 	AcceptedOverrides []map[string]interface{} `json:"accepted_overrides"`
 }
 
+// fixtureMakefile is the scratch repos' Makefile: the `test-js` target that
+// G0's JS leg (`make test-js`) runs. The recipe mirrors the real Makefile
+// (node --test over the suite's test files).
+const fixtureMakefile = "test-js:\n\tnode --test tests/scripts/*.test.mjs\n"
+
+// fixtureJSGreen is the scratch repos' green JS suite. `.mjs` on purpose:
+// these fixtures also run under the go-test CI leg pinned to Node 18, which
+// cannot load the repo's own ESM `.test.js` files (they rely on
+// module-syntax detection).
+const fixtureJSGreen = `import { test } from "node:test";
+import assert from "node:assert/strict";
+
+test("fixture JS suite is green", () => {
+  assert.equal(1 + 1, 2);
+});
+`
+
 // setupReleaseTagManifestRepo mirrors setupReleaseTagRepo but additionally
 // commits a manifest at .vh-agent-harness/release-defer-dispositions.json in
 // the manifest-only immediate-child commit (HEAD^..HEAD diff is exactly the
@@ -45,7 +62,9 @@ type releaseTagManifestResult struct {
 // manifest blob SHA, and the parent commit (P) that the manifest evaluates.
 func setupReleaseTagManifestRepo(t *testing.T, spec manifestSpec) (scratch, wrapper, manifestPath, manifestSHA, parentCommit string) {
 	t.Helper()
-	for _, bin := range []string{"bash", "git"} {
+	// G0's JS leg (`make test-js`) is part of the green-tree gate, so the
+	// wrapper needs make here; skip (do not fail) where it is absent.
+	for _, bin := range []string{"bash", "git", "make"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not on PATH: %v", bin, err)
 		}
@@ -116,8 +135,8 @@ func setupReleaseTagManifestRepo(t *testing.T, spec manifestSpec) (scratch, wrap
 		}
 	}
 	// Seed a buildable, gofmt-stable Go module so the wrapper's G0
-	// green-tree gate (go test/vet/build/gofmt) passes by default. The
-	// package name is non-main so no `func main()` is required.
+	// green-tree gate (go test/vet/build/gofmt/make test-js) passes by
+	// default. The package name is non-main so no `func main()` is required.
 	//
 	// Seed .gitignore with `bin/` (mirrors the real repo) so a ceremony-local
 	// binary at ./bin/vh-agent-harness (the path G0c resolves after the Layer 1
@@ -128,6 +147,11 @@ func setupReleaseTagManifestRepo(t *testing.T, spec manifestSpec) (scratch, wrap
 	writeFile("fileA.go", "package scratch\n")
 	writeFile("fileB.go", "package scratch\n")
 	writeFile("dir/fileC.go", "package scratch\n")
+	// G0's JS leg (`make test-js`) needs a Makefile with a test-js target and
+	// a green JS suite. Both sit in the INITIAL (pre-tag) commit, so neither
+	// is in the release arc.
+	writeFile("Makefile", fixtureMakefile)
+	writeFile("tests/scripts/fixture-green.test.mjs", fixtureJSGreen)
 	git("add", "-A")
 	git("commit", "-q", "-m", "initial")
 	git("tag", "v0.1.0")
@@ -915,6 +939,59 @@ func TestReleaseTag_DeterministicGate_G0_GofmtRefuses(t *testing.T) {
 	}
 	if result.Error == nil || !strings.Contains(*result.Error, "gofmt") {
 		t.Errorf("error must mention gofmt; got %v", result.Error)
+	}
+}
+
+// fixtureJSRed is a deliberately failing JS test for the G0 JS-leg refuse
+// test below. `.mjs` for the same reason as fixtureJSGreen.
+const fixtureJSRed = `import { test } from "node:test";
+
+test("deliberately failing fixture JS test", () => {
+  throw new Error("injected JS failure");
+});
+`
+
+// TestReleaseTag_DeterministicGate_G0_JSSuiteRedRefuses — a committed JS test
+// that fails makes G0's `make test-js` leg fail and the wrapper refuse the
+// tag BEFORE `git tag -a`, while every Go command stays green. Fail-closed
+// matrix case 1 for the JS suite.
+func TestReleaseTag_DeterministicGate_G0_JSSuiteRedRefuses(t *testing.T) {
+	spec := manifestSpec{
+		ReleaseBaseKind:     "tag",
+		ReleaseBaseValue:    "v0.1.0",
+		ReconciliationScope: "release arc from v0.1.0 through evaluated_commit",
+		Records:             []manifestRecordSpec{seededNoDiscloseInvalid("defer-seed")},
+	}
+	scratch, wrapper, _, _, _ := setupReleaseTagManifestRepo(t, spec)
+	// Commit a failing JS test so G0 make test-js fails.
+	commitScratchFile(t, scratch, "tests/scripts/fixture-red.test.mjs", fixtureJSRed, "red js")
+	// Re-stamp the manifest so the DEFER gate passes and G0 gets to run.
+	restampManifest(t, scratch, spec)
+
+	msgFile := filepath.Join(t.TempDir(), "msg.txt")
+	if err := os.WriteFile(msgFile, []byte("release v0.2.0\n\n-test\n"), 0o644); err != nil {
+		t.Fatalf("write msg: %v", err)
+	}
+	exitCode, result, _, _, _ := runReleaseTagManifest(t, wrapper, msgFile, "v0.2.0", nil)
+
+	if exitCode == 0 {
+		t.Fatalf("a failing JS test must be REFUSED by G0 (nonzero); got exit 0")
+	}
+	if result.OK {
+		t.Errorf("expected ok=false; got true")
+	}
+	if tagExists(t, scratch, "v0.2.0") {
+		t.Errorf("tag v0.2.0 must NOT exist after G0 refusal")
+	}
+	// The error must name the JS gate (not a Go gate) and the failing test.
+	if result.Error == nil || !strings.Contains(*result.Error, "G0 make test-js failed") {
+		t.Errorf("error must mention G0 make test-js failed; got %v", result.Error)
+	}
+	if result.Error == nil || strings.Contains(*result.Error, "G0 go test") {
+		t.Errorf("error must not attribute the refusal to a Go gate; got %v", result.Error)
+	}
+	if result.Error == nil || !strings.Contains(*result.Error, "deliberately failing fixture JS test") {
+		t.Errorf("error must name the failing JS test; got %v", result.Error)
 	}
 }
 

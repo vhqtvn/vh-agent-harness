@@ -41,7 +41,11 @@ const GO = (() => { try { const r = spawnSync("go", ["version"]); return r.statu
 // even though script-mode bash is unaffected — probe the real shape, not an
 // artificial one. (Mirrors release-tag-g0-capture.test.js, landed 017330b.)
 const BASH = (() => { try { const r = spawnSync("bash", ["/dev/null"]); return r.status === 0; } catch (_) { return false; } })();
-const RUN = GO && BASH;
+// G0's JS leg runs `make test-js`: a missing make is the same class of
+// environment gap as a missing go.
+const MAKE = (() => { try { const r = spawnSync("make", ["--version"]); return r.status === 0; } catch (_) { return false; } })();
+const RUN = GO && BASH && MAKE;
+const SKIP_REASON = RUN ? false : "go, bash or make unavailable";
 
 // --- scratch-repo helpers ---------------------------------------------------
 
@@ -132,6 +136,11 @@ function setupCeremony(s2) {
         "go.mod": "module scratch\n\ngo 1.25.0\n",
         "pkg/pkg.go": "package pkg\n",
         "docs/planning/backlog.md": backlogMarkdown(s2.backlogRows),
+        // G0's JS leg (`make test-js`) needs a Makefile whose target runs a
+        // green JS suite, else the green-path arms below would refuse at G0.
+        // The suite file is .mjs (explicit module type).
+        "Makefile": "test-js:\n\tnode --test tests/scripts/*.test.mjs\n",
+        "tests/scripts/fixture-green.test.mjs": 'import { test } from "node:test";\nimport assert from "node:assert/strict";\n\ntest("fixture JS suite is green", () => {\n  assert.equal(1 + 1, 2);\n});\n',
     };
     for (const e of s2.evidence) {
         pFiles[`researches/sources/${e.packet}`] = packetMarkdown(e.records);
@@ -209,7 +218,7 @@ function parseEmit(stdout) {
 
 // --- tests ------------------------------------------------------------------
 
-test("crux: G6 refuses a PENDING hold before git tag -a (end-to-end)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("crux: G6 refuses a PENDING hold before git tag -a (end-to-end)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [{ id: "S2-x-001", status: "in_progress", packet: "p1.md" }],
         evidence: [{ packet: "p1.md", records: [{ id: "S2-x-001", verdict: "PENDING", skill: "x" }] }],
@@ -229,7 +238,7 @@ test("crux: G6 refuses a PENDING hold before git tag -a (end-to-end)", { skip: R
     } finally { dispose(root); }
 });
 
-test("evaluator-missing: tag absent (fail-closed)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("evaluator-missing: tag absent (fail-closed)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [{ id: "S2-x-001", status: "in_progress", packet: "p1.md" }],
         evidence: [{ packet: "p1.md", records: [{ id: "S2-x-001", verdict: "PENDING", skill: "x" }] }],
@@ -242,7 +251,7 @@ test("evaluator-missing: tag absent (fail-closed)", { skip: RUN ? false : "go/ba
     } finally { dispose(root); }
 });
 
-test("evaluator-crashed: tag absent (fail-closed)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("evaluator-crashed: tag absent (fail-closed)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [{ id: "S2-x-001", status: "in_progress", packet: "p1.md" }],
         evidence: [{ packet: "p1.md", records: [{ id: "S2-x-001", verdict: "PENDING", skill: "x" }] }],
@@ -255,7 +264,7 @@ test("evaluator-crashed: tag absent (fail-closed)", { skip: RUN ? false : "go/ba
     } finally { dispose(root); }
 });
 
-test("evaluator unparseable output: tag absent (fail-closed)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("evaluator unparseable output: tag absent (fail-closed)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [{ id: "S2-x-001", status: "done", packet: "p1.md" }],
         evidence: [{ packet: "p1.md", records: [{ id: "S2-x-001", verdict: "SATISFIED", skill: "x", pilot: "scratch (retrospective)" }] }],
@@ -268,7 +277,7 @@ test("evaluator unparseable output: tag absent (fail-closed)", { skip: RUN ? fal
     } finally { dispose(root); }
 });
 
-test("evaluator unknown classification: tag absent (fail-closed cross-check)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("evaluator unknown classification: tag absent (fail-closed cross-check)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [{ id: "S2-x-001", status: "done", packet: "p1.md" }],
         evidence: [{ packet: "p1.md", records: [{ id: "S2-x-001", verdict: "SATISFIED", skill: "x", pilot: "scratch (retrospective)" }] }],
@@ -281,7 +290,7 @@ test("evaluator unknown classification: tag absent (fail-closed cross-check)", {
     } finally { dispose(root); }
 });
 
-test("real evaluator-error through the wrapper (malformed evidence): tag absent", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("real evaluator-error through the wrapper (malformed evidence): tag absent", { skip: SKIP_REASON }, () => {
     // A structurally INVALID input (SATISFIED record missing required Pilot)
     // makes the real evaluator return evaluator-error (exit 2); the wrapper
     // must propagate the refusal and never reach git tag -a.
@@ -300,7 +309,7 @@ test("real evaluator-error through the wrapper (malformed evidence): tag absent"
     } finally { dispose(root); }
 });
 
-test("crux: a buried second s2-hold token (PENDING) is NOT invisible — wrapper refuses", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("crux: a buried second s2-hold token (PENDING) is NOT invisible — wrapper refuses", { skip: SKIP_REASON }, () => {
     // The multi-token bury bypass (commit-reviewer F1): a done row carrying TWO
     // tokens where the first is cleared and the second is PENDING. Without the
     // multi-token rejection, the evaluator would match only the first token
@@ -329,7 +338,7 @@ test("crux: a buried second s2-hold token (PENDING) is NOT invisible — wrapper
     } finally { dispose(root); }
 });
 
-test("resolved+SATISFIED: G6 passes and the tag may be created", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("resolved+SATISFIED: G6 passes and the tag may be created", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [{ id: "S2-x-001", status: "done", packet: "p1.md" }],
         evidence: [{ packet: "p1.md", records: [{ id: "S2-x-001", verdict: "SATISFIED", skill: "x", pilot: "scratch (retrospective)" }] }],
@@ -346,7 +355,7 @@ test("resolved+SATISFIED: G6 passes and the tag may be created", { skip: RUN ? f
     } finally { dispose(root); }
 });
 
-test("no S2 holds: G6 clear and the tag may be created", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("no S2 holds: G6 clear and the tag may be created", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({
         backlogRows: [],
         evidence: [],

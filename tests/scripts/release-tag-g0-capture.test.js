@@ -32,6 +32,20 @@
 //      .go file pins the gofmt-label refusal (gofmt -l exits 0 with
 //      non-empty stdout; the wrapper treats any non-empty output as failure)
 //      and its capture
+//   9. classic-flow JS-suite red — the G0 JS leg (`make test-js`) fails on a
+//      deliberately failing JS test while every Go command is green: the
+//      refusal names `G0 make test-js failed` and the failing test, the
+//      capture is written, and no tag is cut (the S3 crux)
+//   10. HISTORICAL-flow JS-suite red — the same red exists only at M's tree;
+//      G0's JS leg runs inside the verification worktree at M and refuses
+//      with the "at M (verification worktree)" arm
+//   11. evaluator usage error (exit 64) through the wrapper — a stub
+//      evaluator reproducing the real refused-invocation shape (stderr-only
+//      diagnostic, empty stdout, exit 64) is labelled usage-error, never
+//      evaluator-error, and its diagnostic is forwarded on stderr
+//   12. G0 JS prerequisite missing — `make` masked off PATH (every other
+//      executable still reachable through symlinks) refuses with the named
+//      `prerequisite missing` reason before G0 runs; no capture, no tag
 //
 // Incident record: docs/checkpoints/2026-11-19-release-g0-capture-hardening.md
 // (v0.30.0 first invocation: the G0 red's FAIL identity was truncated away by
@@ -45,9 +59,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync, readFileSync, readdirSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, copyFileSync, readFileSync, readdirSync, existsSync, chmodSync, symlinkSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, delimiter } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const __dirname = dirname(new URL(import.meta.url).pathname.replace(/^\/(?=[A-Za-z]:\/)/, ""));
@@ -67,7 +81,11 @@ const GO = (() => { try { const r = spawnSync("go", ["version"]); return r.statu
 // even though script-mode bash is unaffected — probe the real shape, not an
 // artificial one.
 const BASH = (() => { try { const r = spawnSync("bash", ["/dev/null"]); return r.status === 0; } catch (_) { return false; } })();
-const RUN = GO && BASH;
+// The G0 JS leg runs `make test-js`: a missing make is the same class of
+// environment gap as a missing go.
+const MAKE = (() => { try { const r = spawnSync("make", ["--version"]); return r.status === 0; } catch (_) { return false; } })();
+const RUN = GO && BASH && MAKE;
+const SKIP_REASON = RUN ? false : "go, bash or make unavailable";
 
 // --- scratch-repo helpers (mirror release-tag-s2-gate.test.js) --------------
 
@@ -102,8 +120,12 @@ function writeAndCommit(repo, files, msg, modes = {}) {
 //
 // opts (all optional):
 //   extraPFiles  — extra files merged into commit P (e.g. lineage.yml, the
-//                  bin/ doctor stub for the G0c arm).
+//                  bin/ doctor stub for the G0c arm, a failing JS test for
+//                  the JS-red arms).
 //   execModes    — { relPath: 0o755 } file modes applied inside commit P.
+//   deferEvaluator — "usage-error" commits a stub DEFER evaluator that exits
+//                  64 with a stderr-only diagnostic instead of the real one
+//                  (arm 11).
 //   postManifest — when present, commits a NON-PROTECTED post-ceremony commit
 //                  H on top of M, switching the wrapper into the HISTORICAL
 //                  flow (M != H). Shape: { files?: {...}, remove?: [rel...],
@@ -126,13 +148,27 @@ function setupCeremony(goFiles, opts = {}) {
     // Evaluators (committed in the release-prep commit so G6/G7 can invoke them).
     const evalDir = join(repo, ".opencode", "scripts");
     mkdirSync(evalDir, { recursive: true });
-    copyFileSync(DEFER_EVAL, join(evalDir, "check-defer-triggers.mjs"));
+    if (opts.deferEvaluator === "usage-error") {
+        // Arm 11: a stub standing in for the real evaluator's refused-
+        // invocation shape. The wrapper's own argument list is always valid,
+        // so exit 64 cannot be produced through the real evaluator here;
+        // the arm validates the WRAPPER's handling of that exit class.
+        writeFileSync(join(evalDir, "check-defer-triggers.mjs"), USAGE_ERROR_EVALUATOR_STUB);
+    } else {
+        copyFileSync(DEFER_EVAL, join(evalDir, "check-defer-triggers.mjs"));
+    }
     copyFileSync(S2_EVAL, join(evalDir, "check-s2-holds.mjs"));
 
     // --- commit P (release-prep, HEAD^^) ---
     const pFiles = {
         "go.mod": "module scratch\n\ngo 1.25.0\n",
         "docs/planning/backlog.md": "# Backlog\n\n## Now\n\n| ID | Status | Area | Task | Owner | Notes | Links |\n| --- | --- | --- | --- | --- | --- | --- |\n",
+        // G0's JS leg: a Makefile whose test-js target runs a GREEN JS suite.
+        // Without it `make test-js` fails and every green-path arm would
+        // refuse at G0. The suite file is .mjs (explicit module type) so it
+        // also loads on Node 18, where module-syntax detection is off.
+        "Makefile": FIXTURE_MAKEFILE,
+        "tests/scripts/fixture-green.test.mjs": FIXTURE_JS_GREEN,
         ...goFiles,
         ...(opts.extraPFiles || {}),
     };
@@ -245,6 +281,71 @@ function capturePathFromError(error) {
     const m = error.match(/(\/[^\s"]*tmp\/release-gate-capture-v0\.1\.0-[A-Za-z0-9-]+\.txt)/);
     return m ? m[1] : null;
 }
+
+// Build a PATH directory in which every executable of the current PATH stays
+// reachable through a symlink EXCEPT make/gmake: the wrapper's G0 prerequisite
+// check for `make` then fails while everything else it needs (bash, git, go,
+// node, coreutils) still resolves. Only regular files are linked (never
+// directories), so disposing the scratch root unlinks the symlinks and never
+// touches their targets.
+function pathWithoutMake(dir) {
+    mkdirSync(dir, { recursive: true });
+    for (const entry of (process.env.PATH || "").split(delimiter)) {
+        let names;
+        try { names = readdirSync(entry); } catch (_) { continue; }
+        for (const name of names) {
+            if (name === "make" || name === "gmake") continue;
+            const target = join(entry, name);
+            try {
+                if (!statSync(target).isFile()) continue;
+            } catch (_) { continue; }
+            const link = join(dir, name);
+            if (existsSync(link)) continue;
+            try { symlinkSync(target, link); } catch (_) { /* best-effort */ }
+        }
+    }
+    return dir;
+}
+
+// A green JS suite for the fixture's `make test-js` target. .mjs on purpose:
+// the same fixture shape is embedded in the Go wrapper fixtures, which also
+// run under the go-test CI leg pinned to Node 18 (no module-syntax
+// detection for extensionless-type .js files).
+const FIXTURE_JS_GREEN = `import { test } from "node:test";
+import assert from "node:assert/strict";
+
+test("fixture JS suite is green", () => {
+  assert.equal(1 + 1, 2);
+});
+`;
+
+// The fixture Makefile's test-js target mirrors the real Makefile recipe
+// (node --test over the suite's test files).
+const FIXTURE_MAKEFILE = "test-js:\n\tnode --test tests/scripts/*.test.mjs\n";
+
+// A deliberately failing JS test (arms 9 and 10): the S3 crux's injected
+// JS failure. Every Go command stays green; only the JS leg is red.
+const FIXTURE_JS_RED = `import { test } from "node:test";
+
+test("deliberately failing fixture JS test", () => {
+  throw new Error("S3 injected JS failure");
+});
+`;
+
+// Arm 11 stub — NOT the real evaluator. Reproduces the refused-invocation
+// shape of templates/core/.opencode/scripts/check-defer-triggers.mjs
+// (emitUsageErrors): usage line + one `usage error:` line per problem + the
+// closing `nothing was evaluated` line, all on stderr; nothing on stdout;
+// exit 64.
+const USAGE_ERROR_EVALUATOR_STUB = `// g0-capture arm-11 fixture: usage-error stand-in for the DEFER evaluator.
+process.stderr.write([
+  "usage: check-defer-triggers.mjs [--mode promoter|release|release-prep] [--tasks <dir>]",
+  "check-defer-triggers: usage error: --release-version is release-only (valid with --mode=release only; this invocation is in promoter mode)",
+  "check-defer-triggers: nothing was evaluated; run with --help for the full usage text.",
+  "",
+].join("\\n"));
+process.exit(64);
+`;
 
 // A go test that emits ~4000 WARNING lines BEFORE failing — the v0.30.0
 // incident shape: the FAIL identity lives at the output TAIL, behind spam.
@@ -371,7 +472,7 @@ esac
 
 // --- tests ------------------------------------------------------------------
 
-test("crux: spam-preceded G0 go-test red still names the failing test + capture path in the refusal", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("crux: spam-preceded G0 go-test red still names the failing test + capture path in the refusal", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({ "pkg/pkg.go": "package pkg\n", "pkg/spam_test.go": SPAM_TEST_GO });
     try {
         const { status, stdout } = runReleaseTag(repo, msgFile);
@@ -419,7 +520,7 @@ test("crux: spam-preceded G0 go-test red still names the failing test + capture 
     } finally { dispose(root); }
 });
 
-test("vet red: refusal carries the vet error + capture path (small-output summary branch)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("vet red: refusal carries the vet error + capture path (small-output summary branch)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({ "pkg/pkg.go": VET_RED_GO });
     try {
         const { status, stdout } = runReleaseTag(repo, msgFile);
@@ -438,7 +539,7 @@ test("vet red: refusal carries the vet error + capture path (small-output summar
     } finally { dispose(root); }
 });
 
-test("green ceremony: G0 passes and NO capture file is written (G0b never sees wrapper scratch)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("green ceremony: G0 passes and NO capture file is written (G0b never sees wrapper scratch)", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({ "pkg/pkg.go": "package pkg\n" });
     try {
         const { status, stdout } = runReleaseTag(repo, msgFile);
@@ -456,7 +557,7 @@ test("green ceremony: G0 passes and NO capture file is written (G0b never sees w
     } finally { dispose(root); }
 });
 
-test("historical-flow G0 red: capture lands in the ORIGINAL repo's tmp/ and survives the EXIT-trap worktree cleanup", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("historical-flow G0 red: capture lands in the ORIGINAL repo's tmp/ and survives the EXIT-trap worktree cleanup", { skip: SKIP_REASON }, () => {
     // M's tree carries a red test; the post-ceremony commit H (non-protected
     // path: it deletes the test file) makes H's tree GREEN. A wrapper that
     // wrongly evaluated H would pass G0; the correct M-tree evaluation reds.
@@ -506,7 +607,7 @@ test("historical-flow G0 red: capture lands in the ORIGINAL repo's tmp/ and surv
     } finally { dispose(root); }
 });
 
-test("G0c doctor control-run red: lineage.yml fixture + ceremony-binary stub exercise the tier-FAIL extraction", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("G0c doctor control-run red: lineage.yml fixture + ceremony-binary stub exercise the tier-FAIL extraction", { skip: SKIP_REASON }, () => {
     // The lineage record turns the G0c CONTROL run on (per-side
     // applicability: the worktree file gates the control run). The stub
     // ./bin/vh-agent-harness (committed executable) answers the staleness
@@ -555,7 +656,7 @@ test("G0c doctor control-run red: lineage.yml fixture + ceremony-binary stub exe
     } finally { dispose(root); }
 });
 
-test("capture-write-failure degradation: gate verdict + exit preserved, parseable refusal, CAPTURE WRITE FAILED note", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("capture-write-failure degradation: gate verdict + exit preserved, parseable refusal, CAPTURE WRITE FAILED note", { skip: SKIP_REASON }, () => {
     const { root, repo, msgFile } = setupCeremony({ "pkg/pkg.go": "package pkg\n", "pkg/spam_test.go": SPAM_TEST_GO });
     try {
         // FIXTURE DESIGN (the card's open question for this arm, resolved):
@@ -629,7 +730,7 @@ date() {
     } finally { dispose(root); }
 });
 
-test("go-build red: refusal names the build gate + capture (non-test failure-class summary branch)", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("go-build red: refusal names the build gate + capture (non-test failure-class summary branch)", { skip: SKIP_REASON }, () => {
     // FIXTURE DESIGN: the broken main package (BUILD_RED_MAIN_GO) has NO test
     // files, so `go test ./...` exits green (`? [no test files]` packages are
     // not compiled) and `go vet ./...` exits green (no main-package check) —
@@ -662,7 +763,7 @@ test("go-build red: refusal names the build gate + capture (non-test failure-cla
     } finally { dispose(root); }
 });
 
-test("gofmt red: gofmt -l lists the file (exit 0, non-empty stdout) — refusal + capture name it", { skip: RUN ? false : "go/bash unavailable" }, () => {
+test("gofmt red: gofmt -l lists the file (exit 0, non-empty stdout) — refusal + capture name it", { skip: SKIP_REASON }, () => {
     // FIXTURE DESIGN: tests/vet/build are all green on the compilable
     // package; exactly one file is merely unformatted. `gofmt -l .` EXITS 0
     // while LISTING the file — the wrapper treats any non-empty stdout as a
@@ -690,5 +791,128 @@ test("gofmt red: gofmt -l lists the file (exit 0, non-empty stdout) — refusal 
         assert.ok(existsSync(capPath), `capture file must exist at ${capPath}`);
         assert.match(readFileSync(capPath, "utf8"), /pkg\/unformatted\.go/, "capture keeps the gofmt -l listing");
         assert.equal(tagExists(repo, "v0.1.0"), false, "no tag may be cut on a red");
+    } finally { dispose(root); }
+});
+
+test("crux (S3): a failing JS test reds G0's make test-js leg — refusal names the gate + the failing test, capture written, no tag", { skip: SKIP_REASON }, () => {
+    // Every Go command is green (the empty package); the ONLY red is the JS
+    // suite: `make test-js` runs node --test over a deliberately failing
+    // .mjs test. Wrapper-fixture half of the S3 crux: a JS regression
+    // refuses BEFORE any `git tag` side effect.
+    //
+    // NODE_TEST_CONTEXT is set EXPLICITLY (this arm already runs nested in
+    // the JS suite, where node sets it to "child-v8" anyway): a `node --test`
+    // that inherits the variable skips running files and exits 0. The
+    // wrapper unsets it for the JS leg, so the refusal below also pins that
+    // neutralization — without it this arm would see a false green.
+    const { root, repo, msgFile } = setupCeremony(
+        { "pkg/pkg.go": "package pkg\n" },
+        { extraPFiles: { "tests/scripts/failing.test.mjs": FIXTURE_JS_RED } },
+    );
+    try {
+        const { status, stdout, stderr } = runReleaseTag(repo, msgFile, { NODE_TEST_CONTEXT: "child-v8" });
+        assert.equal(status, 1, `a G0 refusal exits with the gate refusal code 1 (stdout=${stdout.slice(0, 900)}; stderr=${stderr.slice(0, 900)})`);
+        const emitted = parseEmit(stdout);
+        assert.ok(emitted, "wrapper must emit a JSON line");
+        assert.equal(emitted.ok, false);
+        // GATE IDENTITY: the JS arm — and NOT an earlier one, which proves
+        // tests/vet/build/gofmt really passed first.
+        assert.ok(emitted.error.includes("G0 make test-js failed"), `the refusal names the JS gate (error head: ${emitted.error.slice(0, 300)})`);
+        for (const earlier of ["G0 go test", "G0 go vet", "G0 go build", "G0 gofmt"]) {
+            assert.ok(!emitted.error.includes(earlier), `${earlier} must have been green`);
+        }
+        // FAIL IDENTITY: the failing JS test is named in the refusal (TAP
+        // `not ok` when node pipes on Node 22, the spec reporter's ✖ on
+        // newer versions — the gate's pattern selects both).
+        assert.match(emitted.error, /deliberately failing fixture JS test/, "the failing JS test's identity survives in the refusal");
+        assert.match(emitted.error, /failure summary \(extracted/, "the JS extraction pattern matched (test-js summary branch)");
+        // Durable capture, labelled test-js.
+        const capPath = capturePathFromError(emitted.error);
+        assert.ok(capPath, "refusal must name the capture file path");
+        assert.ok(/-test-js-/.test(capPath), `capture label is test-js (got ${capPath})`);
+        assert.ok(existsSync(capPath), `capture file must exist at ${capPath}`);
+        assert.match(readFileSync(capPath, "utf8"), /deliberately failing fixture JS test/, "capture keeps the failing JS test");
+        // NO TAG SIDE EFFECT.
+        assert.equal(tagExists(repo, "v0.1.0"), false, "git tag -a must not run on a JS red");
+        assert.equal(emitted.historical, false, "classic flow");
+    } finally { dispose(root); }
+});
+
+test("historical-flow JS red: G0's make test-js leg runs at M (verification worktree) and refuses", { skip: SKIP_REASON }, () => {
+    // The failing JS test exists at M; the post-ceremony commit H deletes
+    // it (non-protected path), making H's tree green. The correct M-tree
+    // evaluation reds with the "at M (verification worktree)" arm — the JS
+    // suite is bound to M's tree exactly like the Go commands.
+    const { root, repo, msgFile } = setupCeremony(
+        { "pkg/pkg.go": "package pkg\n" },
+        {
+            extraPFiles: { "tests/scripts/failing.test.mjs": FIXTURE_JS_RED },
+            postManifest: { remove: ["tests/scripts/failing.test.mjs"], files: { "docs/post-ceremony-chore.md": "chore\n" } },
+        },
+    );
+    try {
+        const { status, stdout } = runReleaseTag(repo, msgFile);
+        assert.notEqual(status, 0, "release-tag.sh must exit nonzero on a historical-flow JS red at M");
+        const emitted = parseEmit(stdout);
+        assert.ok(emitted, "wrapper must emit a JSON line");
+        assert.equal(emitted.ok, false);
+        assert.equal(emitted.historical, true, "the refusal must carry historical=true");
+        assert.ok(emitted.error.includes("G0 make test-js failed at M (verification worktree)"), "the refusal names the historical JS arm");
+        assert.match(emitted.error, /deliberately failing fixture JS test/, "the failing JS test's identity survives in the refusal");
+        assert.equal(tagExists(repo, "v0.1.0"), false, "no tag may be cut on a red");
+        const capPath = capturePathFromError(emitted.error);
+        assert.ok(capPath && capPath.startsWith(join(repo, "tmp") + "/"), `capture must land in the ORIGINAL repo's tmp/ (got ${capPath})`);
+        assert.ok(existsSync(capPath), `capture file must exist at ${capPath} after the EXIT-trap cleanup`);
+    } finally { dispose(root); }
+});
+
+test("evaluator usage error (exit 64) through the wrapper: labelled usage-error, diagnostic forwarded on stderr, no tag", { skip: SKIP_REASON }, () => {
+    // The wrapper's own evaluator argument list is valid by construction, so
+    // the exit-64 class is driven by a stub evaluator with the real
+    // refused-invocation shape (USAGE_ERROR_EVALUATOR_STUB). The arm pins
+    // the WRAPPER's contract for that exit: a usage-error label (never
+    // evaluator-error), the diagnostic kept (it used to be discarded with
+    // `2>/dev/null`), the evaluator's exit code propagated, no tag.
+    const { root, repo, msgFile } = setupCeremony({ "pkg/pkg.go": "package pkg\n" }, { deferEvaluator: "usage-error" });
+    try {
+        const { status, stdout, stderr } = runReleaseTag(repo, msgFile);
+        assert.equal(status, 64, "the wrapper propagates the evaluator's exit code");
+        const emitted = parseEmit(stdout);
+        assert.ok(emitted, "wrapper must emit a JSON line");
+        assert.equal(emitted.ok, false);
+        assert.ok(
+            emitted.error.startsWith("release-defer-gate: usage-error (exit=64; nothing was evaluated"),
+            `the refusal is labelled usage-error (got: ${emitted.error.slice(0, 200)})`,
+        );
+        assert.ok(!emitted.error.includes("evaluator-error"), "a usage error must not be labelled evaluator-error");
+        assert.match(emitted.error, /usage error: --release-version is release-only/, "the evaluator's diagnostic is carried in the reason");
+        // stdout carries only the final emit; the diagnostic goes to stderr.
+        assert.match(stderr, /release-defer-gate: evaluator stderr:/, "the wrapper forwards the evaluator's stderr");
+        assert.match(stderr, /check-defer-triggers: usage error: --release-version is release-only/, "the usage-error line is on the wrapper's stderr");
+        assert.equal(tagExists(repo, "v0.1.0"), false, "no tag may be cut when nothing was evaluated");
+    } finally { dispose(root); }
+});
+
+test("G0 JS prerequisite missing: make masked off PATH refuses with the named reason before G0 runs; no tag", { skip: SKIP_REASON }, () => {
+    // The wrapper checks that `make` and `node` are on PATH BEFORE G0. This
+    // arm removes only `make` from PATH, so the refusal pins the named
+    // prerequisite branch: not a captured "command not found" from the gate
+    // and not a red suite.
+    const { root, repo, msgFile } = setupCeremony({ "pkg/pkg.go": "package pkg\n" });
+    try {
+        const maskedPath = pathWithoutMake(join(root, "path-without-make"));
+        const { status, stdout, stderr } = runReleaseTag(repo, msgFile, { PATH: maskedPath });
+        assert.equal(status, 1, `the prerequisite refusal exits 1 (stdout=${stdout.slice(0, 900)}; stderr=${stderr.slice(0, 900)})`);
+        const emitted = parseEmit(stdout);
+        assert.ok(emitted, "wrapper must emit a JSON line");
+        assert.equal(emitted.ok, false);
+        assert.match(
+            emitted.error,
+            /G0 make test-js prerequisite missing: 'make' is not on PATH/,
+            `the refusal names the missing prerequisite (got: ${emitted.error.slice(0, 300)})`,
+        );
+        assert.ok(!emitted.error.includes("G0 make test-js failed"), "the suite itself must not have run");
+        assert.equal(capturePathFromError(emitted.error), null, "no gate ran, so no capture file is named");
+        assert.equal(tagExists(repo, "v0.1.0"), false, "no tag may be cut");
     } finally { dispose(root); }
 });

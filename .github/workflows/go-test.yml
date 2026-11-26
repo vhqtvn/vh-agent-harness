@@ -1,4 +1,4 @@
-# go-test — full-suite Go gate with REQUIRED LiveBridge.
+# go-test — full-suite Go gate with REQUIRED LiveBridge, plus the JS suite.
 #
 # Runs the complete `go test ./...` suite on ubuntu-latest under two exact
 # Node pins (18.17.1 and 24.18.0), the versions the bridge is supported on.
@@ -11,6 +11,16 @@
 # The LiveBridge test stages the canonical corpus itself (templates/core/
 # .opencode), installs its npm deps in scratch, and invokes the real node
 # bridge — so a plain `go test` is sufficient; no make target is needed.
+#
+# The repo's JS suite (`make test-js`) runs as its own BLOCKING job, test-js
+# (below). It cannot ride the go-test matrix: the suite's
+# `tests/scripts/*.test.js` files are ES modules and the repo has no root
+# package.json "type", so loading them relies on Node's module-syntax
+# detection (Node >= 22.7); on the 18.17.1 leg every file fails to load. The
+# job therefore pins its own Node version explicitly (never the runner
+# image's default) and verifies the pin before running the suite. It also
+# provisions Go, because the release-wrapper fixture tests shell out to the
+# Go toolchain and skip without it.
 #
 # ci-aggregate (below) is the workflow's stable blocking sentinel: branch
 # protection pins ONE stable job name instead of the matrix legs, so matrix
@@ -50,6 +60,37 @@ jobs:
           VH_REQUIRE_LIVE_BRIDGE: "1"
         run: go test ./... -count=1
 
+  # test-js — the JS suite (`make test-js`) as a BLOCKING job.
+  #
+  # Node is pinned and verified, not assumed from the runner image: the
+  # suite needs module-syntax detection (see the header). Go is provisioned
+  # so the release-wrapper fixture tests run here too instead of skipping.
+  # The suite's own verdict is the job's verdict: node --test exits non-zero
+  # on any failing test, and nothing below may swallow it.
+  test-js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.18.0"
+
+      - name: Verify the pinned Node version
+        run: |
+          actual="$(node --version)"
+          if [ "$actual" != "v24.18.0" ]; then
+            echo "::error::test-js expected Node v24.18.0 (module-syntax detection is required to load the suite), got ${actual}"
+            exit 1
+          fi
+
+      - name: JS suite
+        run: make test-js
+
   # ci-aggregate — stable aggregate blocking status (P1-CI-002 / P2).
   #
   # ONE final job that depends on every designated blocking job in this
@@ -72,7 +113,7 @@ jobs:
   # properties are asserted offline by internal/ci_contract_test.go).
   ci-aggregate:
     name: ci-aggregate
-    needs: [go-test]
+    needs: [go-test, test-js]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -83,6 +124,7 @@ jobs:
           echo "| Blocking job | Result |" >> "$GITHUB_STEP_SUMMARY"
           echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
           echo "| go-test (full node matrix) | ${{ needs.go-test.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| test-js (JS suite, Node 24.18.0) | ${{ needs.test-js.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "B1 signal only: hosted verification outcomes. Individual job" >> "$GITHUB_STEP_SUMMARY"
           echo "pages remain authoritative; this is not a B2 (working-tree" >> "$GITHUB_STEP_SUMMARY"

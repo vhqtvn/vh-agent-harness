@@ -134,6 +134,9 @@ func requireNodeMinMajor(t *testing.T) {
 //   - a prior tag v0.1.0 + post-tag changes to fileA.go and dir/fileC.go
 //     (so the release arc v0.1.0..HEAD contains exactly those two paths;
 //     fileB.go is UNCHANGED and therefore NOT in the arc)
+//   - a fixture Makefile (target `test-js`) and a green
+//     tests/scripts/fixture-green.test.mjs in the initial commit, so the
+//     wrapper's G0 JS leg (`make test-js`) passes by default
 //   - a valid annotated-tag message file at a temp path OUTSIDE <scratch>
 //     (so the wrapper's G0b clean-worktree gate does not flag it as an
 //     untracked file).
@@ -141,7 +144,9 @@ func requireNodeMinMajor(t *testing.T) {
 // Returns (scratch, wrapperPath, tasksDir, msgFile).
 func setupReleaseTagRepo(t *testing.T) (scratch, wrapper, tasksDir, msgFile string) {
 	t.Helper()
-	for _, bin := range []string{"bash", "git"} {
+	// G0's JS leg (`make test-js`) is part of the green-tree gate, so the
+	// wrapper needs make here; skip (do not fail) where it is absent.
+	for _, bin := range []string{"bash", "git", "make"} {
 		if _, err := exec.LookPath(bin); err != nil {
 			t.Skipf("%s not on PATH: %v", bin, err)
 		}
@@ -226,8 +231,8 @@ func setupReleaseTagRepo(t *testing.T) (scratch, wrapper, tasksDir, msgFile stri
 		}
 	}
 	// Seed a buildable, gofmt-stable Go module so the wrapper's G0
-	// green-tree gate (go test/vet/build/gofmt) passes by default. The
-	// package name is non-main so no `func main()` is required.
+	// green-tree gate (go test/vet/build/gofmt/make test-js) passes by
+	// default. The package name is non-main so no `func main()` is required.
 	//
 	// Seed .gitignore with `bin/` (mirrors the real repo) so a ceremony-local
 	// binary placed at ./bin/vh-agent-harness (the path G0c resolves after the
@@ -240,6 +245,11 @@ func setupReleaseTagRepo(t *testing.T) (scratch, wrapper, tasksDir, msgFile stri
 	writeFile("fileA.go", "package scratch\n")
 	writeFile("fileB.go", "package scratch\n")
 	writeFile("dir/fileC.go", "package scratch\n")
+	// G0's JS leg (`make test-js`) needs a Makefile with a test-js target and
+	// a green JS suite. Both sit in the INITIAL (pre-tag) commit, so neither
+	// is in the release arc.
+	writeFile("Makefile", fixtureMakefile)
+	writeFile("tests/scripts/fixture-green.test.mjs", fixtureJSGreen)
 	git("add", "-A")
 	git("commit", "-q", "-m", "initial")
 	git("tag", "v0.1.0")

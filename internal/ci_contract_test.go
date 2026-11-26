@@ -2,7 +2,8 @@ package internal
 
 // CI workflow-contract tests (P1-CI-002): parse the repo's GitHub Actions
 // workflow YAMLs and assert DURABLE PROPERTIES of the CI contract — the
-// blocking shape of the Go test gate, the drift-must-fail wiring of the
+// blocking shape of the Go test gate, the blocking shape of the JS suite
+// job (with its provisioned, pinned Node), the drift-must-fail wiring of the
 // render check, the stable aggregate status, and the
 // evaluator-before-publication ordering of the release lane.
 //
@@ -18,6 +19,7 @@ package internal
 // step asserting the dry-run outcome — drift must FAIL the workflow.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -269,6 +271,111 @@ func TestCIContract_StableAggregateJob(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// go-test.yml — the JS suite is a BLOCKING job with a provisioned, pinned Node
+// ---------------------------------------------------------------------------
+
+// TestCIContract_JSSuiteIsBlockingJob pins the properties that make the JS
+// suite (`make test-js`) a gate rather than a decorative YAML step: the job
+// exists; neither the job nor any step may swallow a failure; Node is
+// provisioned with an EXPLICIT version (never the runner image's default)
+// that can load the suite, and that version is verified before the suite
+// runs; the suite is run through the Makefile target (the same suite the
+// release wrapper's G0 leg runs); and the stable aggregate depends on the
+// job and reports its result.
+func TestCIContract_JSSuiteIsBlockingJob(t *testing.T) {
+	wf := loadWorkflow(t, "go-test.yml")
+	jobs := workflowJobs(t, wf)
+	js := jobDef(t, jobs, "test-js")
+
+	if truthy(js["continue-on-error"]) {
+		t.Errorf("test-js job sets continue-on-error — a JS failure would not fail the workflow")
+	}
+
+	// Module-syntax detection (which loads the ESM .test.js files) is on by
+	// default from Node 22.7, so a 22.x pin below 22.7 cannot run the suite
+	// either: the floor is a major.minor pair, not a bare major.
+	const suiteNeedsNodeMajor, suiteNeedsNodeMinor = 22, 7
+
+	setupNodeIdx, verifyIdx, suiteIdx := -1, -1, -1
+	pinned, verifyRun := "", ""
+	for i, s := range jobSteps(t, js) {
+		if truthy(s["continue-on-error"]) {
+			t.Errorf("test-js step %d (%v) sets continue-on-error — no step may swallow a JS failure", i, s["name"])
+		}
+		if strings.HasPrefix(stepUses(s), "actions/setup-node@") {
+			setupNodeIdx = i
+			with, _ := s["with"].(map[string]interface{})
+			pinned, _ = with["node-version"].(string)
+		}
+		run := stepRun(s)
+		if strings.Contains(run, "node --version") {
+			verifyIdx = i
+			verifyRun = run
+		}
+		if strings.Contains(run, "make test-js") {
+			suiteIdx = i
+			if strings.Contains(run, "|| true") || strings.Contains(run, "|| :") {
+				t.Errorf("test-js suite step swallows a non-zero exit: %q", run)
+			}
+		}
+	}
+	if setupNodeIdx < 0 {
+		t.Fatalf("test-js job does not provision Node (no actions/setup-node step) — the suite must not depend on the runner image's default Node")
+	}
+	pinned = strings.TrimPrefix(strings.TrimSpace(pinned), "v")
+	if pinned == "" {
+		t.Fatalf("test-js setup-node step pins no node-version")
+	}
+	major, minor := 0, 0
+	if _, err := fmt.Sscanf(pinned, "%d.%d", &major, &minor); err != nil {
+		t.Fatalf("test-js node-version %q has no readable major.minor components", pinned)
+	}
+	if major < suiteNeedsNodeMajor || (major == suiteNeedsNodeMajor && minor < suiteNeedsNodeMinor) {
+		t.Errorf("test-js pins Node %s: the suite's ESM .test.js files need module-syntax detection (Node >= %d.%d); they fail to load on this pin", pinned, suiteNeedsNodeMajor, suiteNeedsNodeMinor)
+	}
+	if verifyIdx < 0 {
+		t.Fatalf("test-js job never verifies the provisioned Node version (no `node --version` step)")
+	}
+	// The verification must compare against the SAME version the pin names
+	// (either quote style), so a pin bump that forgets the comparison fails
+	// here instead of silently accepting a different runtime.
+	if !strings.Contains(verifyRun, "\"v"+pinned+"\"") && !strings.Contains(verifyRun, "'v"+pinned+"'") {
+		t.Errorf("test-js verify step does not compare node --version against the pinned version %q (its run text names neither the double- nor the single-quoted literal)", "v"+pinned)
+	}
+	if suiteIdx < 0 {
+		t.Fatalf("test-js job has no step running `make test-js`")
+	}
+	if !(setupNodeIdx < verifyIdx && verifyIdx < suiteIdx) {
+		t.Errorf("test-js step order must be setup-node (%d) -> verify Node (%d) -> suite (%d)", setupNodeIdx, verifyIdx, suiteIdx)
+	}
+
+	// The stable aggregate must carry the job's outcome.
+	agg := jobDef(t, jobs, "ci-aggregate")
+	aggNeeds, ok := agg["needs"].([]interface{})
+	if !ok {
+		t.Fatalf("ci-aggregate has no `needs` list (got %T); it must depend on test-js", agg["needs"])
+	}
+	aggregated := false
+	for _, n := range aggNeeds {
+		if s, _ := n.(string); s == "test-js" {
+			aggregated = true
+		}
+	}
+	if !aggregated {
+		t.Errorf("ci-aggregate does not depend on test-js — a red JS suite would not reach the stable required-check set")
+	}
+	summarized := false
+	for _, s := range jobSteps(t, agg) {
+		if run := stepRun(s); strings.Contains(run, "GITHUB_STEP_SUMMARY") && strings.Contains(run, "needs.test-js.result") {
+			summarized = true
+		}
+	}
+	if !summarized {
+		t.Errorf("ci-aggregate summary does not report needs.test-js.result")
+	}
+}
+
+// ---------------------------------------------------------------------------
 // render-check.yml — install/render drift must FAIL the workflow
 // ---------------------------------------------------------------------------
 
@@ -382,5 +489,12 @@ func TestCIContract_ReleaseReadinessRunsBeforePublication(t *testing.T) {
 	}
 	if evalIdx > pubIdx {
 		t.Fatalf("DEFER evaluator (step %d) runs AFTER GoReleaser publication (step %d) — publication must be refused BEFORE artifacts go out", evalIdx, pubIdx)
+	}
+	// The evaluator is piped into tee, so the step's exit status is tee's
+	// unless the shell runs with pipefail: without it a non-zero evaluator
+	// exit (blocker, evaluator-error or — since the strict invocation
+	// contract — usage error) would not fail the step.
+	if run := stepRun(steps[evalIdx]); !strings.Contains(run, "pipefail") {
+		t.Errorf("release.yml evaluator step does not enable pipefail — with `node … | tee` the evaluator's non-zero exit would be masked by tee's status: %q", run)
 	}
 }

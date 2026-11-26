@@ -114,12 +114,21 @@
 # `git tag -a` mutation so the operator can observe exactly what will be
 # released. The same data is embedded in the final JSON for machine consumers.
 #
-# Two distinct failure classes (the wrapper surfaces both explicitly):
+# Two distinct failure classes for a valid invocation (the wrapper surfaces
+# both explicitly):
 #   (a) "release-relevant finding requires disposition" — classification=blocker.
 #       Remedy: resolve the finding OR supply the override ceremony
 #       (--override-release-version + --override-manifest-sha).
 #   (b) "manifest missing/malformed/stale" — classification=evaluator-error.
 #       Remedy: repair the committed manifest (override is inapplicable).
+# A third outcome is NOT a finding and NOT an evaluator error:
+#   (c) "invalid invocation" — evaluator usage error (exit 64; the evaluator
+#       validated its arguments first and evaluated nothing). The wrapper
+#       builds the evaluator's argument list itself, so this class means that
+#       list violates the evaluator's invocation contract (see
+#       check-defer-triggers.mjs --help). The refusal is labelled usage-error
+#       and carries the evaluator's stderr diagnostic; the override ceremony
+#       is inapplicable.
 set -euo pipefail
 
 # --- helpers (no stdout except the final emit) ---
@@ -595,6 +604,11 @@ fi
 #            finding requires         the finding OR supply the override ceremony
 #            disposition)             (--override-release-version + --override-manifest-sha)
 #   evaluator-error (other)         → REFUSE before mutation
+#   invalid invocation (evaluator   → REFUSE before mutation (exit 64); reported
+#            usage error)             as usage-error with the evaluator's stderr;
+#                                    the wrapper's argument list is fixed, so
+#                                    this class signals a wrapper bug, never a
+#                                    manifest problem
 #   disclose-only                   → pass (disclosures printed + embedded)
 #
 # See AGENTS.md "DEFER / follow-up curation" for the candidate contract and
@@ -636,7 +650,17 @@ fi
 
 DEFER_OUTPUT=""
 DEFER_EXIT=0
-DEFER_OUTPUT=$(node .opencode/scripts/check-defer-triggers.mjs "${DEFER_ARGS[@]}" 2>/dev/null) || DEFER_EXIT=$?
+DEFER_STDERR=""
+# The evaluator's stderr is KEPT, never discarded: a usage error (exit 64)
+# writes its diagnostic to stderr ONLY, and a crash leaves its trace there.
+# A temp FILE (not a pipe or process substitution) so the capture is complete
+# when the command substitution returns. It lives in the system temp dir —
+# never in the worktree (G0b's clean-tree check must not see wrapper scratch)
+# — and is removed on every path.
+DEFER_STDERR_FILE="$(mktemp "${TMPDIR:-/tmp}/release-tag-defer-stderr.XXXXXX")"
+DEFER_OUTPUT=$(node .opencode/scripts/check-defer-triggers.mjs "${DEFER_ARGS[@]}" 2>"$DEFER_STDERR_FILE") || DEFER_EXIT=$?
+DEFER_STDERR="$(cat "$DEFER_STDERR_FILE" 2>/dev/null || true)"
+rm -f "$DEFER_STDERR_FILE"
 
 # Extract disclosures + accepted_overrides + classification + sorted IDs from
 # the evaluator JSON. Best-effort: if the output is unparseable, fall back to
@@ -646,6 +670,13 @@ ACCEPTED_OVERRIDES_JSON="null"
 PARSED_OK=0
 PARSED_CLASSIFICATION=""
 PARSED_REASON="release-defer-gate: evaluator-error (exit=${DEFER_EXIT})"
+if [ "$DEFER_EXIT" -eq 64 ]; then
+  # Usage error (the evaluator's invocation contract): nothing was evaluated,
+  # so this is neither a blocker nor an evaluator error. The diagnostic lives
+  # on stderr only — carry a bounded, single-line form of it in the reason so
+  # the refusal explains itself.
+  PARSED_REASON="release-defer-gate: usage-error (exit=64; nothing was evaluated — the wrapper's evaluator arguments violate check-defer-triggers.mjs's invocation contract): $(printf '%s' "$DEFER_STDERR" | head -n 12 | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+fi
 if [ -n "$DEFER_OUTPUT" ]; then
   PARSED_OUTPUT=$(printf '%s' "$DEFER_OUTPUT" | node -e '
     let data = "";
@@ -704,6 +735,11 @@ if [ -n "$DEFER_OUTPUT" ]; then
 fi
 
 if [ "$DEFER_EXIT" -ne 0 ]; then
+  # Surface the evaluator's own diagnostic (usage-error lines, crash trace):
+  # stdout carries only the final emit, so it goes to stderr.
+  if [ -n "$DEFER_STDERR" ]; then
+    printf 'release-defer-gate: evaluator stderr:\n%s\n' "$DEFER_STDERR" >&2
+  fi
   emit false "$VERSION" "" false "$PARSED_REASON" "$DISCLOSURES_JSON" "$ACCEPTED_OVERRIDES_JSON" false "$([ "$HISTORICAL" = "1" ] && printf true || printf false)"
   exit "$DEFER_EXIT"
 fi
@@ -839,15 +875,20 @@ fi
 # Independent re-computation at tag time of the deterministic readiness
 # gates G0 (green tree) and G0b (clean worktree). The wrapper is the SOLE
 # pre-tag transition authority for these gates: any failure refuses BEFORE
-# the `git tag -a` mutation. These are the SAME four Go commands the
-# harness-release-readiness agent recommends as release prerequisites;
-# the wrapper now independently verifies them at tag time so a model
-# surface (the readiness report) cannot bypass them. Path 2 of the
-# release-boundary enforcement design.
+# the `git tag -a` mutation. These are the SAME Go commands the
+# harness-release-readiness agent recommends as release prerequisites, plus
+# the repo's JS suite (`make test-js`); the wrapper now independently
+# verifies them at tag time so a model surface (the readiness report) cannot
+# bypass them. Path 2 of the release-boundary enforcement design.
 #
 # Gates:
-#   G0   go test ./..., go vet ./..., go build ./..., gofmt -l .
-#        (any nonzero exit OR any gofmt -l output -> refuse)
+#   G0   go test ./..., go vet ./..., go build ./..., gofmt -l ., make test-js
+#        (any nonzero exit OR any gofmt -l output -> refuse). The JS suite is
+#        part of the SAME green-tree gate: a JS regression refuses a tag
+#        exactly like a Go one, and — like the Go commands — is evaluated at
+#        M's tree in the historical flow. Prerequisites `make` and `node` are
+#        checked explicitly just before the gate (a missing tool refuses with
+#        a named reason instead of a captured "command not found").
 #   G0b  git status --short (dirty worktree -> refuse; a dirty tree can
 #        mask what CI's fresh checkout will see and breaks the
 #        committed-blob authority contract the override ceremony binds to)
@@ -859,10 +900,11 @@ fi
 # (active + archive) + evidence packets joined by a stable hold ID, so a model
 # surface (the readiness report's G6 verdict) cannot bypass it.
 #
-# Cost: G0 typically takes ~15s on this repo (dominated by `go test ./...`).
-# This is the price of mechanical readiness enforcement at the tag
-# boundary — the wrapper is the sole tag-cutting surface and verifying
-# readiness at tag time is its job.
+# Cost: G0 typically takes ~15s on this repo (dominated by `go test ./...`);
+# `make test-js` adds the JS suite's own runtime (~20s here). This is the
+# price of mechanical readiness enforcement at the tag boundary — the
+# wrapper is the sole tag-cutting surface and verifying readiness at tag
+# time is its job.
 
 # --- FAIL-preserving gate-output capture (v0.30.0 incident hardening) -------
 #
@@ -880,7 +922,8 @@ fi
 # for these surfaces: classic-flow go-test red (spam shape), classic-flow
 # go-vet red (small-output branch), classic-flow go-build red (non-test
 # failure class), classic-flow gofmt red (gofmt -l label refusal),
-# classic-flow green (no capture written), historical-flow go-test red, G0c
+# classic-flow JS-suite red (test-js label), classic-flow green (no capture
+# written), historical-flow go-test red, historical-flow JS-suite red, G0c
 # control-run doctor red, and capture-write-failure degradation. NOT
 # end-to-end pinned: the historical G0c TARGET run (which does not use this
 # helper — it parses the doctor JSON envelope instead)):
@@ -895,8 +938,9 @@ fi
 #      class the historical-flow G0b skip below guards against). The capture
 #      therefore exists exactly when it has diagnostic value: a red.
 #   2. FAIL IDENTITY INDEPENDENT OF DISPLAY BUDGET — the refusal extracts the
-#      failure-summary lines (go commands: ^--- FAIL: / ^FAIL; doctor:
-#      tier-FAIL lines) and places them BEFORE any excerpt, so no volume of
+#      failure-summary lines (go commands: ^--- FAIL: / ^FAIL; JS suite: the
+#      G0_JS_SUMMARY_PATTERN lines; doctor: tier-FAIL lines) and places them
+#      BEFORE any excerpt, so no volume of
 #      preceding warning spam can displace the failing test's identity from
 #      the refusal.
 #   3. BOUNDED DISPLAY — the inline excerpt is first-40 + last-40 lines with
@@ -908,7 +952,7 @@ fi
 # from the in-memory output.
 G0_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || G0_REPO_ROOT="$PWD"
 g0_fail_reason() {
-  # $1 = gate label (go-test|go-vet|go-build|gofmt|g0c-doctor)
+  # $1 = gate label (go-test|go-vet|go-build|gofmt|test-js|g0c-doctor)
   # $2 = base refusal reason (gate identity)
   # $3 = the failing command's full textual output (complete command
   #      substitution capture, modulo trailing-newline normalization)
@@ -955,10 +999,12 @@ $(printf '%s\n' "$output" | tail -n 40)"
     "$reason" "$summary_block" "$capture_note" "$excerpt"
 }
 
-# G0 — green tree. Run the four Go commands in order; capture the first
-# failing command's output for the refusal reason. `gofmt -l` is special:
-# it exits 0 even when it lists files, so we treat ANY non-empty stdout
-# as a formatting failure.
+# G0 — green tree. Run the four Go commands in order, then the JS suite
+# (`make test-js`); capture the first failing command's output for the
+# refusal reason. `gofmt -l` is special: it exits 0 even when it lists files,
+# so we treat ANY non-empty stdout as a formatting failure. The JS suite runs
+# only when every Go command is green (the first red wins, so each refusal
+# names exactly one gate).
 #
 # HISTORICAL flow: G0 runs INSIDE the detached verification worktree X at M
 # (subshell cd, so the wrapper's own cwd is unchanged). The verdict is
@@ -966,6 +1012,33 @@ $(printf '%s\n' "$output" | tail -n 40)"
 # even if repaired at H, and a repair that landed after M cannot backdate
 # greenness onto M. CLASSIC flow: unchanged, in the original checkout
 # (M == HEAD, so the two are the same tree).
+#
+# JS failure-summary lines: node's test runner prints either TAP (pipes) or
+# the spec reporter; the pattern selects the failing-test lines of both (a
+# TAP `not ok` at line start, or indented when node reports a test file run
+# as a child process; a spec `✖`), the spec reporter's `test at <file>:<line>`
+# locators, and the count lines, so the refusal names the failing test(s).
+#
+# NODE_TEST_CONTEXT is unset for the JS leg: a `node --test` process marks
+# its own process tree with that variable, and a nested `node --test` that
+# inherits it refuses to run ("node:test run() is being called recursively
+# within a test file. skipping running files.") and EXITS 0 — a silent false
+# green for this gate whenever the wrapper is started from inside a node
+# test tree (this repo's own wrapper fixture tests do exactly that). Without
+# the variable the nested suite runs and returns its real verdict.
+G0_JS_SUMMARY_PATTERN='^( *not ok|✖|test at |ℹ (tests|suites|pass|fail|cancelled|skipped|todo) |# (tests|suites|pass|fail|cancelled|skipped|todo) )'
+
+# G0 prerequisites for the JS leg: `make test-js` needs both `make` and
+# `node` on PATH. Refuse with a named reason before the gate runs, rather
+# than letting a missing tool surface as a captured "command not found".
+for g0_tool in make node; do
+  if ! command -v "$g0_tool" >/dev/null 2>&1; then
+    emit false "$VERSION" "" false \
+      "release-readiness-gate: G0 make test-js prerequisite missing: '${g0_tool}' is not on PATH (the JS suite is part of the green-tree gate; run the release from an environment that provides it)" \
+      "$DISCLOSURES_JSON" "$ACCEPTED_OVERRIDES_JSON" false "$([ "$HISTORICAL" = "1" ] && printf true || printf false)"
+    exit 1
+  fi
+done
 G0_REASON=""
 G0_OUTPUT=""
 if [ "$HISTORICAL" = "1" ]; then
@@ -979,6 +1052,8 @@ if [ "$HISTORICAL" = "1" ]; then
     G0_OUTPUT=$( (cd "$X_DIR" && gofmt -l . 2>&1) ) || true
     if [ -n "$G0_OUTPUT" ]; then
       G0_REASON="$(g0_fail_reason gofmt "release-readiness-gate: G0 gofmt -l . reported unformatted files at M (verification worktree)" "$G0_OUTPUT")"
+    elif ! G0_OUTPUT=$( (cd "$X_DIR" && unset NODE_TEST_CONTEXT && make test-js 2>&1) ); then
+      G0_REASON="$(g0_fail_reason test-js "release-readiness-gate: G0 make test-js failed at M (verification worktree)" "$G0_OUTPUT" "$G0_JS_SUMMARY_PATTERN")"
     fi
   fi
 else
@@ -996,6 +1071,8 @@ else
     G0_OUTPUT=$(gofmt -l . 2>&1) || true
     if [ -n "$G0_OUTPUT" ]; then
       G0_REASON="$(g0_fail_reason gofmt "release-readiness-gate: G0 gofmt -l . reported unformatted files" "$G0_OUTPUT")"
+    elif ! G0_OUTPUT=$( (unset NODE_TEST_CONTEXT; make test-js 2>&1) ); then
+      G0_REASON="$(g0_fail_reason test-js "release-readiness-gate: G0 make test-js failed" "$G0_OUTPUT" "$G0_JS_SUMMARY_PATTERN")"
     fi
   fi
 fi

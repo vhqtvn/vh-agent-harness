@@ -2520,8 +2520,28 @@ option), an option given more than once, a positional argument, a value
 passed to `--help`, and a release-only option (`--commit`,
 `--release-version`, `--override-confirmed-version`) outside `--mode=release`.
 `--help` prints the full invocation contract. A valid advisory (promoter) run
-is unchanged: report on stdout, exit 0, never blocking. The release wrapper
-and the CI release step treat any non-zero exit as a refusal.
+is unchanged: report on stdout, exit 0, never blocking. The CI release step
+treats any non-zero exit as a refusal. The release-mode defer gate in
+`scripts/release-tag.sh` also refuses on any non-zero exit and keeps the
+classes apart: exit 64 is reported as
+`release-defer-gate: usage-error (exit=64; nothing was evaluated …)` with a
+bounded form of the evaluator's diagnostic folded into the reason; any other
+non-zero exit reports the evaluator's own classification when its output
+parses (for example `release-defer-gate: blocker ids=[…]`),
+`release-defer-gate: evaluator-error (unparseable output)` when something
+was printed but did not parse, and otherwise the default
+`release-defer-gate: evaluator-error (exit=N)`; and whenever the evaluator
+exits non-zero with something on stderr, the wrapper prints that stderr
+first, under `release-defer-gate: evaluator stderr:`. The wrapper captures
+that stderr through `mktemp` in the system temp directory
+(`${TMPDIR:-/tmp}`), never in the worktree; if `mktemp` itself is missing or
+cannot write there, the wrapper aborts under `set -e` before the evaluator
+runs — fail-closed, with no JSON result. The historical-M defer-liveness
+anchor check (release-prep mode, run in the verification worktree) is
+unchanged: it still discards the evaluator's stderr, so a non-zero exit that
+leaves no usable report (a usage error, a crash) is reported as an unusable
+anchor check — fail-closed, without the diagnostic; a well-formed report is
+judged on its body, not on its exit code.
 
 **Two independent DEFER gates; every firing card is dispositioned.** The JS
 manifest gate above and the Go all-live defer-liveness gate (`checkDeferLiveness`,
@@ -2780,6 +2800,32 @@ after the seed manifest lands is the canonical case — the seed manifest's SHAs
 are placeholders that the releaser recomputes against the actual post-artifact
 commit R on its first run.
 
+### Green-tree verification contract (pre-commit, CI, G0)
+
+A green tree is required at three points. The Go tests and the JS suite are
+common to all three; `go vet` and `gofmt` are required before commit and in
+G0 only (no CI job runs them), and `go build ./...` is a green-tree check in
+G0 only (the other CI workflows build just the main binary as a setup
+step). The per-point contract:
+
+- **Before every commit (a documented obligation, not a git hook):** `go test
+  ./...`, `gofmt`, `go vet`, and `make test-js` must pass. No tool enforces
+  this at commit time; `AGENTS.md` states the rule.
+- **CI (`.github/workflows/go-test.yml`):** the Go matrix job `go-test` runs
+  `go test ./... -count=1` with `VH_REQUIRE_LIVE_BRIDGE=1` on Node 18.17.1
+  and 24.18.0. The JS suite is its own blocking job, `test-js`: it provisions
+  Node with `actions/setup-node` pinned to 24.18.0, fails if `node --version`
+  is not that version, then runs `make test-js`. The suite's `.test.js` files
+  are ES modules and the repo has no root `package.json` type, so they need
+  Node's module-syntax detection (Node 22.7 or later) and cannot ride the
+  18.17.1 leg. The job also provisions Go, because two JS wrapper fixture
+  test files shell out to it. `ci-aggregate` requires both jobs
+  (`needs: [go-test, test-js]`) and fails on a failure, a cancellation or an
+  unexpected skip; it is the stable required check. `internal/ci_contract_test.go`
+  pins these properties.
+- **Release wrapper G0 (`scripts/release-tag.sh`):** `go test ./...`,
+  `go vet ./...`, `go build ./...`, `gofmt -l .`, then `make test-js` (below).
+
 ### Recovery: ceremony refusals (historical-M agent path + operator-only git recovery)
 
 The release-tag wrapper refuses the tag BEFORE any `git tag` mutation, emitting
@@ -2788,14 +2834,15 @@ a structured JSON refusal and a non-zero exit. Refusals split into an
 failure modes.
 
 **Gate-red refusals are FAIL-preserving (v0.30.0 incident hardening).** When a
-deterministic gate COMMAND fails — G0 `go test`/`go vet`/`go build`/`gofmt`, or
-the G0c doctor control run — the wrapper writes the command's complete
-unfiltered textual output (everything the wrapper itself saw) to a durable
-capture file under the repo's `tmp/`
+deterministic gate COMMAND fails — G0 `go test`/`go vet`/`go build`/`gofmt`/
+`make test-js`, or the G0c doctor control run — the wrapper writes the
+command's complete unfiltered textual output (everything the wrapper itself
+saw) to a durable capture file under the repo's `tmp/`
 (`tmp/release-gate-capture-<version>-<label>-<utcstamp>-<pid>.txt`) and
 composes the refusal `error` from bounded parts only: the gate identity, the
 extracted failure-summary lines (`--- FAIL:` / `FAIL` package lines for go
-commands; tier-FAIL lines for doctor) placed BEFORE any excerpt, and a
+commands; `not ok` / `✖` / `test at` and count lines for the JS suite;
+tier-FAIL lines for doctor) placed BEFORE any excerpt, and a
 first-40 + last-40-line excerpt; the capture path is named on its own line
 before the excerpt. A red preceded by voluminous warning spam therefore still
 names the failing test inside the refusal itself — during the v0.30.0 ceremony
@@ -2805,6 +2852,21 @@ and the complete output stays on disk for diagnosis. Green runs write NO
 capture file (G0b's dirty-tree check never sees wrapper scratch); capture
 files are untracked `tmp/` scratch — retain them for diagnosis or delete them
 freely.
+
+**G0 also runs the JavaScript suite.** After the four Go checks the wrapper
+runs `make test-js` (`node --test tests/scripts/*.test.js`; capture label
+`test-js`). The suite needs `make` and a Node with module-syntax detection
+(Node 22.7 or later). Before the gate the wrapper checks that the `make`
+and `node` executables are on PATH; a missing `make` refuses with
+`release-readiness-gate: G0 make test-js prerequisite missing: …` (a
+missing `node` is refused earlier, at the defer gate). A Node
+that is present but too old to load the suite is not told apart from a red
+suite: both refuse with `release-readiness-gate: G0 make test-js failed`
+(`… failed at M (verification worktree)` in the historical flow). The
+suite's own verdict is the gate's verdict: the wrapper unsets
+`NODE_TEST_CONTEXT` for that leg, because a `node --test` runner marks its
+process tree and a nested runner that inherits the mark skips every file and
+exits 0.
 
 **Eligible historical M — agent-only, no git recovery.** When a concurrent
 commit (an operator chore, a post-ceremony fixup) lands on first-parent AFTER
@@ -2830,7 +2892,7 @@ ceremony") is checked by the wrapper itself, never asserted by the caller:
   pass at M — a managed file drifted at M and repaired only at H still
   refuses the tag.
 
-For an eligible M the wrapper runs G0 (tests/vet/build/gofmt) in a
+For an eligible M the wrapper runs G0 (tests/vet/build/gofmt/JS suite) in a
 wrapper-owned detached verification worktree AT M (the original checkout is
 never checked out or reset), routes `doctor` into release-context classes
 (target declarations tracked at M via `--target`, control/live checks at the

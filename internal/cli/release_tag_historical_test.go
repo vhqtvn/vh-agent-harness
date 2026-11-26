@@ -9,8 +9,8 @@ package cli
 // -> M := R's direct single-parent child on H's first-parent chain) and, if
 // eligible, verifies M in a wrapper-owned detached verification worktree X:
 //
-//   - G0 (go test/vet/build/gofmt) runs INSIDE X at M — a defect at M
-//     refuses even when repaired at H;
+//   - G0 (go test/vet/build/gofmt/make test-js) runs INSIDE X at M — a defect
+//     at M refuses even when repaired at H;
 //   - G0b is checked on the ORIGINAL checkout before isolation and again at
 //     the mutation boundary (a dirty original refuses no matter how clean X
 //     is; a clean X cannot substitute);

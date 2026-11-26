@@ -39,7 +39,12 @@ develop the harness.
   at runtime.
 - **The binary/command is `vh-agent-harness`**, never the generic `harness`. The
   concept word "harness" stays in prose; only the binary identity is full.
-- **`go test ./...`, `gofmt`, and `go vet` must pass** before commit.
+- **`go test ./...`, `gofmt`, `go vet`, and `make test-js` must pass** before
+  commit. This is a documented obligation, not a git hook: no tool enforces
+  it at commit time. `make test-js` runs the JavaScript suite; it needs Node
+  22.7 or later (module-syntax detection — the `.test.js` files are ES
+  modules and there is no root `package.json` type). CI runs it on 24.18.0,
+  and the release wrapper's G0 runs it beside the Go checks.
 - **Ownership is the safety contract.** A plain render may only overwrite
   `platform_managed` (and active `overlay_extension`); everything else is
   preserved / seeded-once / schema-reconciled. Always preview with `--dry-run`.
