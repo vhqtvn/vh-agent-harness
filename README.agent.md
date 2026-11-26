@@ -2496,8 +2496,8 @@ bind to R = HEAD^ at tag time). It re-verifies the handshake and invokes the
 wrapper. A release-agent-only operator gets manifest authority by default — no
 out-of-band operator release-prep.
 
-The gate surfaces TWO distinct failure classes, with different remedies — both
-are reported before any `git tag` invocation:
+For a valid invocation, the gate surfaces TWO distinct failure classes, with
+different remedies — both are reported before any `git tag` invocation:
 
 - **A release-relevant finding requires disposition** (evaluator
   `classification: blocker`, exit 1). Remedy: resolve the finding in the
@@ -2508,6 +2508,20 @@ are reported before any `git tag` invocation:
   manifest (re-run the manifest ceremony end-to-end). The override ceremony
   CANNOT cure this class — it never authorizes a schema-invalid manifest or a
   stale handshake.
+
+An INVALID invocation is a third, separate outcome: a **usage error** (exit
+64). It is neither a finding nor an evaluator error. The evaluator validates
+its arguments before anything is evaluated, then writes to stderr only — the
+usage line, one `check-defer-triggers: usage error: <problem>` line per
+problem and a closing `nothing was evaluated` line; stdout stays empty.
+Usage errors are: an unknown option, an unknown `--mode` value, a missing or
+empty option value (including a separate value that is itself shaped like an
+option), an option given more than once, a positional argument, a value
+passed to `--help`, and a release-only option (`--commit`,
+`--release-version`, `--override-confirmed-version`) outside `--mode=release`.
+`--help` prints the full invocation contract. A valid advisory (promoter) run
+is unchanged: report on stdout, exit 0, never blocking. The release wrapper
+and the CI release step treat any non-zero exit as a refusal.
 
 **Two independent DEFER gates; every firing card is dispositioned.** The JS
 manifest gate above and the Go all-live defer-liveness gate (`checkDeferLiveness`,

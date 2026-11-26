@@ -15,8 +15,10 @@
 //       Definition of Ready during a promotion cycle.
 //     - PROMOTER-USE-ONLY. Run by the promoter during a promotion cycle.
 //     - NEVER wired into a commit hook.
-//     - NEVER blocking. It prints a human-readable report and exits 0; it does
-//       not gate commits, edits, releases, or any other agent action.
+//     - NEVER blocking. A VALID invocation prints a human-readable report and
+//       exits 0; it does not gate commits, edits, releases, or any other agent
+//       action. (An INVALID invocation is a usage error — exit 64, nothing
+//       evaluated; see INVOCATION CONTRACT below.)
 //     - Lenient: unknown predicates report as `unknown-predicate` and never
 //       throw. This preserves backward compatibility with existing cards whose
 //       trigger grammar predates the strict release contract.
@@ -26,7 +28,8 @@
 //       wrapper (hard refusal) AND by the advisory readiness surface. ONE
 //       evaluator so the two surfaces cannot drift.
 //     - Emits STRUCTURED JSON (single object) and returns NONZERO for blocker
-//       or evaluator-error classifications.
+//       or evaluator-error classifications. An invalid invocation exits 64
+//       before any evaluation (see INVOCATION CONTRACT below).
 //     - SINGLE input mode: MANIFEST AUTHORITY. Reads the committed manifest at
 //       .vh-agent-harness/release-defer-dispositions.json ONLY. Performs NO
 //       .local/ access whatsoever. The committed manifest is the release
@@ -68,7 +71,32 @@
 //       writes the manifest (federated authority: the releaser authors M); it
 //       emits draft stub records as stdout JSON.
 //     - Exit codes: 0 = prep clean (no missing dispositions); 1 = missing
-//       dispositions found (must dispose before release); 2 = evaluator error.
+//       dispositions found (must dispose before release); 2 = evaluator error;
+//       64 = usage error (invalid invocation; nothing evaluated).
+//
+// INVOCATION CONTRACT (every mode; checked before anything is evaluated).
+//   - `--name value` and `--name=value` are equivalent for every option.
+//   - Every option takes exactly one non-empty value. A missing value, an
+//     empty `--name=`, or a separate value that looks like an option is an
+//     error (the option-shaped token is parsed on its own, never swallowed).
+//   - Every option may be given at most once (the first occurrence is kept;
+//     a repeat is an error even with the same value).
+//   - --commit, --release-version and --override-confirmed-version are
+//     release-only. They are judged against the FINAL --mode, wherever it
+//     appears on the line.
+//   - An unknown option, a positional argument, and an unknown --mode value
+//     (modes are exact: promoter | release | release-prep) are errors.
+//   - --help / -h is the only valueless, repeatable flag. It prints the usage
+//     text to stdout and exits 0 unless another argument is invalid (the
+//     usage error then wins).
+// A violation prints the usage line plus one `usage error:` line per problem
+// to STDERR, puts NOTHING on stdout, evaluates nothing, and exits 64. 64 sits
+// outside the result-code space (0 / 1 / 2), so a refused invocation can never
+// be read as an evaluation result. It refuses the INVOCATION, never a finding:
+// a valid advisory run is unaffected, keeps its report, and still exits 0.
+// Mode-scoped semantics are unchanged: --since and --tasks are accepted and
+// IGNORED in release mode, and a malformed --commit SHA is still reported by
+// the evaluator as an evaluator-error envelope (exit 2), not as a usage error.
 //
 // This is a deliberately tiny predicate engine, not a full rules system:
 //   path_touched(<path>)   true if <path> appears in `git diff --name-only`
@@ -92,13 +120,21 @@
 //   trigger:path_touched(src/auth/login.go)
 //   studied:2026-04-30
 //
-// USAGE:
-//   # Promoter mode (human-readable, always exit 0)
+// USAGE (see --help for the full text and the invocation contract):
+//   # Promoter mode (human-readable; exit 0 on any valid invocation)
 //   node .opencode/scripts/check-defer-triggers.mjs [--since <ref>] [--tasks <dir>]
+//
+//   # Release-prep mode
+//   node .opencode/scripts/check-defer-triggers.mjs --mode=release-prep \
+//       [--since <ref>] [--tasks <dir>]
 //
 //   # Release mode — MANIFEST AUTHORITY (reads committed manifest ONLY)
 //   node .opencode/scripts/check-defer-triggers.mjs --mode=release \
-//       [--release-version <vX.Y.Z>] [--override-confirmed-version <vX.Y.Z>]
+//       [--release-version <vX.Y.Z>] [--override-confirmed-version <vX.Y.Z>] \
+//       [--commit <full-SHA>]
+//
+//   --help | -h   (any mode; prints the usage text to stdout and exits 0,
+//                  unless another argument is invalid — the usage error wins)
 //
 //   --override-confirmed-version is supplied by the authorized release wrapper
 //   ONLY after the operator-side override ceremony succeeds
@@ -152,7 +188,9 @@
 // the flag + actionable count differ by lifecycle.
 //
 // Promoter-mode failures (missing git, unreadable dir) print a warning line
-// and degrade to "no candidates". Release-mode failures fail closed.
+// and degrade to "no candidates". Release-mode failures fail closed. An
+// invalid invocation in ANY mode is a usage error (exit 64; see INVOCATION
+// CONTRACT).
 
 // Git is invoked via spawnSync with a FILE-BACKED stdout descriptor (NOT a
 // pipe) and an all-ignore status variant. This is load-bearing: under the
@@ -327,7 +365,56 @@ function splitLongFlag(a) {
     return [a, null];
 }
 
-function parseArgs(argv) {
+// Exit code for an invalid invocation. It sits outside the result-code space
+// (0 = advisory/clear, 1 = blocker or missing dispositions, 2 = evaluator
+// error) so a misuse exit can never be read as an evaluation result. It
+// refuses the INVOCATION, never a finding: a valid advisory run is unaffected
+// and still exits 0. Consumers that treat any nonzero exit as failure (the
+// authorized release wrapper, the CI release step) therefore fail closed on a
+// mistaken command line instead of acting on an evaluation the caller did not
+// ask for.
+export const USAGE_EXIT = 64;
+
+const DEFAULT_MODE = "promoter";
+const CLI_MODES = Object.freeze(["promoter", "release", "release-prep"]);
+
+// option name → key in the `options` object the mode entrypoints read.
+const CLI_OPTIONS = Object.freeze({
+    "--since": "since",
+    "--tasks": "tasksDir",
+    "--mode": "mode",
+    "--release-version": "releaseVersion",
+    "--override-confirmed-version": "overrideConfirmedVersion",
+    "--commit": "commit",
+});
+
+// The declared option names. Recognition is tested against THIS set, never via
+// a plain-object lookup: `CLI_OPTIONS[name]` would also answer to inherited
+// members (`toString`, `constructor`, `__proto__`, …), turning a positional
+// argument named after one of them into a bogus option.
+const CLI_OPTION_NAMES = new Set(Object.keys(CLI_OPTIONS));
+
+// Options only the release evaluator reads. Supplying one in promoter or
+// release-prep mode is a usage error (it would otherwise be silently ignored).
+const RELEASE_ONLY_OPTIONS = Object.freeze([
+    "--commit",
+    "--release-version",
+    "--override-confirmed-version",
+]);
+
+const isOptionLike = (token) => token.startsWith("-");
+
+// Parse the command line WITHOUT node/script (process.argv.slice(2)) under the
+// invocation contract (see the header and usageText()). Pure: no I/O, no exit.
+// Returns
+//   options  the option values (null = not given); keys unchanged
+//   mode     the effective mode (`options.mode`, or the default when absent)
+//   help     true when --help / -h was given
+//   errors   one string per problem, in command-line order, followed by the
+//            mode-level problems (unknown mode, then release-only options)
+// The caller refuses the invocation when `errors` is non-empty — BEFORE any
+// evaluation — whatever `help` says.
+export function parseCliArgs(args) {
     const options = {
         since: null, // ref/tag to diff against; null = auto (latest tag or HEAD~32)
         tasksDir: null, // override the tasks dir; null = defaultTasksDir()
@@ -336,70 +423,166 @@ function parseArgs(argv) {
         overrideConfirmedVersion: null, // operator-confirmed version (wrapper ceremony); honors override_required
         commit: null, // explicit commit to evaluate (release mode only; full 40-hex SHA; default HEAD)
     };
-    for (let i = 2; i < argv.length; i++) {
-        const raw = argv[i];
-        const [a, inlineValue] = splitLongFlag(raw);
-        // --flag=value form: consume the inline value; --flag value form: consume next argv slot.
-        const takeValue = (fallbackNext) => {
-            if (inlineValue !== null) return inlineValue;
-            if (fallbackNext && i + 1 < argv.length) return argv[++i];
-            return null;
-        };
-        if (a === "--since") {
-            const v = takeValue(true);
-            if (v !== null) options.since = v;
-        } else if (a === "--tasks") {
-            const v = takeValue(true);
-            if (v !== null) options.tasksDir = v;
-        } else if (a === "--mode") {
-            const v = takeValue(true);
-            if (v !== null) options.mode = v;
-        } else if (a === "--release-version") {
-            const v = takeValue(true);
-            if (v !== null) options.releaseVersion = v;
-        } else if (a === "--override-confirmed-version") {
-            const v = takeValue(true);
-            if (v !== null) options.overrideConfirmedVersion = v;
-        } else if (a === "--commit") {
-            const v = takeValue(true);
-            if (v !== null) options.commit = v;
-        } else if (a === "--help" || a === "-h") {
-            process.stdout.write(
-                "usage: check-defer-triggers.mjs [--mode promoter|release|release-prep] [--tasks <dir>]\n" +
-                "                                  [--release-version <vX.Y.Z>]\n" +
-                "                                  [--override-confirmed-version <vX.Y.Z>]\n" +
-                "  Predicate evaluator for DEFER/p2/follow-up candidates.\n" +
-                "  Default (promoter) mode: human-readable report, never blocking, exit 0.\n" +
-                "  --mode=release: strict JSON release evaluation; nonzero on blocker or\n" +
-                "    evaluator-error. Reads the committed manifest at\n" +
-                "    .vh-agent-harness/release-defer-dispositions.json ONLY (no .local/ access).\n" +
-                "    --release-version binds the release being tagged.\n" +
-                "    --override-confirmed-version is the operator-side wrapper confirmation\n" +
-                "    signal: an override_required record is honored only when\n" +
-                "    override.release_version == --release-version == --override-confirmed-version.\n" +
-                "    --commit <full-SHA> evaluates the ceremony anchored at that commit\n" +
-                "    instead of HEAD (manifest blob, blob SHA, handshake parent/tree,\n" +
-                "    single-path diff, and release-base tag reachability all resolve\n" +
-                "    from <commit>). Used by the wrapper's historical-M verification\n" +
-                "    when HEAD has advanced past the manifest commit M.\n" +
-                "    Release mode NEVER reads --since (evaluation is manifest-authority at\n" +
-                "    the tagged commit, not diff-based; a --since flag is ignored here).\n" +
-                "  --mode=release-prep: F4-C mechanical enumerator. Reads\n" +
-                "    .local/{{COORDINATOR_DIR}}/tasks/ (silencer-immune) to find OPEN defer cards\n" +
-                "    whose path_touched target re-fires in the release diff without a\n" +
-                "    disposition; emits draft stub manifest records. Exit 1 = missing\n" +
-                "    dispositions; exit 2 = evaluator error.\n" +
-                "  --since <ref>: diff base for PROMOTER and RELEASE-PREP modes only\n" +
-                "    (defaults to the most recent tag reachable from HEAD, else HEAD~32).\n" +
-                "  Two failure classes: missing/malformed/stale manifest → evaluator-error\n" +
-                "    (repair the committed manifest; override cannot cure it);\n" +
-                "    release-relevant finding requires disposition → blocker (resolve OR\n" +
-                "    use the override ceremony via the wrapper).\n",
-            );
-            process.exit(0);
+    const errors = [];
+    const given = new Set();
+    let help = false;
+    // True when --mode was given without a usable value: the intended mode is
+    // then unknown, so the release-only judgment is withheld (the invocation is
+    // already refused on the missing value).
+    let modeMalformed = false;
+
+    for (let i = 0; i < args.length; i++) {
+        const raw = args[i];
+        const [name, inlineValue] = splitLongFlag(raw);
+
+        if (name === "--help" || name === "-h") {
+            if (inlineValue !== null) {
+                errors.push(`${name} takes no value`);
+            } else {
+                help = true;
+            }
+            continue;
+        }
+
+        if (!CLI_OPTION_NAMES.has(name)) {
+            errors.push(isOptionLike(raw) ? `unknown option '${name}'` : `unexpected argument '${raw}'`);
+            continue;
+        }
+        const key = CLI_OPTIONS[name];
+
+        // --flag=value form: the value is inline. --flag value form: the next
+        // token is the value unless it is missing or looks like an option —
+        // such a token is NOT swallowed; it is parsed on its own iteration.
+        let value = inlineValue;
+        if (value === null) {
+            const next = args[i + 1];
+            if (next === undefined) {
+                errors.push(`${name} requires a value (nothing follows it)`);
+            } else if (isOptionLike(next)) {
+                errors.push(
+                    `${name} requires a value (got '${next}', which looks like an option; ` +
+                        `write ${name}=<value> for a value that starts with '-')`,
+                );
+            } else {
+                value = next;
+                i += 1;
+            }
+        }
+        if (value === null) {
+            if (key === "mode") modeMalformed = true;
+            continue;
+        }
+        if (value === "") {
+            errors.push(`${name} requires a non-empty value`);
+            if (key === "mode") modeMalformed = true;
+            continue;
+        }
+        if (given.has(name)) {
+            // The repeated option's value was consumed above, so the token
+            // after it is not mistaken for a positional argument.
+            errors.push(`${name} may be given at most once (already given as '${options[key]}')`);
+            continue;
+        }
+        given.add(name);
+        options[key] = value;
+    }
+
+    const modeKnown = options.mode === null || CLI_MODES.includes(options.mode);
+    if (!modeKnown) {
+        errors.push(`unknown --mode '${options.mode}' (expected promoter, release or release-prep)`);
+    }
+    // Release-only options are judged against the FINAL mode, wherever --mode
+    // appeared. Withheld when the mode is unknown or malformed: the mode
+    // itself is the problem, and presuming one would only add noise.
+    if (modeKnown && !modeMalformed && options.mode !== "release") {
+        const modeLabel = options.mode === null ? DEFAULT_MODE : options.mode;
+        for (const name of RELEASE_ONLY_OPTIONS) {
+            if (options[CLI_OPTIONS[name]] !== null) {
+                errors.push(
+                    `${name} is release-only (valid with --mode=release only; ` +
+                        `this invocation is in ${modeLabel} mode)`,
+                );
+            }
         }
     }
-    return options;
+
+    return { options, mode: options.mode === null ? DEFAULT_MODE : options.mode, help, errors };
+}
+
+const USAGE_FIRST_LINE =
+    "usage: check-defer-triggers.mjs [--mode promoter|release|release-prep] [--tasks <dir>]";
+
+// The full help text. Its first line is also the one-line reminder that
+// precedes the `usage error:` lines of a refused invocation.
+function usageText() {
+    return (
+        USAGE_FIRST_LINE + "\n" +
+        "Mode synopsis (`--name value` and `--name=value` are equivalent; options may\n" +
+        "appear in any order):\n" +
+        "  promoter (default)   [--since <ref>] [--tasks <dir>]\n" +
+        "  release              --mode=release [--release-version <vX.Y.Z>]\n" +
+        "                               [--override-confirmed-version <vX.Y.Z>]\n" +
+        "                               [--commit <full-SHA>]\n" +
+        "  release-prep         --mode=release-prep [--since <ref>] [--tasks <dir>]\n" +
+        "  any mode             --help | -h   (an invalid argument still wins)\n" +
+        "  Predicate evaluator for DEFER/p2/follow-up candidates.\n" +
+        "  Default (promoter) mode: human-readable report, never blocking; exit 0 on\n" +
+        "    any valid invocation.\n" +
+        "  --mode=release: strict JSON release evaluation; nonzero on blocker or\n" +
+        "    evaluator-error. Reads the committed manifest at\n" +
+        "    .vh-agent-harness/release-defer-dispositions.json ONLY (no .local/ access).\n" +
+        "    --release-version binds the release being tagged.\n" +
+        "    --override-confirmed-version is the operator-side wrapper confirmation\n" +
+        "    signal: an override_required record is honored only when\n" +
+        "    override.release_version == --release-version == --override-confirmed-version.\n" +
+        "    --commit <full-SHA> evaluates the ceremony anchored at that commit\n" +
+        "    instead of HEAD (manifest blob, blob SHA, handshake parent/tree,\n" +
+        "    single-path diff, and release-base tag reachability all resolve\n" +
+        "    from <commit>). Used by the wrapper's historical-M verification\n" +
+        "    when HEAD has advanced past the manifest commit M.\n" +
+        "    Release mode NEVER reads --since (evaluation is manifest-authority at\n" +
+        "    the tagged commit, not diff-based; a --since flag is ignored here).\n" +
+        "  --mode=release-prep: F4-C mechanical enumerator. Reads\n" +
+        "    .local/{{COORDINATOR_DIR}}/tasks/ (silencer-immune) to find OPEN defer cards\n" +
+        "    whose path_touched target re-fires in the release diff without a\n" +
+        "    disposition; emits draft stub manifest records. Exit 1 = missing\n" +
+        "    dispositions; exit 2 = evaluator error.\n" +
+        "  --since <ref>: diff base for PROMOTER and RELEASE-PREP modes only\n" +
+        "    (defaults to the most recent tag reachable from HEAD, else HEAD~32).\n" +
+        "  Two failure classes: missing/malformed/stale manifest → evaluator-error\n" +
+        "    (repair the committed manifest; override cannot cure it);\n" +
+        "    release-relevant finding requires disposition → blocker (resolve OR\n" +
+        "    use the override ceremony via the wrapper).\n" +
+        "  Invocation contract (checked before anything is evaluated):\n" +
+        "    - every option takes exactly one non-empty value; a missing value, an\n" +
+        "      empty `--name=`, or a separate value that looks like an option is an\n" +
+        "      error (use --name=<value> for a value that starts with '-')\n" +
+        "    - every option may be given at most once (the first occurrence is kept)\n" +
+        "    - --commit, --release-version and --override-confirmed-version are\n" +
+        "      release-only, judged against the final --mode wherever it appears\n" +
+        "    - an unknown option, a positional argument, and an unknown --mode value\n" +
+        "      are errors\n" +
+        "    - --help / -h is the only valueless, repeatable flag; an invalid\n" +
+        "      argument still wins\n" +
+        "    A violation prints the usage line plus one `usage error:` line per\n" +
+        "    problem to stderr, evaluates nothing, and exits 64.\n" +
+        "  Exit codes: 0 = report emitted / clear; 1 = blocker (release) or missing\n" +
+        "    dispositions (release-prep); 2 = evaluator error; 64 = usage error.\n"
+    );
+}
+
+// Report a refused invocation: the usage line, one `usage error:` line per
+// problem (token problems in command-line order, then the mode-level
+// problems — the same order `parseCliArgs` returns), and the closing note —
+// all on STDERR, nothing on stdout. Flush before exiting: stderr may be a
+// pipe (see emitReleaseResult for the truncation defect this guards).
+function emitUsageErrors(errors) {
+    const lines = [
+        USAGE_FIRST_LINE,
+        ...errors.map((problem) => `check-defer-triggers: usage error: ${problem}`),
+        "check-defer-triggers: nothing was evaluated; run with --help for the full usage text.",
+    ];
+    process.stderr.write(lines.join("\n") + "\n", () => process.exit(USAGE_EXIT));
 }
 
 // Resolve --since to a concrete ref. Default policy: most recent tag reachable
@@ -1744,12 +1927,24 @@ export function emitReleasePrepResult(since, missing, draftStubRecords, extra) {
     process.stdout.write(JSON.stringify(payload, null, 2) + "\n", () => process.exit(exitCode));
 }
 
-// Dispatcher: --mode=release routes to the strict JSON evaluator; anything
-// else (null, "promoter", or a typo) routes to the lenient human-readable
-// promoter mode. An unknown --mode value is treated as promoter with a stderr
-// note (NEVER as release — release semantics must be opt-in).
+// Dispatcher. The invocation is validated FIRST: a usage error is reported on
+// stderr and nothing is evaluated; --help prints the usage text when every
+// other argument is valid. The FINAL mode then selects the surface contract.
+// There is deliberately no fallback: an unknown --mode never reaches the mode
+// dispatch (it is a usage error), because release semantics must be opt-in and
+// a typo must not silently produce a promoter report that reads like a clean
+// evaluation.
 function main() {
-    const options = parseArgs(process.argv);
+    const parsed = parseCliArgs(process.argv.slice(2));
+    if (parsed.errors.length > 0) {
+        emitUsageErrors(parsed.errors);
+        return;
+    }
+    if (parsed.help) {
+        process.stdout.write(usageText());
+        return;
+    }
+    const options = parsed.options;
     if (options.mode === "release") {
         mainRelease(options);
         return;
@@ -1757,11 +1952,6 @@ function main() {
     if (options.mode === "release-prep") {
         mainReleasePrep(options);
         return;
-    }
-    if (options.mode !== null && options.mode !== "promoter") {
-        process.stderr.write(
-            `check-defer-triggers: unknown --mode '${options.mode}', falling back to promoter mode.\n`,
-        );
     }
     mainPromoter(options);
 }

@@ -21,10 +21,21 @@
 //
 // Run:  vh-agent-harness exec node --test tests/scripts/check-defer-triggers.test.js
 //       (or: node --test tests/scripts/check-defer-triggers.test.js)
+//
+// INVOCATION CONTRACT (usage errors). The checker used to ignore unknown
+// options, positional arguments and unknown --mode values, to drop an option
+// whose value was missing, and to let an option swallow a following option as
+// its value. Those mistakes are now USAGE ERRORS: validated before anything is
+// evaluated, reported on stderr, exit 64, nothing on stdout. The tests in the
+// "INVOCATION CONTRACT" section below pin the parser (a pure helper) AND the
+// real command: they spawn `node <script> …` and observe stdout, stderr and
+// the exit status, because a parser assertion alone does not establish what
+// the command does.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, readlinkSync, rmSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -44,6 +55,8 @@ const SCRIPT_URL = pathToFileURL(SCRIPT).href;
 const {
     evaluateCandidate,
     classifyCardState,
+    parseCliArgs,
+    USAGE_EXIT,
 } = await import(SCRIPT_URL);
 
 // Linux default pipe buffer size. The defect truncated the piped capture at
@@ -597,14 +610,14 @@ test("lifecycle: no-trigger completed card carries lifecycle + actionable=false 
 // ---------------------------------------------------------------------------
 
 // Build a hermetic scratch git repo with a prior tag and a post-tag change to
-// fileA.go (so path_touched(fileA.go) fires), then run the TEMPLATE script in
-// promoter mode against a tasks dir holding one completed card, one staged
-// card, and one open draft card. The completed + staged cards are both
-// disposition-satisfied (closed for recurrence) and must re-fire as [RE-FIRE],
-// while the open draft card fires as [READY].
-function runPromoterWithDisposedRefireCards() {
+// fileA.go (so path_touched(fileA.go) fires), and copy the TEMPLATE script to
+// <dir>/.opencode/scripts/ so its __dirname-based repoRoot() resolves to dir.
+// The tasks dir holds one completed card, one staged card, and one open draft
+// card, all watching fileA.go. Shared by the promoter end-to-end test and the
+// invocation-contract tests (which need a repo where a VALID run succeeds, to
+// contrast with the refused invocations).
+function buildPromoterScratch() {
     const dir = mkdtempSync(join(tmpdir(), "cdt-promoter-"));
-    // Copy the template script so __dirname-based repoRoot() resolves to dir.
     const scriptCopy = join(dir, ".opencode", "scripts", "check-defer-triggers.mjs");
     mkdirSync(join(dir, ".opencode", "scripts"), { recursive: true });
     writeFileSync(scriptCopy, readFileSync(SCRIPT, "utf8"));
@@ -650,12 +663,28 @@ function runPromoterWithDisposedRefireCards() {
     git(["add", "-A"]);
     git(["commit", "-q", "-m", "changes for release"]);
 
-    const res = spawnSync("node", [scriptCopy, "--tasks", tasksDir, "--since", "v0.1.0"], {
+    return { dir, scriptCopy, tasksDir };
+}
+
+// Run the scratch copy of the script exactly as a user would (`node <script>
+// <args>` from the repo root) and return what they would see. The CLI entry
+// guard means importing the module does NOT auto-run main(), so every
+// observation below is the real command's stdout / stderr / exit status.
+function runScratchScript(scratch, args) {
+    const res = spawnSync("node", [scratch.scriptCopy, ...args], {
         encoding: "utf8",
-        cwd: dir,
+        cwd: scratch.dir,
     });
     if (res.error) throw res.error;
-    return { stdout: res.stdout, status: res.status, stderr: res.stderr };
+    return { stdout: res.stdout, stderr: res.stderr, status: res.status };
+}
+
+function runPromoterWithDisposedRefireCards() {
+    const scratch = buildPromoterScratch();
+    // The completed + staged cards are both disposition-satisfied (closed for
+    // recurrence) and must re-fire as [RE-FIRE], while the open draft card
+    // fires as [READY].
+    return runScratchScript(scratch, ["--tasks", scratch.tasksDir, "--since", "v0.1.0"]);
 }
 
 test("promoter e2e: completed + staged cards re-fire as [RE-FIRE] (NOT [READY]) and are excluded from the actionable count", () => {
@@ -681,6 +710,543 @@ test("promoter e2e: completed + staged cards re-fire as [RE-FIRE] (NOT [READY]) 
     // and staged DOES increase the re-fire count: 2 (done-refire + staged-refire).
     assert.ok(stdout.includes("Disposed re-fires"), `the re-fire summary line must preserve the regression signal; got:\n${stdout}`);
     assert.ok(stdout.includes(": 2\n"), `re-fire count must be 2 (completed + staged); got:\n${stdout}`);
+});
+
+// ---------------------------------------------------------------------------
+// INVOCATION CONTRACT — invalid invocations are usage errors.
+//
+// The contract (printed by --help; see the script header):
+//   - every option takes exactly one value: `--name value` or `--name=value`;
+//     a missing, empty, or option-shaped separate value is an error
+//   - every option may be given at most once (the first occurrence is kept)
+//   - --commit, --release-version and --override-confirmed-version are
+//     release-only, judged against the FINAL --mode wherever it appears
+//   - an unknown option, a positional argument, or an unknown --mode value
+//     is an error
+//   - --help / -h is the only valueless, repeatable flag; it wins only when
+//     every other argument is valid
+// A violation is reported BEFORE anything is evaluated: the usage line plus
+// one `check-defer-triggers: usage error: …` line per problem on STDERR,
+// nothing on stdout, exit 64 (USAGE_EXIT). 64 is outside the result-code
+// space (0 advisory/clear, 1 blocker or missing dispositions, 2 evaluator
+// error), so a refused invocation can never be read as an evaluation result.
+//
+// Two layers, both required:
+//   1. parseCliArgs (pure): the rule table, case by case.
+//   2. the real command: stdout / stderr / exit status as a user sees them.
+// ---------------------------------------------------------------------------
+
+const VALUE_OPTIONS = ["--since", "--tasks", "--mode", "--release-version", "--override-confirmed-version", "--commit"];
+// option name → key in the `options` object parseCliArgs returns.
+const OPTION_KEYS = {
+    "--since": "since",
+    "--tasks": "tasksDir",
+    "--mode": "mode",
+    "--release-version": "releaseVersion",
+    "--override-confirmed-version": "overrideConfirmedVersion",
+    "--commit": "commit",
+};
+const FULL_SHA = "0123456789abcdef0123456789abcdef01234567";
+const USAGE_LINE = "usage: check-defer-triggers.mjs [--mode promoter|release|release-prep] [--tasks <dir>]";
+const NOTHING_EVALUATED_LINE =
+    "check-defer-triggers: nothing was evaluated; run with --help for the full usage text.";
+
+test("parseCliArgs: space and equals forms populate the same options; no arguments means promoter mode", () => {
+    const forms = [
+        ["--since", "v0.1.0", "--tasks", "tasks"],
+        ["--since=v0.1.0", "--tasks=tasks"],
+        ["--since=v0.1.0", "--tasks", "tasks"],
+        ["--tasks", "tasks", "--since=v0.1.0"],
+    ];
+    for (const args of forms) {
+        const r = parseCliArgs(args);
+        assert.deepEqual(r.errors, [], `valid invocation must carry no error: ${JSON.stringify(args)}`);
+        assert.equal(r.help, false);
+        assert.equal(r.mode, "promoter");
+        assert.equal(r.options.since, "v0.1.0", `space and equals forms must be equivalent: ${JSON.stringify(args)}`);
+        assert.equal(r.options.tasksDir, "tasks", `space and equals forms must be equivalent: ${JSON.stringify(args)}`);
+        for (const key of ["mode", "releaseVersion", "overrideConfirmedVersion", "commit"]) {
+            assert.equal(r.options[key], null, `${key} must stay unset: ${JSON.stringify(args)}`);
+        }
+    }
+    const none = parseCliArgs([]);
+    assert.deepEqual(none.errors, []);
+    assert.equal(none.help, false);
+    assert.equal(none.mode, "promoter");
+    assert.equal(Object.values(none.options).every((v) => v === null), true, "no arguments must leave every option unset");
+});
+
+test("parseCliArgs: release-only options are judged against the final mode, wherever --mode appears", () => {
+    // Valid: every release-only option, before and after --mode.
+    const valid = [
+        ["--release-version", "v9.9.9", "--commit", FULL_SHA, "--mode=release"],
+        ["--commit", FULL_SHA, "--override-confirmed-version=v9.9.9", "--mode=release"],
+        ["--mode=release", "--release-version=v9.9.9", "--override-confirmed-version", "v9.9.9", "--commit=" + FULL_SHA],
+    ];
+    for (const args of valid) {
+        const r = parseCliArgs(args);
+        assert.deepEqual(r.errors, [], `release mode must accept its own options: ${JSON.stringify(args)}`);
+        assert.equal(r.mode, "release");
+    }
+    assert.equal(parseCliArgs(valid[0]).options.releaseVersion, "v9.9.9");
+    assert.equal(parseCliArgs(valid[0]).options.commit, FULL_SHA);
+    assert.equal(parseCliArgs(valid[1]).options.overrideConfirmedVersion, "v9.9.9");
+
+    // Invalid: the same options outside release mode (default, explicit
+    // promoter, release-prep).
+    const outside = [
+        [["--release-version", "v9.9.9"], "--release-version", "promoter"],
+        [["--commit=" + FULL_SHA], "--commit", "promoter"],
+        [["--override-confirmed-version", "v9.9.9", "--mode=promoter"], "--override-confirmed-version", "promoter"],
+        [["--mode=release-prep", "--release-version", "v9.9.9"], "--release-version", "release-prep"],
+    ];
+    for (const [args, name, mode] of outside) {
+        const r = parseCliArgs(args);
+        assert.equal(r.errors.length, 1, `exactly one problem expected: ${JSON.stringify(args)} → ${JSON.stringify(r.errors)}`);
+        assert.equal(
+            r.errors[0],
+            `${name} is release-only (valid with --mode=release only; this invocation is in ${mode} mode)`,
+            `wrong diagnostic for ${JSON.stringify(args)}`,
+        );
+    }
+});
+
+test("parseCliArgs: a missing, empty, or option-shaped value is a usage error for every option", () => {
+    for (const name of VALUE_OPTIONS) {
+        // Missing: nothing follows the option.
+        const missing = parseCliArgs([name]);
+        assert.equal(missing.errors.length, 1, `${name} without a value must report exactly one problem: ${JSON.stringify(missing.errors)}`);
+        assert.equal(missing.errors[0], `${name} requires a value (nothing follows it)`);
+        // Empty: the equals form with nothing after `=`.
+        const empty = parseCliArgs([`${name}=`]);
+        assert.equal(empty.errors.length, 1, `${name}= with an empty value must report exactly one problem: ${JSON.stringify(empty.errors)}`);
+        assert.equal(empty.errors[0], `${name} requires a non-empty value`);
+        // An empty or missing value never populates the option.
+        assert.equal(missing.options[OPTION_KEYS[name]], null, `${name} without a value must stay unset`);
+        assert.equal(empty.options[OPTION_KEYS[name]], null, `${name}= with an empty value must stay unset`);
+    }
+
+    // A flag followed by a flag: the next flag is NOT swallowed as a value. It
+    // is parsed on its own iteration — including taking ITS OWN value.
+    const swallowed = parseCliArgs(["--since", "--mode", "release"]);
+    assert.deepEqual(swallowed.errors, [
+        "--since requires a value (got '--mode', which looks like an option; write --since=<value> for a value that starts with '-')",
+    ]);
+    assert.equal(swallowed.options.since, null, "a flag-shaped token must not become the value of the preceding option");
+    assert.equal(swallowed.options.mode, "release", "the flag-shaped token is parsed on its own, with its own value");
+
+    // The option-shaped token without a value of its own yields two problems.
+    assert.deepEqual(parseCliArgs(["--since", "--bogus", "release"]).errors, [
+        "--since requires a value (got '--bogus', which looks like an option; write --since=<value> for a value that starts with '-')",
+        "unknown option '--bogus'",
+        "unexpected argument 'release'",
+    ]);
+
+    // A value that legitimately starts with `-` must use the equals form.
+    assert.deepEqual(parseCliArgs(["--since=-x"]).errors, []);
+    assert.equal(parseCliArgs(["--since=-x"]).options.since, "-x");
+    const dash = parseCliArgs(["--since", "-x"]);
+    assert.equal(dash.errors[0], "--since requires a value (got '-x', which looks like an option; write --since=<value> for a value that starts with '-')");
+    assert.equal(dash.errors[1], "unknown option '-x'");
+});
+
+test("parseCliArgs: an unknown option, a positional argument, and an unknown mode are usage errors", () => {
+    for (const [args, message] of [
+        [["--bogus"], "unknown option '--bogus'"],
+        [["--bogus=1"], "unknown option '--bogus'"],
+        [["-x"], "unknown option '-x'"],
+    ]) {
+        const r = parseCliArgs(args);
+        assert.deepEqual(r.errors, [message], `wrong diagnostic for ${JSON.stringify(args)}`);
+    }
+    for (const [args, token] of [
+        [["release"], "release"],
+        [["--tasks", "t", "extra"], "extra"],
+    ]) {
+        const r = parseCliArgs(args);
+        assert.deepEqual(r.errors, [`unexpected argument '${token}'`], `wrong diagnostic for ${JSON.stringify(args)}`);
+    }
+    for (const value of ["Release", "RELASE", "release ", " promote", "production"]) {
+        const r = parseCliArgs([`--mode=${value}`]);
+        assert.deepEqual(
+            r.errors,
+            [`unknown --mode '${value}' (expected promoter, release or release-prep)`],
+            `mode values are exact: ${JSON.stringify(value)}`,
+        );
+    }
+    // An unknown mode is reported once, with both forms.
+    assert.deepEqual(parseCliArgs(["--mode", "bogus"]).errors, [
+        "unknown --mode 'bogus' (expected promoter, release or release-prep)",
+    ]);
+    // An unknown mode is NOT also second-guessed as a release-only mismatch:
+    // the mode itself is the problem.
+    assert.deepEqual(parseCliArgs(["--mode=bogus", "--commit", FULL_SHA]).errors, [
+        "unknown --mode 'bogus' (expected promoter, release or release-prep)",
+    ]);
+    // A missing --mode value leaves the intended mode unknown: the release-only
+    // judgment is withheld (the invocation is refused on the missing value).
+    assert.deepEqual(parseCliArgs(["--mode", "--release-version", "v9.9.9"]).errors, [
+        "--mode requires a value (got '--release-version', which looks like an option; write --mode=<value> for a value that starts with '-')",
+    ]);
+});
+
+test("parseCliArgs: each option may be given at most once; the first occurrence is kept", () => {
+    const different = parseCliArgs(["--since", "a", "--since", "b"]);
+    assert.equal(different.errors.length, 1, `a repeated option is one problem: ${JSON.stringify(different.errors)}`);
+    assert.equal(different.errors[0], "--since may be given at most once (already given as 'a')");
+    assert.equal(different.options.since, "a", "the FIRST occurrence is kept");
+
+    // Repeating the same value is still an error: the policy does not guess
+    // whether the repeat was intentional.
+    const same = parseCliArgs(["--since=a", "--since=a"]);
+    assert.deepEqual(same.errors, ["--since may be given at most once (already given as 'a')"]);
+    assert.equal(same.options.since, "a");
+
+    // Mixed forms are one option.
+    const mixed = parseCliArgs(["--since=a", "--since", "b"]);
+    assert.deepEqual(mixed.errors, ["--since may be given at most once (already given as 'a')"]);
+    assert.equal(mixed.options.since, "a");
+
+    const mode = parseCliArgs(["--mode=release", "--mode=promoter"]);
+    assert.deepEqual(mode.errors, ["--mode may be given at most once (already given as 'release')"]);
+    assert.equal(mode.mode, "release");
+
+    // The repeated option's value is consumed, so the token after it is not
+    // mistaken for a positional argument.
+    const consumed = parseCliArgs(["--since", "a", "--since", "b", "--tasks", "t"]);
+    assert.deepEqual(consumed.errors, ["--since may be given at most once (already given as 'a')"]);
+    assert.equal(consumed.options.tasksDir, "t");
+});
+
+test("parseCliArgs: --help is the only valueless, repeatable flag; an invalid argument still wins", () => {
+    for (const args of [["--help"], ["-h"], ["--help", "--help"], ["--tasks", "t", "--help"], ["--help", "--mode=release"]]) {
+        const r = parseCliArgs(args);
+        assert.equal(r.help, true, `--help must be recognised: ${JSON.stringify(args)}`);
+        assert.deepEqual(r.errors, [], `otherwise-valid arguments must stay valid: ${JSON.stringify(args)}`);
+    }
+    assert.equal(parseCliArgs([]).help, false);
+
+    const withUnknown = parseCliArgs(["--help", "--bogus"]);
+    assert.equal(withUnknown.help, true);
+    assert.deepEqual(withUnknown.errors, ["unknown option '--bogus'"], "an invalid argument is still reported alongside --help");
+
+    assert.deepEqual(parseCliArgs(["--help=1"]).errors, ["--help takes no value"]);
+});
+
+test("parseCliArgs: a bare token named after an Object.prototype member is a positional argument, never an option", () => {
+    // The option table is a plain object, so a lookup by name also answers to
+    // inherited members (toString, constructor, __proto__, …). Recognition must
+    // rest on the declared option names only: otherwise `toString x` would be
+    // accepted as an option pair and the invocation would reach the evaluator.
+    const inherited = [
+        "toString",
+        "toLocaleString",
+        "valueOf",
+        "constructor",
+        "hasOwnProperty",
+        "isPrototypeOf",
+        "propertyIsEnumerable",
+        "__proto__",
+        "__defineGetter__",
+    ];
+    for (const name of inherited) {
+        const pair = parseCliArgs([name, "x"]);
+        assert.deepEqual(pair.errors, [`unexpected argument '${name}'`, "unexpected argument 'x'"], `${name} must not be recognised as an option`);
+        assert.equal(pair.help, false, name);
+        assert.equal(pair.mode, "promoter", name);
+        assert.deepEqual(
+            Object.keys(pair.options).sort(),
+            Object.values(OPTION_KEYS).sort(),
+            `${name} must not add an option key`,
+        );
+        assert.equal(Object.values(pair.options).every((v) => v === null), true, `${name} must not populate any option`);
+
+        // Alone it is a positional argument too — not "an option missing its
+        // value", which would suggest the name is meaningful.
+        const alone = parseCliArgs([name]);
+        assert.deepEqual(alone.errors, [`unexpected argument '${name}'`], `${name} alone`);
+    }
+    // The option-shaped spelling of the same name stays an unknown option.
+    for (const name of inherited) {
+        assert.deepEqual(parseCliArgs([`--${name}`, "x"]).errors, [`unknown option '--${name}'`, "unexpected argument 'x'"], `--${name}`);
+    }
+});
+
+// Every refused invocation, observed on the real command. `messages` is the
+// exact list of `usage error:` lines, in the order the parser reports them:
+// token problems in command-line order, then the mode-level problems (unknown
+// mode, then release-only options in their fixed table order).
+const USAGE_ERROR_CASES = [
+    { name: "unknown --mode", args: ["--mode=bogus"], messages: ["unknown --mode 'bogus' (expected promoter, release or release-prep)"] },
+    { name: "unknown --mode (space form)", args: ["--mode", "bogus"], messages: ["unknown --mode 'bogus' (expected promoter, release or release-prep)"] },
+    { name: "unknown option", args: ["--bogus"], messages: ["unknown option '--bogus'"] },
+    { name: "unknown option (equals form)", args: ["--bogus=1"], messages: ["unknown option '--bogus'"] },
+    { name: "positional argument", args: ["extra"], messages: ["unexpected argument 'extra'"] },
+    { name: "release-only option in the default (promoter) mode", args: ["--release-version", "v9.9.9"], messages: ["--release-version is release-only (valid with --mode=release only; this invocation is in promoter mode)"] },
+    { name: "release-only --commit in the default (promoter) mode", args: ["--commit", FULL_SHA], messages: [`--commit is release-only (valid with --mode=release only; this invocation is in promoter mode)`] },
+    { name: "release-only option in release-prep mode", args: ["--mode=release-prep", "--override-confirmed-version", "v9.9.9"], messages: ["--override-confirmed-version is release-only (valid with --mode=release only; this invocation is in release-prep mode)"] },
+    { name: "missing value (nothing follows)", args: ["--since"], messages: ["--since requires a value (nothing follows it)"] },
+    { name: "missing value, equals form", args: ["--tasks="], messages: ["--tasks requires a non-empty value"] },
+    {
+        // The flag-shaped token is NOT swallowed: `--mode` is parsed on its own
+        // and takes `release` as ITS value. The missing --since value is the
+        // one problem, and it is enough to refuse the invocation.
+        name: "flag followed by a flag",
+        args: ["--since", "--mode", "release"],
+        messages: [
+            "--since requires a value (got '--mode', which looks like an option; write --since=<value> for a value that starts with '-')",
+        ],
+    },
+    {
+        name: "flag followed by an unknown flag",
+        args: ["--since", "--bogus", "release"],
+        messages: [
+            "--since requires a value (got '--bogus', which looks like an option; write --since=<value> for a value that starts with '-')",
+            "unknown option '--bogus'",
+            "unexpected argument 'release'",
+        ],
+    },
+    { name: "repeated option", args: ["--tasks", "tasks", "--tasks", "tasks"], messages: ["--tasks may be given at most once (already given as 'tasks')"] },
+    { name: "repeated option, same value", args: ["--since=v0.1.0", "--since=v0.1.0"], messages: ["--since may be given at most once (already given as 'v0.1.0')"] },
+    { name: "--help does not excuse an invalid argument", args: ["--help", "--bogus"], messages: ["unknown option '--bogus'"] },
+    {
+        // A plain-object option table also answers to inherited member names;
+        // recognition must rest on the declared names only, so these are
+        // positional arguments like any other.
+        name: "positional argument named after an Object.prototype member",
+        args: ["toString", "x"],
+        messages: ["unexpected argument 'toString'", "unexpected argument 'x'"],
+    },
+    { name: "positional __proto__", args: ["__proto__", "x"], messages: ["unexpected argument '__proto__'", "unexpected argument 'x'"] },
+    {
+        name: "every problem is reported: token problems in command-line order, then the mode-level ones",
+        args: ["--bogus", "--release-version", "x", "--mode=release-prep", "extra"],
+        messages: [
+            "unknown option '--bogus'",
+            "unexpected argument 'extra'",
+            "--release-version is release-only (valid with --mode=release only; this invocation is in release-prep mode)",
+        ],
+    },
+];
+
+test("CLI: an invalid invocation is a usage error — nothing on stdout, the diagnostic on stderr, exit 64", () => {
+    const scratch = buildPromoterScratch();
+    for (const c of USAGE_ERROR_CASES) {
+        const res = runScratchScript(scratch, c.args);
+        const label = `${c.name}: ${JSON.stringify(c.args)}`;
+        assert.equal(res.status, USAGE_EXIT, `${label}: exit status must be USAGE_EXIT (64)\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+        assert.equal(res.stdout, "", `${label}: a usage error must put nothing on stdout`);
+        assert.equal(USAGE_EXIT, 64, "USAGE_EXIT is the sysexits EX_USAGE code, outside the result-code space");
+        const lines = res.stderr.split("\n").filter((l) => l !== "");
+        assert.equal(lines[0], USAGE_LINE, `${label}: stderr must start with the usage line`);
+        assert.equal(lines[lines.length - 1], NOTHING_EVALUATED_LINE, `${label}: stderr must end with the nothing-evaluated line`);
+        assert.deepEqual(
+            lines.slice(1, -1),
+            c.messages.map((m) => `check-defer-triggers: usage error: ${m}`),
+            `${label}: one usage-error line per problem, in the documented order`,
+        );
+    }
+});
+
+// Before/after fingerprint of a directory tree: one sorted row per entry
+// below the root (the root itself is not recorded). A directory records its
+// path; a regular file records "<relative path>\0file\0<sha256 of its
+// content>"; a symlink is not followed and records the link target text it
+// stores. Equal fingerprints mean the tree holds the same directories and
+// the same entry bytes afterwards (a same-size rewrite changes the hash). A
+// write that is undone before the process exits is not observable here.
+function listTree(root) {
+    const rows = [];
+    const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    const walk = (dir, rel) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+            const abs = join(dir, entry.name);
+            const relPath = rel === "" ? entry.name : `${rel}/${entry.name}`;
+            if (entry.isDirectory()) {
+                rows.push(`${relPath}/\0dir`);
+                walk(abs, relPath);
+            } else if (entry.isSymbolicLink()) {
+                rows.push(`${relPath}\0symlink\0${digest(readlinkSync(abs))}`);
+            } else {
+                rows.push(`${relPath}\0file\0${digest(readFileSync(abs))}`);
+            }
+        }
+    };
+    walk(root, "");
+    return rows.sort();
+}
+
+test("CLI: a refused invocation leaves no effect — nothing is written, and the same command with the mistake removed reports normally", () => {
+    // Two separate properties. (1) A refused invocation leaves the scratch
+    // tree it ran in unchanged: afterwards it holds the same directories and
+    // the same file bytes — no capture directory, no report. The diagnostic
+    // on stderr is its only output, for each of the five invocations below.
+    // (2) The refusal does not poison the repo for the corrected invocation,
+    // which produces the normal report.
+    const scratch = buildPromoterScratch();
+    const before = listTree(scratch.dir);
+    assert.ok(before.length > 0, "the scratch tree must be non-empty for the fingerprint to mean anything");
+
+    const refusedInvocations = [
+        ["--tasks", scratch.tasksDir, "--since"],
+        ["--mode=bogus"],
+        ["--release-version", "v9.9.9"],
+        ["toString", "x"],
+        ["--tasks", scratch.tasksDir, "--tasks", scratch.tasksDir],
+    ];
+    for (const args of refusedInvocations) {
+        const refused = runScratchScript(scratch, args);
+        const label = JSON.stringify(args);
+        assert.equal(refused.status, USAGE_EXIT, `${label}: exit status`);
+        assert.equal(refused.stdout, "", `${label}: nothing on stdout`);
+        const lines = refused.stderr.split("\n").filter((l) => l !== "");
+        assert.equal(lines[0], USAGE_LINE, `${label}: stderr must start with the usage line\nstderr:\n${refused.stderr}`);
+        assert.ok(lines.some((l) => l.startsWith("check-defer-triggers: usage error: ")), `${label}: stderr must carry at least one usage-error line\nstderr:\n${refused.stderr}`);
+        assert.equal(lines[lines.length - 1], NOTHING_EVALUATED_LINE, `${label}: stderr must end with the nothing-evaluated line\nstderr:\n${refused.stderr}`);
+        assert.deepEqual(
+            listTree(scratch.dir),
+            before,
+            `${label}: a refused invocation must not create, remove or rewrite any entry (file or directory) under the scratch root`,
+        );
+    }
+
+    const corrected = runScratchScript(scratch, ["--tasks", scratch.tasksDir, "--since", "v0.1.0"]);
+    assert.equal(corrected.status, 0, `valid advisory run must exit 0; stderr: ${corrected.stderr}`);
+    assert.ok(corrected.stdout.includes("[READY] draft-fire"), `the advisory report must still render; got:\n${corrected.stdout}`);
+});
+
+test("CLI: a valid advisory run is unchanged — exit 0, report on stdout, nothing on stderr, both forms and any option order", () => {
+    const scratch = buildPromoterScratch();
+    const space = runScratchScript(scratch, ["--tasks", scratch.tasksDir, "--since", "v0.1.0"]);
+    assert.equal(space.status, 0, `a valid advisory run must stay non-blocking (exit 0); stderr: ${space.stderr}`);
+    assert.equal(space.stderr, "", "a valid advisory run must print nothing on stderr");
+    // The valid advisory FINDING stays advisory: it is reported, not enforced.
+    assert.ok(space.stdout.includes("[READY] draft-fire"), `the READY finding must still be reported; got:\n${space.stdout}`);
+    assert.ok(space.stdout.includes("1/3 candidate(s) are actionable READY"), `the summary must be unchanged; got:\n${space.stdout}`);
+
+    for (const args of [
+        [`--tasks=${scratch.tasksDir}`, "--since=v0.1.0"],
+        ["--mode=promoter", "--since", "v0.1.0", "--tasks", scratch.tasksDir],
+        ["--since=v0.1.0", "--mode=promoter", `--tasks=${scratch.tasksDir}`],
+    ]) {
+        const r = runScratchScript(scratch, args);
+        assert.equal(r.status, 0, `${JSON.stringify(args)}: exit 0; stderr: ${r.stderr}`);
+        assert.equal(r.stderr, "", `${JSON.stringify(args)}: nothing on stderr`);
+        assert.equal(r.stdout, space.stdout, `${JSON.stringify(args)}: must produce the same report as the space form`);
+    }
+});
+
+test("CLI: --help prints the usage and the invocation contract to stdout and exits 0", () => {
+    const res = spawnSync("node", [SCRIPT, "--help"], { encoding: "utf8" });
+    assert.equal(res.status, 0, `--help must exit 0; stderr: ${res.stderr}`);
+    assert.equal(res.stderr, "", "--help must print nothing on stderr");
+    assert.equal(res.stdout.split("\n")[0], USAGE_LINE);
+    // The policy a user needs in order to predict the usage errors above.
+    for (const phrase of [
+        "at most once",
+        "release-only",
+        "unknown option",
+        "Exit codes:",
+        "64 = usage error",
+    ]) {
+        assert.ok(res.stdout.includes(phrase), `--help must document the invocation contract (missing: ${phrase}); got:\n${res.stdout}`);
+    }
+    // --help alongside otherwise-valid arguments still prints help and exits 0.
+    const scratch = buildPromoterScratch();
+    const withValid = runScratchScript(scratch, ["--tasks", scratch.tasksDir, "--help"]);
+    assert.equal(withValid.status, 0, `--help with valid arguments must exit 0; stderr: ${withValid.stderr}`);
+    assert.equal(withValid.stdout, res.stdout, "--help must print the same text whatever valid arguments accompany it");
+});
+
+// Build a scratch repo holding a committed, handshake-valid release manifest
+// (commit M, parent P), then advance HEAD past M — the situation the wrapper's
+// historical verification passes `--commit <M>` for. Mirrors the Go fixture
+// (internal manifest tests: empty records with zero_records_confirmed).
+function buildHistoricalManifestScratch() {
+    const scratch = buildPromoterScratch();
+    const { dir } = scratch;
+    const git = (args) => {
+        const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+        if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+        return r.stdout.trim();
+    };
+    const evaluatedCommit = git(["rev-parse", "HEAD"]);
+    const evaluatedTree = git(["rev-parse", "HEAD^{tree}"]);
+    const manifest = {
+        schema_version: 1,
+        release_base: { kind: "root", value: null },
+        evaluated_commit: evaluatedCommit,
+        evaluated_tree: evaluatedTree,
+        manifest_parent_commit: evaluatedCommit,
+        reconciliation: {
+            status: "confirmed",
+            scope: "whole repository history through evaluated_commit",
+            zero_records_confirmed: true,
+        },
+        records: [],
+    };
+    mkdirSync(join(dir, ".vh-agent-harness"), { recursive: true });
+    writeFileSync(join(dir, ".vh-agent-harness", "release-defer-dispositions.json"), JSON.stringify(manifest, null, 2) + "\n");
+    git(["add", ".vh-agent-harness/release-defer-dispositions.json"]);
+    git(["commit", "-q", "-m", "release-defer manifest"]);
+    const manifestCommit = git(["rev-parse", "HEAD"]);
+    // HEAD moves past M: without --commit the HEAD-anchored handshake no longer
+    // holds, which is exactly why the historical flow anchors at M.
+    writeFileSync(join(dir, "later.txt"), "later\n");
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", "after the manifest"]);
+    return { ...scratch, manifestCommit, evaluatedCommit };
+}
+
+test("CLI: a valid historical release --commit is accepted wherever it appears and anchors the evaluation", () => {
+    const scratch = buildHistoricalManifestScratch();
+    const forms = [
+        ["--mode=release", "--release-version", "v0.2.0", "--commit", scratch.manifestCommit],
+        ["--commit", scratch.manifestCommit, "--release-version=v0.2.0", "--mode=release"],
+        ["--mode=release", `--commit=${scratch.manifestCommit}`],
+    ];
+    for (const args of forms) {
+        const r = runScratchScript(scratch, args);
+        assert.equal(r.status, 0, `${JSON.stringify(args)}: a valid historical verification must pass (exit 0); stderr: ${r.stderr}`);
+        assert.equal(r.stderr, "", `${JSON.stringify(args)}: nothing on stderr`);
+        const envelope = JSON.parse(r.stdout);
+        assert.equal(envelope.classification, "clear", `${JSON.stringify(args)}: classification`);
+        assert.equal(envelope.evaluated_ref, scratch.manifestCommit, `${JSON.stringify(args)}: the evaluation must anchor at the --commit`);
+        assert.equal(envelope.evaluated_commit, scratch.evaluatedCommit, `${JSON.stringify(args)}: the manifest's evaluated commit is its parent`);
+    }
+
+    // Without --commit the anchor is HEAD (now past M): the handshake refuses
+    // as an EVALUATOR error (exit 2, JSON envelope on stdout) — a result, not
+    // a usage error.
+    const head = runScratchScript(scratch, ["--mode=release"]);
+    assert.equal(head.status, 2, `HEAD-anchored evaluation past M must be an evaluator error (exit 2); got:\n${head.stdout}${head.stderr}`);
+    assert.equal(head.stderr, "", "an evaluator error is reported in the JSON envelope, not on stderr");
+    assert.match(JSON.parse(head.stdout).error, /^handshake failed/);
+
+    // A malformed --commit value stays the evaluator's own error (exit 2): the
+    // invocation contract does not re-classify it as a usage error.
+    const malformed = runScratchScript(scratch, ["--mode=release", "--commit", "abc"]);
+    assert.equal(malformed.status, 2, `a malformed --commit must stay an evaluator error (exit 2); got ${malformed.status}`);
+    assert.match(JSON.parse(malformed.stdout).error, /--commit must be a 40-char lowercase hex SHA/);
+
+    // --commit outside release mode IS a usage error, even with a well-formed SHA.
+    const outside = runScratchScript(scratch, ["--commit", scratch.manifestCommit]);
+    assert.equal(outside.status, USAGE_EXIT);
+    assert.equal(outside.stdout, "");
+});
+
+test("CLI: release mode still accepts and ignores --since and --tasks (documented, unchanged)", () => {
+    const scratch = buildHistoricalManifestScratch();
+    const plain = runScratchScript(scratch, ["--mode=release", "--commit", scratch.manifestCommit]);
+    const withIgnored = runScratchScript(scratch, [
+        "--mode=release",
+        "--commit", scratch.manifestCommit,
+        "--since", "v0.1.0",
+        "--tasks", join(scratch.dir, "no-such-tasks-dir"),
+    ]);
+    assert.equal(withIgnored.status, 0, `--since/--tasks must not be rejected in release mode; stderr: ${withIgnored.stderr}`);
+    assert.equal(withIgnored.stderr, "");
+    assert.equal(withIgnored.stdout, plain.stdout, "release mode must evaluate identically with and without --since/--tasks");
 });
 
 // ---------------------------------------------------------------------------

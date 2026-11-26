@@ -540,7 +540,24 @@ func corpusDigest(tree map[string][]byte) string {
 // 49; every non-pin gate green). Mirrored into the rendered twins by the
 // required make update. Same discipline: re-derived before re-pinning,
 // not a re-pin-to-absorb.
-const pinnedCorpusDigest = "ee49cfb49a7d379ba6cfe821a5041f13615d76aaf61f94cb429096a27554d826"
+// Re-derived again 2026-11-25 (nineteenth move) for the check-defer-triggers
+// invocation-contract slice: the checker's permissive argument parser (which
+// silently ignored unknown options, positional arguments and unknown --mode
+// values, dropped a missing value, and let an option swallow a following
+// option) was replaced by a validating parser plus a usage-error reporter and
+// a help-text function; an unknown --mode no longer falls back to promoter
+// mode. Effects: the module gained two named exports (USAGE_EXIT,
+// parseCliArgs) that nothing else in the corpus imports; no new modules,
+// imports, edges, specifiers, or import spans — the 49-row reference ledger
+// matches unchanged; counters and the hub's 74-export surface re-derived
+// IDENTICAL against the new bytes before this pin landed (61/46/15, 49/0/5,
+// 14/3/32, classes 5/3/15, reasons 14+1, ledger 49; every other gate green,
+// only this digest check red). Mirrored into the rendered twin by the
+// required make update. Re-derived a second time after the slice's review fix
+// (option recognition by the declared name set instead of a plain-object
+// lookup; counters again identical) before this pin landed. Same discipline:
+// re-derived before re-pinning, not a re-pin-to-absorb.
+const pinnedCorpusDigest = "d02f11bf16abd65e34debbcd8bbbc80ea1f13d2bad659cc846ad17fb148c6b30"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the
