@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -82,7 +83,13 @@ var doctorCmd = &cobra.Command{
   closeout-reach  ledger reconciles with branch reachability     WARN if committed entry post_commit_head unreachable from any branch; INFO if unledgered branch commits; SKIP greenfield
   redlines        private-redlines registry hygiene (applicability-gated) FAIL if sensitive registry tracked/unignored; WARN if unreadable/insecure-mode; PASS with opaque binding ids; OMITTED (no section) when no registry
   dead-grants     per-agent grants reachable past the shell-guard engine   FAIL if a dead allow/ask grant exists (an ask is an interaction promise that can never fire); INFO if only redundant dead deny grants; SKIP no opencode.jsonc — Grants denied only by project-owned forbidden-pattern rules are out of scope and not counted here.
-  cohort-links    installed .opencode/ JS tree ES-module link integrity   FAIL if a proven broken import edge touches the active platform set (importer or provider currently renders — includes preserved/diverged platform files; blocks release G0c); WARN if adopter-internal proven edges or unknown findings (dynamic imports, unsupported syntax — unknown never FAILs); SKIP uninitialized — link integrity only; behavior of preserved files is not verified
+  cohort-links    installed .opencode/ JS tree ES-module link integrity   FAIL if a proven broken import edge touches the active platform set (importer or provider currently renders — includes preserved/diverged platform files; blocks release G0c); WARN if adopter-internal proven edges or unknown findings (dynamic imports, unsupported syntax — unknown never FAILs);    SKIP uninitialized — link integrity only; behavior of preserved files is not verified
+
+When the pause-on-new-work sentinel (.opencode/state/pause-new-work.json, or
+its OPENCODE_STATE_ROOT location) is present, one informational "note:" line
+reports it: the state, engaged_at, age and reason. It is advisory only — never
+a FAIL, never counted, absent from --json — and nothing is printed when the
+sentinel is absent. A paused repo is not an unhealthy repo.
 
 Exits non-zero if any FAIL is found. WARNs (armed file absent, lineage absent)
 do not fail. This is the seam doctor surface; the legacy manifest model is
@@ -779,6 +786,18 @@ func runDoctor(cmd *cobra.Command, _ []string) (err error) {
 	fmt.Fprintln(out, "    "+clr.String())
 	applyTier(clr.tier, &problems, &warns)
 
+	// Pause advisory (the SAFETY LAYER INFORMs). One line when the
+	// pause-on-new-work sentinel is present in the target, nothing when it is
+	// absent, so the disengaged report is byte-identical to what it was
+	// without this. It is not a check: it has no tier, is counted nowhere, and
+	// neither the verdict nor the exit code depends on it. Human report only —
+	// see pauseDoctorNote.
+	if !doctorJSONFlag {
+		if note := pauseDoctorNote(abs, time.Now()); note != "" {
+			fmt.Fprintln(out, note)
+		}
+	}
+
 	// --json emission: replace the human summary with the machine report. The
 	// report carries each check's release-context class; unclassified names
 	// fail coverage (synthetic FAIL + problem) so an unknown check cannot
@@ -813,6 +832,73 @@ func applyTier(tier string, problems, warns *int) {
 	case tierWarn:
 		*warns++
 	}
+}
+
+// pauseDoctorNote is the one informational line doctor prints when the
+// pause-on-new-work sentinel is present in the install enclosing dir (its
+// target; the process cwd when no --target was given). It reports the state,
+// engaged_at, the age and the reason, and returns "" when the sentinel is
+// absent.
+//
+// ADVISORY, in three ways that are each load-bearing:
+//
+//   - It is not a check. It has no tier, is not counted, and doctor's verdict
+//     and exit code do not depend on it. A paused repo is not an unhealthy
+//     repo. When the install cannot even be located (a malformed run-shape.yml),
+//     the line says the state could not be determined rather than guessing.
+//   - It is human output only. The --json envelope is a per-check report with
+//     a closed release-context routing (doctorReleaseRouting, pinned against
+//     the emitted names by doctor_json_test.go), and the pause is not a check
+//     of the tree; nothing is printed for it there, in either state.
+//   - It cannot be mistaken for a result line. doctorLineCapture records a
+//     line as a check when it starts with four spaces and its second field is
+//     a tier token; this line starts with "note:", and every sentinel-provided
+//     part of it has been through pauseSanitizeText, so no reason can give it
+//     a second line or a different shape.
+//
+// The sentinel is resolved and read through the same helpers
+// `pause-new-work status` uses, for the same directory, so the two cannot
+// disagree — including outside any install, where both are silent.
+func pauseDoctorNote(dir string, now time.Time) string {
+	const advisory = "(informational only; it never changes this verdict)"
+	const details = "Details: vh-agent-harness pause-new-work status"
+	n, present, err := pauseNoticeFor(dir)
+	switch {
+	case err != nil:
+		return "note: pause-new-work state could not be determined (" +
+			pauseSanitizeText(err.Error()) + ") " + advisory + ". " + details
+	case !present:
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("note: pause-new-work is engaged ")
+	b.WriteString(advisory)
+	b.WriteString(": ")
+	if n.degraded {
+		why := n.readErr
+		if why == "" {
+			why = "read error not available"
+		}
+		b.WriteString("degraded — the sentinel could not be read cleanly, so covered new work is refused as a precaution (" +
+			why + "); engaged_at and reason unavailable")
+	} else {
+		n = n.withAge(now)
+		switch {
+		case n.since == "":
+			b.WriteString("engaged_at not recorded")
+		case n.age != "":
+			b.WriteString("since " + n.since + ", age " + n.age)
+		default:
+			b.WriteString("since " + n.since + ", age unknown (" + n.ageWhy + ")")
+		}
+		if n.reason != "" {
+			b.WriteString("; reason: " + n.reason)
+		} else {
+			b.WriteString("; no reason recorded")
+		}
+	}
+	b.WriteString(". " + details)
+	return b.String()
 }
 
 // checkSkillValidity is the 10th doctor check (Slice 1). It validates the

@@ -57,6 +57,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -226,6 +228,17 @@ func (f pauseFixture) writeSentinel(t *testing.T, body string) {
 	}
 	if err := os.WriteFile(f.sentinel, []byte(body), 0o644); err != nil {
 		t.Fatalf("write fixture sentinel: %v", err)
+	}
+}
+
+// reset removes the fixture's default sentinel, file or directory, so a test
+// can move from one sentinel state to the next (absent, engaged, unreadable)
+// inside one fixture.
+func (f pauseFixture) reset(t *testing.T) {
+	t.Helper()
+	f.assertOwns(t, f.sentinel)
+	if err := os.RemoveAll(f.sentinel); err != nil {
+		t.Fatalf("remove fixture sentinel: %v", err)
 	}
 }
 
@@ -2797,4 +2810,408 @@ func runPauseVerbFromBrokenRoot(t *testing.T, fx pauseFixture, args ...string) (
 		out, err = executeCapture(t, append([]string{"pause-new-work"}, args...))
 	})
 	return out, err
+}
+
+// ---- advisory view (doctor, uninstall) -------------------------------------
+//
+// doctor and uninstall only DESCRIBE a present pause sentinel; nothing they
+// print is a condition of anything. These tests pin the helpers they share:
+// the root resolution, the notice read from a sentinel, and the sanitizer that
+// makes sentinel text printable on one line. The two surfaces themselves are
+// covered in doctor_test.go and lifecycle_test.go.
+
+// TestPauseProjectRootFor_IsTheVerbResolution: the advisory resolution from a
+// directory is the verb resolution from that directory as cwd, from the root
+// and from below it — and, like the verbs, it finds no install outside one,
+// whatever the override holds.
+func TestPauseProjectRootFor_IsTheVerbResolution(t *testing.T) {
+	fx := newPauseFixture(t)
+	sub := filepath.Join(fx.root, "packages", "app")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{fx.root, sub} {
+		root, err := pauseProjectRootFor(dir)
+		if err != nil || !sameDirPath(root, fx.root) {
+			t.Errorf("pauseProjectRootFor(%s) = (%q, %v), want the fixture root", dir, root, err)
+		}
+	}
+	fx.inDir(t, sub, func() {
+		fromCwd, errCwd := pauseProjectRoot()
+		fromDir, errDir := pauseProjectRootFor(sub)
+		if errCwd != nil || errDir != nil || fromCwd != fromDir {
+			t.Errorf("verb resolution (%q, err=%v) and advisory resolution (%q, err=%v) disagree",
+				fromCwd, errCwd, fromDir, errDir)
+		}
+	})
+	inNoInstallDir(t, func() {
+		dir, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if root, err := pauseProjectRootFor(dir); err != nil || root != "" {
+			t.Errorf("pauseProjectRootFor outside any install = (%q, %v), want (\"\", nil)", root, err)
+		}
+	})
+}
+
+// A present-but-malformed run-shape makes root resolution fail. The advisory
+// view must surface that as "unknown" (an error), never fold it into "absent".
+func TestPauseProjectRootFor_MalformedRunShapeIsAnError(t *testing.T) {
+	fx := newPauseFixture(t)
+	rsPath := filepath.Join(fx.root, ".vh-agent-harness", "run-shape.yml")
+	if err := os.WriteFile(rsPath, []byte("runtime: [unclosed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := pauseProjectRootFor(fx.root)
+	if err == nil || root != "" {
+		t.Errorf("malformed run-shape: want (\"\", error), got (%q, %v)", root, err)
+	}
+	n, present, nerr := pauseNoticeFor(fx.root)
+	if nerr == nil || present || n != (pauseNotice{}) {
+		t.Errorf("pauseNoticeFor under a malformed run-shape: want (zero, false, error), got (%+v, %v, %v)", n, present, nerr)
+	}
+}
+
+// TestPauseNoticeFor pins the advisory view against the sentinel read
+// contract: absent is "nothing to report"; present is reported with whatever
+// the sentinel records (and nothing it does not); a read failure is degraded,
+// still present, and carries the error; malformed content is engaged but not
+// degraded, exactly as the status verb treats it.
+func TestPauseNoticeFor(t *testing.T) {
+	const ts = "2026-11-23T05:17:34Z"
+	type want struct {
+		present, degraded bool
+		since, reason     string
+		readErr           bool // a read error is reported
+	}
+	// A setup seeds the fixture and returns it, so a row may repoint the
+	// sentinel the notice is expected to name (the override row).
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, fx pauseFixture) pauseFixture
+		want  want
+	}{
+		{name: "absent", want: want{}},
+		{name: "engaged", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{"engaged_at":"`+ts+`","reason":"release cut"}`+"\n")
+			return fx
+		}, want: want{present: true, since: ts, reason: "release cut"}},
+		{name: "js writer millisecond timestamp", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{"engaged_at":"2026-11-23T05:17:34.123Z","reason":"x"}`)
+			return fx
+		}, want: want{present: true, since: "2026-11-23T05:17:34.123Z", reason: "x"}},
+		{name: "no reason", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{"engaged_at":"`+ts+`"}`)
+			return fx
+		}, want: want{present: true, since: ts}},
+		{name: "no engaged_at", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{"reason":"no timestamp"}`)
+			return fx
+		}, want: want{present: true, reason: "no timestamp"}},
+		{name: "empty object", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{}`)
+			return fx
+		}, want: want{present: true}},
+		{name: "reason not a string", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{"engaged_at":"`+ts+`","reason":42}`)
+			return fx
+		}, want: want{present: true, since: ts}},
+		{name: "engaged_at not a string", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{"engaged_at":1763879854,"reason":"epoch"}`)
+			return fx
+		}, want: want{present: true, reason: "epoch"}},
+		{name: "malformed json is engaged not degraded", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, `{not json`)
+			return fx
+		}, want: want{present: true}},
+		{name: "sentinel is a symlink", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.symlinkTarget(t, `{"engaged_at":"`+ts+`","reason":"via link"}`)
+			return fx
+		}, want: want{present: true, since: ts, reason: "via link"}},
+		{name: "sentinel is a directory", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.assertOwns(t, fx.sentinel)
+			if err := os.Mkdir(fx.sentinel, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return fx
+		}, want: want{present: true, degraded: true, readErr: true}},
+		{name: "under the override", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			override := filepath.Join(fx.root, "override-state")
+			fx.withOverride(t, override)
+			fx.sentinel = filepath.Join(override, pauseSentinelFilename)
+			fx.writeSentinel(t, `{"engaged_at":"`+ts+`","reason":"elsewhere"}`)
+			return fx
+		}, want: want{present: true, since: ts, reason: "elsewhere"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newPauseFixture(t)
+			if tc.setup != nil {
+				fx = tc.setup(t, fx)
+			}
+			n, present, err := pauseNoticeFor(fx.root)
+			if err != nil {
+				t.Fatalf("pauseNoticeFor: %v", err)
+			}
+			if present != tc.want.present {
+				t.Fatalf("present = %v, want %v (notice %+v)", present, tc.want.present, n)
+			}
+			if !present {
+				if n != (pauseNotice{}) {
+					t.Errorf("nothing to report must be the zero notice, got %+v", n)
+				}
+				return
+			}
+			if n.degraded != tc.want.degraded {
+				t.Errorf("degraded = %v, want %v", n.degraded, tc.want.degraded)
+			}
+			if n.path != fx.sentinel {
+				t.Errorf("path = %q, want the fixture sentinel %q", n.path, fx.sentinel)
+			}
+			if n.since != tc.want.since || n.reason != tc.want.reason {
+				t.Errorf("since, reason = %q, %q; want %q, %q", n.since, n.reason, tc.want.since, tc.want.reason)
+			}
+			if (n.readErr != "") != tc.want.readErr {
+				t.Errorf("readErr = %q, want a read error reported: %v", n.readErr, tc.want.readErr)
+			}
+			// pauseNoticeFor never fills the age; withAge does.
+			if n.age != "" || n.ageWhy != "" {
+				t.Errorf("age, ageWhy must be empty before withAge, got %q, %q", n.age, n.ageWhy)
+			}
+		})
+	}
+
+	// Outside any install the override is not consulted — the documented CLI
+	// behaviour the verbs pin (TestPauseOverride_IsNotConsultedOutsideAnyInstall).
+	// The advisory view follows it, so it cannot disagree with status there.
+	inNoInstallDir(t, func() {
+		dir, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		override := filepath.Join(dir, "state")
+		sentinel := filepath.Join(override, pauseSentinelFilename)
+		assertPausePathInside(t, dir, sentinel)
+		if err := os.MkdirAll(override, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sentinel, []byte(`{"engaged_at":"`+ts+`","reason":"shared"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		n, present, nerr := pauseNoticeFor(dir)
+		if nerr != nil || present || n != (pauseNotice{}) {
+			t.Errorf("outside any install: want (zero, false, nil) despite an engaged override sentinel, got (%+v, %v, %v)", n, present, nerr)
+		}
+	})
+}
+
+// TestPauseNoticeWithAge: the age comes from engaged_at as of `now`, in the
+// two shapes the writers emit, and an engaged_at that is unusable yields
+// "unknown" with a reason instead of a number — never a negative one.
+func TestPauseNoticeWithAge(t *testing.T) {
+	now := time.Date(2026, 11, 26, 7, 30, 0, 0, time.UTC)
+	cases := []struct {
+		name        string
+		since       string
+		age, ageWhy string
+	}{
+		{name: "go writer seconds", since: "2026-11-23T05:17:34Z", age: "3d2h"},
+		{name: "js writer milliseconds", since: "2026-11-23T05:17:34.123Z", age: "3d2h"},
+		{name: "zone offset", since: "2026-11-23T12:17:34+07:00", age: "3d2h"},
+		{name: "under a day", since: "2026-11-26T04:25:00Z", age: "3h5m"},
+		{name: "same instant", since: "2026-11-26T07:30:00Z", age: "0s"},
+		{name: "unrecognized", since: "yesterday", ageWhy: "unrecognized timestamp"},
+		{name: "date only", since: "2026-11-23", ageWhy: "unrecognized timestamp"},
+		{name: "in the future", since: "2026-11-26T07:30:01Z", ageWhy: "timestamp is in the future"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (pauseNotice{since: tc.since}).withAge(now)
+			if got.age != tc.age || got.ageWhy != tc.ageWhy {
+				t.Errorf("withAge(%q) = (%q, %q), want (%q, %q)", tc.since, got.age, got.ageWhy, tc.age, tc.ageWhy)
+			}
+		})
+	}
+	if got := (pauseNotice{}).withAge(now); got.age != "" || got.ageWhy != "" {
+		t.Errorf("no engaged_at: want no age and no complaint, got (%q, %q)", got.age, got.ageWhy)
+	}
+}
+
+func TestPauseAgeString(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "0s"},
+		{300 * time.Millisecond, "0s"},
+		{59 * time.Second, "59s"},
+		{time.Minute, "1m0s"},
+		{59*time.Minute + 59*time.Second, "59m59s"},
+		{3*time.Hour + 5*time.Minute + 2*time.Second, "3h5m"},
+		{36 * time.Hour, "1d12h"},
+		{90*time.Hour + 15*time.Minute, "3d18h"},
+		{100000 * time.Hour, "4166d16h"},
+	}
+	for _, tc := range cases {
+		if got := pauseAgeString(tc.d); got != tc.want {
+			t.Errorf("pauseAgeString(%s) = %q, want %q", tc.d, got, tc.want)
+		}
+	}
+}
+
+// TestPauseStripEscapes pins the escape-sequence grammar of the sanitizer's
+// first step on its own: every sequence goes whole, what precedes and follows
+// it stays, and an unterminated string sequence swallows the rest rather than
+// leaking its payload.
+func TestPauseStripEscapes(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", ""},
+		{"plain text", "plain text"},
+		{"héllo → ok", "héllo → ok"},
+		{"a\x1b[31mred\x1b[0mb", "aredb"},
+		{"a\x1b[2Jb", "ab"},
+		{"a\x1b[?25lb", "ab"},
+		{"a\x1b[38:5:9mX\x1b[mb", "aXb"},
+		{"a\x1b[Bb", "ab"},
+		{"a\x1b7b", "ab"},
+		{"a\x1b]0;window title\x07b", "ab"},
+		{"a\x1b]52;c;aGVsbG8=\x1b\\b", "ab"},
+		{"a\x1bP1;2q\x1b\\b", "ab"},
+		{"a\x1bXsos\x1b\\b", "ab"},
+		{"a\x1b^pm\x1b\\b", "ab"},
+		{"a\x1b_apc\x1b\\b", "ab"},
+		{"a\x1b", "a"},
+		{"a\x1b[", "a"},
+		{"a\x1b]", "a"},
+		{"a\x1b]0;unterminated", "a"},
+		{"a\x1b]0;\x1b[31mx", "a"},
+	}
+	for _, tc := range cases {
+		if got := pauseStripEscapes(tc.in); got != tc.want {
+			t.Errorf("pauseStripEscapes(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// TestPauseSanitizeText pins the whole sanitizer on representative inputs.
+func TestPauseSanitizeText(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"empty", "", ""},
+		{"plain", "release cut in progress", "release cut in progress"},
+		{"utf-8 kept", "café ☕", "café ☕"},
+		{"emoji kept", "hold 🚀 please", "hold 🚀 please"},
+		{"newline", "release\ncut", "release cut"},
+		{"crlf", "release\r\ncut", "release cut"},
+		{"tab", "a\tb", "a b"},
+		{"vertical tab and form feed", "a\vb\fc", "a b c"},
+		{"nul and other controls", "a\x00b\x01c\x7f", "abc"},
+		{"bell", "a\x07b", "ab"},
+		{"color", "a\x1b[31mred\x1b[0m", "ared"},
+		{"clear screen", "x\x1b[2Jy", "xy"},
+		{"osc title", "a\x1b]0;pwned\x07b", "ab"},
+		{"line separator is a space", "a\u2028b", "a b"},
+		{"paragraph separator is a space", "a\u2029b", "a b"},
+		{"no-break space is a space", "a\u00a0b", "a b"},
+		{"bidi override dropped", "a\u202eb\u202cc", "abc"},
+		{"zero-width dropped", "a\u200bb\u200dc\ufeff", "abc"},
+		{"invalid utf-8 dropped", "bad\xffutf8", "badutf8"},
+		{"encoded surrogate dropped", "a\xed\xa0\x80b", "ab"},
+		{"private use dropped", "a\ue000b", "ab"},
+		{"doubled spaces", "a  b", "a b"},
+		{"trimmed", "  padded  ", "padded"},
+		{"all whitespace", " \t\n ", ""},
+		{"at the cap", strings.Repeat("x", pauseTextCap), strings.Repeat("x", pauseTextCap)},
+		{"one over the cap", strings.Repeat("x", pauseTextCap+1), strings.Repeat("x", pauseTextCap) + "..."},
+		// Regression (slice-4 review): a space past the cap is written without
+		// being tested against it. With an equality gate that took the count
+		// past the cap for good, and nothing after it was ever cut again.
+		{"cap then space then one rune", strings.Repeat("x", pauseTextCap) + " y", strings.Repeat("x", pauseTextCap) + "..."},
+		{"cap then space then flood", strings.Repeat("x", pauseTextCap) + " " + strings.Repeat("y", 5000), strings.Repeat("x", pauseTextCap) + "..."},
+		{"cut never ends on a space", strings.Repeat("x", pauseTextCap-1) + " y", strings.Repeat("x", pauseTextCap-1) + "..."},
+		{"cap counts runes not bytes", strings.Repeat("é", pauseTextCap+5), strings.Repeat("é", pauseTextCap) + "..."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pauseSanitizeText(tc.in); got != tc.want {
+				t.Errorf("pauseSanitizeText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// hostilePauseTexts are reason strings an adversarial engage could have
+// written. The common intent is to break the line the caller prints them on:
+// clear or restyle the terminal, write a title or clipboard payload, add
+// lines that imitate doctor output, reverse the reading order, or flood.
+var hostilePauseTexts = []string{
+	"\x1b[2J\x1b[Hwipe the screen",
+	"\x1b]0;pwned title\x07title set",
+	"\x1b]52;c;aGVsbG8=\x07clipboard write",
+	"\x1b[?1049h\x1b[?25lalternate buffer",
+	"\x1b[1A\x1b[2Kcursor up, erase",
+	"\n    managed-drift        FAIL forged from the reason",
+	"\r\nsummary: 0 problem(s), 0 warning(s)\nresult: HEALTHY\n",
+	"\nresult: HEALTHY",
+	"line1\nline2\rline3\vline4\fline5",
+	"\x00\x01\x02\x03\x04\x05\x06\x08\x0b\x0e\x0f\x10\x1f\x7f",
+	"\u202ereserved made trustworthy\u202c",
+	"\u200b\u200d\u2060\ufeffzero width",
+	"bad\xff\xfeutf8",
+	strings.Repeat("\x1b[31m", 300),
+	strings.Repeat("\n", 500),
+	strings.Repeat("w", 5000),
+	strings.Repeat("w", pauseTextCap) + " " + strings.Repeat("w", 5000),
+	strings.Repeat("w w", 3000),
+	"\x1b",
+	"\x1b[",
+	"\x1b]",
+	"\x1b[2J",
+}
+
+// assertPauseTextIsOneLine fails unless s is valid UTF-8, one line, made of
+// printable runes and single spaces only, and within the cap.
+func assertPauseTextIsOneLine(t *testing.T, label, s string) {
+	t.Helper()
+	if !utf8.ValidString(s) {
+		t.Errorf("%s: not valid UTF-8", label)
+	}
+	if n := utf8.RuneCountInString(s); n > pauseTextCap+3 {
+		t.Errorf("%s: %d runes, want at most %d", label, n, pauseTextCap+3)
+	}
+	if strings.HasPrefix(s, " ") || strings.HasSuffix(s, " ") || strings.Contains(s, "  ") {
+		t.Errorf("%s: leading, trailing or doubled space in %q", label, s)
+	}
+	for _, r := range s {
+		if r != ' ' && !unicode.IsPrint(r) {
+			t.Errorf("%s: rune %U is not printable", label, r)
+			return
+		}
+	}
+}
+
+// TestPauseSanitizeText_HostileInputKeepsLineShape: whatever a hostile
+// sentinel put in the reason, what reaches the output stays one printable
+// line inside the cap. Nothing about the structure of the output — which
+// line is which, where the verdict is — can be changed from inside it.
+func TestPauseSanitizeText_HostileInputKeepsLineShape(t *testing.T) {
+	for _, in := range hostilePauseTexts {
+		got := pauseSanitizeText(in)
+		assertPauseTextIsOneLine(t, fmt.Sprintf("sanitize(%q)", in), got)
+		if strings.ContainsAny(got, "\n\r") {
+			t.Errorf("sanitize(%q) = %q: contains a line break", in, got)
+		}
+	}
+	// A forged doctor result line loses exactly what made it a result line.
+	forged := pauseSanitizeText("\n    managed-drift        FAIL forged from the reason\n")
+	if want := "managed-drift FAIL forged from the reason"; forged != want {
+		t.Errorf("forged result line: got %q, want %q", forged, want)
+	}
+	// The terminal-payload cases keep the words and lose the payload.
+	if got := pauseSanitizeText("\x1b]0;pwned title\x07title set"); got != "title set" {
+		t.Errorf("OSC title: got %q", got)
+	}
+	if got := pauseSanitizeText("\x1b[2J\x1b[Hwipe the screen"); got != "wipe the screen" {
+		t.Errorf("clear screen: got %q", got)
+	}
 }

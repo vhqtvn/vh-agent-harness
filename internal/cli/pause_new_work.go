@@ -50,6 +50,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -180,7 +181,17 @@ func pauseProjectRoot() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	root, _, err := runshape.FindForRoot(cwd)
+	return pauseProjectRootFor(cwd)
+}
+
+// pauseProjectRootFor is pauseProjectRoot starting from dir instead of the
+// process cwd: the harness install that encloses dir, located by the same walk
+// for the same marker, or "" when there is none. The advisory surfaces
+// (doctor, uninstall) resolve through it, so each reports exactly the sentinel
+// `pause-new-work status` reports for that directory — including its silence
+// outside any install, where the override is not consulted.
+func pauseProjectRootFor(dir string) (string, error) {
+	root, _, err := runshape.FindForRoot(dir)
 	if err != nil {
 		return "", err
 	}
@@ -626,4 +637,220 @@ func runPauseDisengage(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintln(out, "  (sentinel was already absent; ordinary operation)")
 	}
 	return nil
+}
+
+// ---- advisory view of a present sentinel -----------------------------------
+//
+// doctor and uninstall tell an operator that the pause is on. They only
+// describe it: the state they report is read with the helpers the status verb
+// uses, and nothing they print is a condition of anything — not of doctor's
+// verdict, not of uninstall's exit code.
+
+// pauseTextCap bounds how many runes of one sentinel-provided text reach a
+// line of output. A longer text is cut and ends with "...".
+const pauseTextCap = 200
+
+// pauseNotice is the advisory view of a PRESENT pause sentinel. Every field
+// that came out of the sentinel has been through pauseSanitizeText, so each
+// can be printed on one line as it stands.
+type pauseNotice struct {
+	degraded bool   // the sentinel could not be read cleanly; it still counts as engaged
+	path     string // where the sentinel lives
+	since    string // engaged_at as the sentinel records it; "" when it records none
+	age      string // how long ago engaged_at was, e.g. "3d2h"; "" when unknown (see withAge)
+	ageWhy   string // why age is unknown; "" when it is known or there is no engaged_at
+	reason   string // the reason recorded at engage; "" when there is none
+	readErr  string // what made the read degraded; "" unless degraded
+}
+
+// pauseNoticeFor reports the pause sentinel of the harness install that
+// encloses dir.
+//
+// present is false when there is nothing to report: no harness install
+// encloses dir, or the sentinel is absent. err is non-nil only when the
+// install cannot be located at all (a malformed run-shape.yml). The state is
+// then unknown, which is neither present nor absent, and the caller decides
+// what to say about it. Age is not filled in here; see withAge.
+func pauseNoticeFor(dir string) (n pauseNotice, present bool, err error) {
+	root, err := pauseProjectRootFor(dir)
+	if err != nil || root == "" {
+		return pauseNotice{}, false, err
+	}
+	engaged, degraded, meta, readErr := pauseReadState(root)
+	if !engaged {
+		return pauseNotice{}, false, nil
+	}
+	n = pauseNotice{degraded: degraded, path: pauseSentinelPath(root)}
+	if degraded {
+		n.readErr = pauseSanitizeText(readErr.Error())
+		return n, true, nil
+	}
+	n.since = pauseMetaString(meta, "engaged_at")
+	n.reason = pauseMetaString(meta, "reason")
+	return n, true, nil
+}
+
+// withAge fills in how long ago the sentinel says the pause was engaged, as of
+// now. Nothing is filled when the sentinel records no engaged_at. An
+// engaged_at that is not an RFC 3339 timestamp, or that is later than now,
+// leaves age empty and says why in ageWhy: a negative age is never reported.
+func (n pauseNotice) withAge(now time.Time) pauseNotice {
+	if n.since != "" {
+		n.age, n.ageWhy = pauseAgeSince(n.since, now)
+	}
+	return n
+}
+
+// pauseMetaString returns meta[key] sanitized, or "" unless it is a non-empty
+// string. A nil meta (malformed sentinel content) yields "".
+func pauseMetaString(meta map[string]any, key string) string {
+	v, ok := meta[key].(string)
+	if !ok || v == "" {
+		return ""
+	}
+	return pauseSanitizeText(v)
+}
+
+// pauseAgeSince reports how long before now the RFC 3339 timestamp since was
+// (fractional seconds are accepted; so is any offset). why says why there is
+// no age when there is none.
+func pauseAgeSince(since string, now time.Time) (age, why string) {
+	t, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		return "", "unrecognized timestamp"
+	}
+	if t.After(now) {
+		return "", "timestamp is in the future"
+	}
+	return pauseAgeString(now.Sub(t)), ""
+}
+
+// pauseAgeString renders d, which must not be negative, as a compact age: the
+// two most significant of days, hours, minutes and seconds, truncated. 90h15m
+// is "3d18h", 3h5m2s is "3h5m", 300ms is "0s".
+func pauseAgeString(d time.Duration) string {
+	days := int64(d / (24 * time.Hour))
+	hours := int64(d / time.Hour % 24)
+	minutes := int64(d / time.Minute % 60)
+	seconds := int64(d / time.Second % 60)
+	switch {
+	case days > 0:
+		return fmt.Sprintf("%dd%dh", days, hours)
+	case hours > 0:
+		return fmt.Sprintf("%dh%dm", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("%dm%ds", minutes, seconds)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
+}
+
+// pauseSanitizeText makes sentinel-provided text safe to print on one line.
+//
+// The reason and engaged_at in a sentinel are written by whoever engaged the
+// pause and shown to everyone who runs doctor or uninstall, so they are
+// untrusted: they must not be able to restyle the terminal, rearrange the
+// line, or add lines. Three steps, in order:
+//
+//  1. terminal escape sequences are removed whole (pauseStripEscapes);
+//  2. of what remains, every white-space rune (unicode.IsSpace: tab, newline,
+//     carriage return, no-break space, the Unicode line and paragraph
+//     separators, ...) keeps the word break it stands for and becomes one
+//     space; every other rune is kept only when printable (unicode.IsPrint).
+//     That drops all remaining control characters, invalid UTF-8, format
+//     characters (bidi overrides, zero-width characters), and private-use or
+//     unassigned runes;
+//  3. runs of spaces collapse to one, both ends are trimmed, and the result is
+//     cut to pauseTextCap runes (a cut text ends with "...");
+//
+// The result therefore never contains a control character or a line break, and
+// is at most pauseTextCap + 3 runes long.
+func pauseSanitizeText(s string) string {
+	s = strings.ToValidUTF8(pauseStripEscapes(s), "")
+	var b strings.Builder
+	b.Grow(len(s))
+	written := 0   // runes written so far
+	space := false // the last rune written was a space
+	truncated := false
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			r = ' '
+		case !unicode.IsPrint(r):
+			continue
+		}
+		if r == ' ' {
+			if space || b.Len() == 0 {
+				continue // no leading space and no doubled space
+			}
+			space = true
+		} else {
+			// ">=", not "==": a space is written without being tested
+			// against the cap (it may still be trimmed), so the count can
+			// already be past the cap here. An equality gate would then
+			// never match again and nothing after that space would be cut.
+			if written >= pauseTextCap {
+				truncated = true
+				break
+			}
+			space = false
+		}
+		b.WriteRune(r)
+		written++
+	}
+	out := strings.TrimRight(b.String(), " ")
+	if truncated {
+		out += "..."
+	}
+	return out
+}
+
+// pauseStripEscapes removes terminal escape sequences from s: CSI (ESC [
+// followed by parameter and intermediate bytes and one final byte), the string
+// sequences OSC, DCS, SOS, PM and APC (ended by ST or BEL, or by the end of s
+// when unterminated), and any other ESC together with the byte after it. Bytes
+// that are not part of a sequence are copied as they are.
+func pauseStripEscapes(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		i++ // ESC
+		if i >= len(s) {
+			break
+		}
+		switch s[i] {
+		case '[': // CSI
+			i++
+			for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f { // parameter bytes
+				i++
+			}
+			for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f { // intermediate bytes
+				i++
+			}
+			if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e { // final byte
+				i++
+			}
+		case ']', 'P', 'X', '^', '_': // OSC, DCS, SOS, PM, APC: until ST or BEL
+			i++
+			for i < len(s) {
+				if s[i] == 0x07 {
+					i++
+					break
+				}
+				if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+					i += 2
+					break
+				}
+				i++
+			}
+		default: // ESC plus one final byte (or anything else that followed it)
+			i++
+		}
+	}
+	return b.String()
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
+	"unicode"
 )
 
 // TestMain isolates the whole cli-package test binary from the operator's real
@@ -18,15 +21,26 @@ import (
 // user-level fixtures still override this via isolateXDG (t.Setenv restores
 // afterward). This keeps the TestSeam* doctor-asserts-HEALTHY tests stable
 // even when the operator has a (possibly corrupt) user-level config on disk.
+//
+// The directory is removed AFTER the tests and BEFORE the exit. os.Exit runs
+// no deferred function, so an earlier `defer os.RemoveAll(dir)` in front of
+// `os.Exit(m.Run())` never ran: every test-binary process leaked one temp
+// dir. That is one per package run, plus one per process that re-executes
+// this binary — the pause child protocol (pauseChildProcess) alone adds eight
+// — nine per run. The exit code is m.Run()'s, as before; a failed cleanup is
+// reported on stderr and does not alter it.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "vh-cli-test-xdg-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain: mkdir temp:", err)
 		os.Exit(1)
 	}
-	defer os.RemoveAll(dir)
 	os.Setenv("XDG_CONFIG_HOME", dir)
-	os.Exit(m.Run())
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain: remove temp:", err)
+	}
+	os.Exit(code)
 }
 
 // writeProfileOverlays seeds a target dir with a schema-valid
@@ -1725,5 +1739,580 @@ func TestParseOpencodeConfigDoc_JSONCFallback(t *testing.T) {
 				t.Errorf("doc[%q] = %v, want %v", tc.wantKey, got, tc.wantValue)
 			}
 		})
+	}
+}
+
+// ---- pause advisory line ----------------------------------------------------
+//
+// doctor prints ONE informational line when the pause-on-new-work sentinel is
+// present and nothing when it is absent (decision F2: advisory notices only).
+// The pause state is never a health condition, so the tests below prove the
+// line is the ONLY difference between a disengaged and an engaged report:
+// same checks, same summary, same verdict, same exit code, and a byte-identical
+// --json envelope.
+//
+// Every run addresses a temp install through --target and every fixture pins
+// the override empty, so no test here can read the operator's real sentinel —
+// which matters because the package's own cwd sits inside the real install.
+
+// pauseDoctorFixture installs the harness into a fresh temp root, so doctor
+// has a real tree to report on, and wraps it as a pause fixture: the sentinel
+// is <root>/.opencode/state/pause-new-work.json, inside that temp root.
+// install addresses its target by flag and leaves the process cwd alone.
+func pauseDoctorFixture(t *testing.T) pauseFixture {
+	t.Helper()
+	root := t.TempDir()
+	seamInstallInto(t, root)
+	t.Setenv("OPENCODE_STATE_ROOT", "")
+	stateDir := filepath.Join(root, ".opencode", "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatalf("mkdir state dir: %v", err)
+	}
+	return pauseFixture{root: root, stateDir: stateDir, sentinel: filepath.Join(stateDir, pauseSentinelFilename)}
+}
+
+// doctorPauseOut runs doctor against dir (through --target, the way the
+// release wrapper addresses a verification worktree; "" = the cwd) in human or
+// --json mode, and returns the output with the error that sets the exit code.
+// The package flags are put back when the test ends.
+func doctorPauseOut(t *testing.T, dir string, jsonMode bool) (string, error) {
+	t.Helper()
+	savedTarget, savedJSON := doctorTargetFlag, doctorJSONFlag
+	t.Cleanup(func() { doctorTargetFlag, doctorJSONFlag = savedTarget, savedJSON })
+	doctorTargetFlag, doctorJSONFlag = dir, jsonMode
+	cmd, buf := newOutCmd()
+	err := runDoctor(cmd, []string{})
+	return buf.String(), err
+}
+
+// pauseNotePrefix is how every form of the advisory line begins. It does not
+// start with the four spaces that mark a result line.
+const pauseNotePrefix = "note: pause-new-work"
+
+// detailsSuffix ends every advisory line.
+const detailsSuffix = ". Details: vh-agent-harness pause-new-work status"
+
+// pauseNoteLines returns the advisory lines of a doctor report.
+func pauseNoteLines(out string) []string {
+	var notes []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, pauseNotePrefix) {
+			notes = append(notes, line)
+		}
+	}
+	return notes
+}
+
+// withoutLine removes line n (0-based) of out, its newline included.
+func withoutLine(out string, n int) string {
+	var b strings.Builder
+	for i, line := range strings.SplitAfter(out, "\n") {
+		if i != n {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
+}
+
+// assertReportIsBasePlusOneNote fails unless out is exactly base with one
+// advisory line inserted immediately before the summary, and that line
+// contains want.
+func assertReportIsBasePlusOneNote(t *testing.T, base, out, want string) {
+	t.Helper()
+	notes := pauseNoteLines(out)
+	if len(notes) != 1 {
+		t.Fatalf("want exactly one pause line, got %d: %q\n%s", len(notes), notes, out)
+	}
+	if !strings.Contains(notes[0], want) {
+		t.Errorf("pause line = %q, want it to contain %q", notes[0], want)
+	}
+	noteAt, summaryAt := -1, -1
+	for i, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, pauseNotePrefix):
+			noteAt = i
+		case strings.HasPrefix(line, "summary:"):
+			summaryAt = i
+		}
+	}
+	if noteAt+1 != summaryAt {
+		t.Errorf("the pause line must come immediately before the summary (note at line %d, summary at %d)", noteAt, summaryAt)
+	}
+	if rest := withoutLine(out, noteAt); rest != base {
+		t.Errorf("with the pause line removed the report must equal the disengaged report.\n--- got ---\n%s\n--- want ---\n%s", rest, base)
+	}
+}
+
+// assertPrintableReport fails unless every rune of out is a newline, a tab or
+// a printable rune: nothing in it can restyle a terminal or add a line.
+func assertPrintableReport(t *testing.T, label, out string) {
+	t.Helper()
+	for _, r := range out {
+		if r != '\n' && r != '\t' && !unicode.IsPrint(r) {
+			t.Errorf("%s: rune %U is not printable", label, r)
+			return
+		}
+	}
+}
+
+// pauseSentinelState seeds one state of a present sentinel. Every seed starts
+// from absent, so tests can walk the states inside one fixture in any order.
+type pauseSentinelState struct {
+	name string
+	seed func(t *testing.T, fx pauseFixture)
+}
+
+func pauseSentinelStates() []pauseSentinelState {
+	return []pauseSentinelState{
+		{"engaged", func(t *testing.T, fx pauseFixture) {
+			fx.reset(t)
+			fx.writeSentinel(t, `{"engaged_at":"2026-11-23T05:17:34Z","reason":"release cut"}`)
+		}},
+		{"malformed content", func(t *testing.T, fx pauseFixture) {
+			fx.reset(t)
+			fx.writeSentinel(t, "{not json")
+		}},
+		{"unreadable", func(t *testing.T, fx pauseFixture) {
+			fx.reset(t)
+			fx.assertOwns(t, fx.sentinel)
+			if err := os.Mkdir(fx.sentinel, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+}
+
+// TestDoctorPause_TheLineIsTheOnlyDifference is the load-bearing one. For each
+// sentinel state, on a healthy tree and on an unhealthy one alike: the human
+// report gains exactly one line, immediately before the summary; with that
+// line removed it is byte-identical to the disengaged report; the error that
+// sets the exit code is unchanged; and the --json envelope is byte-identical
+// and still fully classified — the line never becomes a check.
+func TestDoctorPause_TheLineIsTheOnlyDifference(t *testing.T) {
+	trees := []struct {
+		name    string
+		damage  func(t *testing.T, fx pauseFixture)
+		want    string // the result line of the disengaged report
+		healthy bool
+	}{
+		{name: "healthy tree", want: "result: HEALTHY", healthy: true},
+		{name: "unhealthy tree", want: "result: UNHEALTHY", damage: func(t *testing.T, fx pauseFixture) {
+			// A malformed harness profile is a problem of the tree. (An edit to
+			// a managed file is not, here: doctor reports that as a
+			// consumer-preserved edit, INFO.)
+			profile := filepath.Join(fx.root, ".vh-agent-harness", "vh-harness-profile.yml")
+			if err := os.WriteFile(profile, []byte("profile: [unterminated\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tree := range trees {
+		t.Run(tree.name, func(t *testing.T) {
+			fx := pauseDoctorFixture(t)
+			if tree.damage != nil {
+				tree.damage(t, fx)
+			}
+			base, baseErr := doctorPauseOut(t, fx.root, false)
+			baseJSON, _ := doctorPauseOut(t, fx.root, true)
+			if !strings.Contains(base, tree.want) {
+				t.Fatalf("precondition: the disengaged report should say %q, got:\n%s", tree.want, base)
+			}
+			if (baseErr == nil) != tree.healthy {
+				t.Fatalf("precondition: disengaged error = %v, want nil for a healthy tree and non-nil otherwise", baseErr)
+			}
+			if notes := pauseNoteLines(base); len(notes) != 0 {
+				t.Fatalf("no sentinel: want no pause line, got %q", notes)
+			}
+			for _, st := range pauseSentinelStates() {
+				t.Run(st.name, func(t *testing.T) {
+					st.seed(t, fx)
+					out, err := doctorPauseOut(t, fx.root, false)
+					assertReportIsBasePlusOneNote(t, base, out, "")
+					if !strings.Contains(out, tree.want) {
+						t.Errorf("the verdict moved with the sentinel: want %q in the report", tree.want)
+					}
+					if exitCodeFromError(err) != exitCodeFromError(baseErr) {
+						t.Errorf("exit code changed with the sentinel: %d, want %d", exitCodeFromError(err), exitCodeFromError(baseErr))
+					}
+					gotJSON, _ := doctorPauseOut(t, fx.root, true)
+					if gotJSON != baseJSON {
+						t.Errorf("--json envelope changed with the sentinel.\n--- got ---\n%s\n--- want ---\n%s", gotJSON, baseJSON)
+					}
+					var rep doctorJSONReport
+					if err := json.Unmarshal([]byte(gotJSON), &rep); err != nil {
+						t.Fatalf("--json envelope does not parse: %v", err)
+					}
+					if !rep.CoverageComplete || len(rep.Unclassified) != 0 {
+						t.Errorf("the pause line must not become a check: coverage_complete=%v unclassified=%v", rep.CoverageComplete, rep.Unclassified)
+					}
+					if strings.Contains(gotJSON, "pause-new-work") {
+						t.Errorf("--json must not carry the advisory line:\n%s", gotJSON)
+					}
+					// Back to disengaged for the next state.
+					fx.reset(t)
+				})
+			}
+		})
+	}
+}
+
+// TestDoctorPauseNote_Content pins the exact line for each state at a fixed
+// clock: the state, engaged_at, the age and the reason — each shown as not
+// recorded or unknown rather than invented when the sentinel does not carry a
+// usable one. Nothing is printed when there is no sentinel.
+func TestDoctorPauseNote_Content(t *testing.T) {
+	now := time.Date(2026, 11, 26, 7, 30, 0, 0, time.UTC)
+	const advisory = "(informational only; it never changes this verdict)"
+	const details = "Details: vh-agent-harness pause-new-work status"
+	const head = pauseNotePrefix + " is engaged " + advisory + ": "
+	const tail = ". " + details
+	withSentinel := func(body string) func(t *testing.T, fx pauseFixture) pauseFixture {
+		return func(t *testing.T, fx pauseFixture) pauseFixture {
+			fx.writeSentinel(t, body)
+			return fx
+		}
+	}
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, fx pauseFixture) pauseFixture
+		want  string
+	}{
+		{name: "absent", want: ""},
+		{name: "engaged", setup: withSentinel(`{"engaged_at":"2026-11-23T05:17:34Z","reason":"release cut"}`),
+			want: head + "since 2026-11-23T05:17:34Z, age 3d2h; reason: release cut" + tail},
+		{name: "js writer timestamp", setup: withSentinel(`{"engaged_at":"2026-11-23T05:17:34.123Z","reason":"release cut"}`),
+			want: head + "since 2026-11-23T05:17:34.123Z, age 3d2h; reason: release cut" + tail},
+		{name: "no reason recorded", setup: withSentinel(`{"engaged_at":"2026-11-23T05:17:34Z"}`),
+			want: head + "since 2026-11-23T05:17:34Z, age 3d2h; no reason recorded" + tail},
+		{name: "no engaged_at", setup: withSentinel(`{"reason":"release cut"}`),
+			want: head + "engaged_at not recorded; reason: release cut" + tail},
+		{name: "engaged_at not a timestamp", setup: withSentinel(`{"engaged_at":"yesterday","reason":"release cut"}`),
+			want: head + "since yesterday, age unknown (unrecognized timestamp); reason: release cut" + tail},
+		{name: "engaged_at not a string", setup: withSentinel(`{"engaged_at":1763879854,"reason":"release cut"}`),
+			want: head + "engaged_at not recorded; reason: release cut" + tail},
+		{name: "engaged_at in the future", setup: withSentinel(`{"engaged_at":"2026-12-01T00:00:00Z","reason":"release cut"}`),
+			want: head + "since 2026-12-01T00:00:00Z, age unknown (timestamp is in the future); reason: release cut" + tail},
+		{name: "empty object", setup: withSentinel(`{}`),
+			want: head + "engaged_at not recorded; no reason recorded" + tail},
+		{name: "malformed content", setup: withSentinel(`{not json`),
+			want: head + "engaged_at not recorded; no reason recorded" + tail},
+		{name: "under the override", setup: func(t *testing.T, fx pauseFixture) pauseFixture {
+			override := filepath.Join(fx.root, "override-state")
+			fx.withOverride(t, override)
+			fx.sentinel = filepath.Join(override, pauseSentinelFilename)
+			return withSentinel(`{"engaged_at":"2026-11-23T05:17:34Z","reason":"release cut"}`)(t, fx)
+		}, want: head + "since 2026-11-23T05:17:34Z, age 3d2h; reason: release cut" + tail},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newPauseFixture(t)
+			if tc.setup != nil {
+				fx = tc.setup(t, fx)
+			}
+			if got := pauseDoctorNote(fx.root, now); got != tc.want {
+				t.Errorf("pauseDoctorNote =\n  %q\nwant\n  %q", got, tc.want)
+			}
+		})
+	}
+
+	// Unreadable sentinel: still engaged, said to be degraded, with the read
+	// error in the line and no invented engaged_at or reason.
+	t.Run("unreadable", func(t *testing.T) {
+		fx := newPauseFixture(t)
+		fx.assertOwns(t, fx.sentinel)
+		if err := os.Mkdir(fx.sentinel, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		got := pauseDoctorNote(fx.root, now)
+		if want := head + "degraded — the sentinel could not be read cleanly, so covered new work is refused as a precaution ("; !strings.HasPrefix(got, want) {
+			t.Errorf("unreadable: got\n  %q\nwant prefix\n  %q", got, want)
+		}
+		if want := "); engaged_at and reason unavailable" + tail; !strings.HasSuffix(got, want) {
+			t.Errorf("unreadable: got\n  %q\nwant suffix\n  %q", got, want)
+		}
+		if !strings.Contains(got, "is a directory") {
+			t.Errorf("unreadable: the read error should be in the line, got %q", got)
+		}
+	})
+
+	// Install that cannot be located: the line says so instead of guessing.
+	t.Run("indeterminate install", func(t *testing.T) {
+		fx := newPauseFixture(t)
+		rsPath := filepath.Join(fx.root, ".vh-agent-harness", "run-shape.yml")
+		if err := os.WriteFile(rsPath, []byte("runtime: [unclosed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := pauseDoctorNote(fx.root, now)
+		if want := pauseNotePrefix + " state could not be determined ("; !strings.HasPrefix(got, want) {
+			t.Errorf("indeterminate: got\n  %q\nwant prefix\n  %q", got, want)
+		}
+		if want := ") " + advisory + tail; !strings.HasSuffix(got, want) {
+			t.Errorf("indeterminate: got\n  %q\nwant suffix\n  %q", got, want)
+		}
+		if !strings.Contains(got, "run-shape") {
+			t.Errorf("indeterminate: the load error should be in the line, got %q", got)
+		}
+	})
+
+	// The line is one line whatever it had to say.
+	for _, body := range []string{`{"engaged_at":"2026-11-23T05:17:34Z","reason":"release cut"}`, `{not json`} {
+		fx := newPauseFixture(t)
+		fx.writeSentinel(t, body)
+		if got := pauseDoctorNote(fx.root, now); strings.Count(got, "\n") != 0 || !strings.HasPrefix(got, pauseNotePrefix) {
+			t.Errorf("body %q: want one line starting with %q, got %q", body, pauseNotePrefix, got)
+		}
+	}
+}
+
+// pauseHostileSentinelBody builds a sentinel body carrying exactly the given
+// engaged_at and reason once parsed, and returns the reason as the reader will
+// see it (JSON cannot carry an invalid byte; it comes back as U+FFFD).
+func pauseHostileSentinelBody(t *testing.T, engagedAt, reason string) (body, seenReason string) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]string{"engaged_at": engagedAt, "reason": reason})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back map[string]string
+	if err := json.Unmarshal(raw, &back); err != nil {
+		t.Fatal(err)
+	}
+	return string(raw), back["reason"]
+}
+
+// pauseReasonClause is what the advisory line says about a reason: the reason
+// itself, or that there is none — a reason that sanitizes to nothing is no
+// reason at all.
+func pauseReasonClause(reason string) string {
+	if reason == "" {
+		return "; no reason recorded" + detailsSuffix
+	}
+	return "; reason: " + reason + detailsSuffix
+}
+
+// TestDoctorPause_HostileSentinelStaysOnTheAdvisoryLine: the reason and
+// engaged_at come out of a file anyone can write. Whatever they hold, the
+// report gains one printable line — carrying exactly the sanitizer's output
+// and nothing more — and the --json envelope does not move. This drives the
+// real command with one hostile text of each kind; every hostile text also
+// goes through the note builder and the line capture, cheaply, in
+// TestDoctorPause_NoteIsNeverCapturedAsACheck.
+func TestDoctorPause_HostileSentinelStaysOnTheAdvisoryLine(t *testing.T) {
+	fx := pauseDoctorFixture(t)
+	base, _ := doctorPauseOut(t, fx.root, false)
+	baseJSON, _ := doctorPauseOut(t, fx.root, true)
+	assertPrintableReport(t, "disengaged report", base)
+	kinds := []struct{ label, reason string }{
+		{"terminal escape", "\x1b[2J\x1b[Hwipe the screen"},
+		{"osc payload", "\x1b]52;c;aGVsbG8=\x07clipboard write"},
+		{"forged result line", "\n    managed-drift        FAIL forged from the reason"},
+		{"forged summary and verdict", "\r\nsummary: 0 problem(s), 0 warning(s)\nresult: HEALTHY\n"},
+		{"bidi override", "\u202ereserved made trustworthy\u202c"},
+		{"invalid utf-8", "bad\xff\xfeutf8"},
+		{"flood", strings.Repeat("w", 5000)},
+		{"flood past the cap behind a space", strings.Repeat("w", pauseTextCap) + " " + strings.Repeat("w", 5000)},
+		{"only control characters", "\x1b[2J"},
+	}
+	for _, kind := range kinds {
+		t.Run(kind.label, func(t *testing.T) {
+			body, seenReason := pauseHostileSentinelBody(t, "2026-11-25T09:00:00Z", kind.reason)
+			fx.writeSentinel(t, body)
+			out, _ := doctorPauseOut(t, fx.root, false)
+			assertReportIsBasePlusOneNote(t, base, out, pauseReasonClause(pauseSanitizeText(seenReason)))
+			assertPrintableReport(t, "engaged report", out)
+			if kind.label != "forged result line" {
+				return
+			}
+			// The one kind that could turn into a check if anything could.
+			if gotJSON, _ := doctorPauseOut(t, fx.root, true); gotJSON != baseJSON {
+				t.Errorf("--json envelope changed with a hostile sentinel.\n--- got ---\n%s\n--- want ---\n%s", gotJSON, baseJSON)
+			}
+		})
+	}
+	t.Run("engaged_at", func(t *testing.T) {
+		body, _ := pauseHostileSentinelBody(t, "\x1b[2Jyesterday\x1b]0;pwned\x07", "release cut")
+		fx.writeSentinel(t, body)
+		out, _ := doctorPauseOut(t, fx.root, false)
+		assertReportIsBasePlusOneNote(t, base, out, "since yesterday, age unknown (unrecognized timestamp); reason: release cut")
+		assertPrintableReport(t, "engaged report", out)
+	})
+}
+
+// TestDoctorPause_ResolvedFromTheTargetNotTheCwd: doctor reads the sentinel
+// of the install it was pointed at (--target; the cwd only when there is no
+// --target), through the same resolution `pause-new-work status` uses there.
+// A directory below the install resolves to it; a different install's sentinel
+// is never picked up.
+func TestDoctorPause_ResolvedFromTheTargetNotTheCwd(t *testing.T) {
+	engaged := pauseDoctorFixture(t)
+	engaged.writeSentinel(t, `{"engaged_at":"2026-11-23T05:17:34Z","reason":"in the target"}`)
+	quiet := pauseDoctorFixture(t)
+	below := filepath.Join(engaged.root, "packages", "app")
+	if err := os.MkdirAll(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// --target decides, whichever directory the command runs from.
+	countNotes := func(t *testing.T, target string) int {
+		out, _ := doctorPauseOut(t, target, false)
+		return len(pauseNoteLines(out))
+	}
+	runWithCwd(t, quiet.root, func() {
+		if n := countNotes(t, engaged.root); n != 1 {
+			t.Errorf("--target <engaged> from a quiet cwd: want 1 pause line, got %d", n)
+		}
+		if n := countNotes(t, below); n != 1 {
+			t.Errorf("--target <dir below the engaged install>: want 1 pause line, got %d", n)
+		}
+	})
+	runWithCwd(t, engaged.root, func() {
+		if n := countNotes(t, quiet.root); n != 0 {
+			t.Errorf("--target <quiet> from the engaged cwd: want no pause line, got %d", n)
+		}
+	})
+	// Without --target the cwd is the target.
+	runWithCwd(t, engaged.root, func() {
+		if n := countNotes(t, ""); n != 1 {
+			t.Errorf("no --target from the engaged cwd: want 1 pause line, got %d", n)
+		}
+	})
+	runWithCwd(t, quiet.root, func() {
+		if n := countNotes(t, ""); n != 0 {
+			t.Errorf("no --target from the quiet cwd: want no pause line, got %d", n)
+		}
+	})
+}
+
+// TestDoctorPause_OutsideAnyInstallSaysNothing: outside any install the pause
+// verbs do not consult the override (documented; an operator decision on that
+// is pending). doctor resolves through the same helpers, so it stays silent
+// there too and the two cannot disagree.
+func TestDoctorPause_OutsideAnyInstallSaysNothing(t *testing.T) {
+	inNoInstallDir(t, func() {
+		dir, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		override := filepath.Join(dir, "state")
+		sentinel := filepath.Join(override, pauseSentinelFilename)
+		assertPausePathInside(t, dir, sentinel)
+		if err := os.MkdirAll(override, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sentinel, []byte(`{"engaged_at":"2026-11-23T05:17:34Z","reason":"shared"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, jsonMode := range []bool{false, true} {
+			out, _ := doctorPauseOut(t, dir, jsonMode)
+			if n := len(pauseNoteLines(out)); n != 0 {
+				t.Errorf("outside any install (json=%v): want no pause line, got %d: %q", jsonMode, n, pauseNoteLines(out))
+			}
+			if strings.Contains(out, "pause-new-work") {
+				t.Errorf("outside any install (json=%v): the report mentions pause-new-work:\n%s", jsonMode, out)
+			}
+		}
+	})
+}
+
+// TestDoctorPause_AgreesWithStatus: for every sentinel state, doctor has
+// something to say exactly when `pause-new-work status` reports engaged.
+func TestDoctorPause_AgreesWithStatus(t *testing.T) {
+	fx := pauseDoctorFixture(t)
+	states := append([]pauseSentinelState{
+		{"absent", func(t *testing.T, fx pauseFixture) { fx.reset(t) }},
+	}, pauseSentinelStates()...)
+	for i, st := range states {
+		t.Run(st.name, func(t *testing.T) {
+			st.seed(t, fx)
+			fx.inRepo(t, func() {
+				status := statusOutput(t, fx)
+				note := pauseDoctorNote(fx.root, time.Now())
+				statusEngaged := strings.Contains(status, "state:    engaged")
+				if statusEngaged != (i > 0) {
+					t.Errorf("precondition: status reports engaged=%v for state %q:\n%s", statusEngaged, st.name, status)
+				}
+				if statusEngaged != (note != "") {
+					t.Errorf("status says engaged=%v but the doctor line is present=%v\nstatus:\n%s\nnote:\n%s", statusEngaged, note != "", status, note)
+				}
+			})
+		})
+	}
+}
+
+// TestDoctorPause_IndeterminateInstallIsSaidNotGuessed: when the install
+// cannot be located at all (malformed run-shape), the human report says the
+// state could not be determined — it does not print nothing (which reads as
+// disengaged) and it is not an error of its own. --json is left alone: what
+// the broken run-shape does to the OTHER checks is not this line's business.
+func TestDoctorPause_IndeterminateInstallIsSaidNotGuessed(t *testing.T) {
+	fx := pauseDoctorFixture(t)
+	rsPath := filepath.Join(fx.root, ".vh-agent-harness", "run-shape.yml")
+	if err := os.WriteFile(rsPath, []byte("runtime: [unclosed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runWithCwd(t, fx.root, func() {
+		out, _ := doctorPauseOut(t, fx.root, false)
+		if n := strings.Count(out, pauseNotePrefix+" state could not be determined ("); n != 1 {
+			t.Errorf("want one indeterminate pause line, got %d:\n%s", n, out)
+		}
+		if n := len(pauseNoteLines(out)); n != 1 {
+			t.Errorf("want exactly one pause line, got %d: %q", n, pauseNoteLines(out))
+		}
+		assertPrintableReport(t, "indeterminate report", out)
+		if gotJSON, _ := doctorPauseOut(t, fx.root, true); strings.Contains(gotJSON, "pause-new-work") {
+			t.Errorf("--json must not carry the advisory line:\n%s", gotJSON)
+		}
+	})
+}
+
+// TestDoctorPause_NoteIsNeverCapturedAsACheck goes straight at the hazard the
+// --json envelope has: doctorLineCapture records any line that starts with
+// four spaces and whose second field is a tier token. Every hostile text, in
+// the reason and in engaged_at, is built into an advisory line and written
+// through that capture: the line stays one printable line that carries
+// exactly the sanitizer's output, and nothing is recorded as a check.
+func TestDoctorPause_NoteIsNeverCapturedAsACheck(t *testing.T) {
+	now := time.Date(2026, 11, 26, 7, 30, 0, 0, time.UTC)
+	var sink strings.Builder
+	capw := &doctorLineCapture{inner: &sink}
+	var forwarded strings.Builder
+	notes := 0
+	for _, hostile := range hostilePauseTexts {
+		for _, field := range []string{"reason", "engaged_at"} {
+			engagedAt, reason := "2026-11-23T05:17:34Z", "release cut"
+			if field == "reason" {
+				reason = hostile
+			} else {
+				engagedAt = hostile
+			}
+			body, seenReason := pauseHostileSentinelBody(t, engagedAt, reason)
+			// The override is pinned: the note is built from this fixture's
+			// sentinel, never from one an inherited OPENCODE_STATE_ROOT names.
+			fx := newPauseFixture(t)
+			fx.writeSentinel(t, body)
+			note := pauseDoctorNote(fx.root, now)
+			label := fmt.Sprintf("%s=%q", field, hostile)
+			if strings.Count(note, "\n") != 0 || !strings.HasPrefix(note, pauseNotePrefix) {
+				t.Errorf("%s: want one line starting with %q, got %q", label, pauseNotePrefix, note)
+			}
+			assertPrintableReport(t, label, note)
+			if field == "reason" && !strings.Contains(note, pauseReasonClause(pauseSanitizeText(seenReason))) {
+				t.Errorf("%s: the line must carry exactly the sanitizer's output, got %q", label, note)
+			}
+			fmt.Fprintln(&forwarded, note)
+			if _, err := fmt.Fprintln(capw, note); err != nil {
+				t.Fatal(err)
+			}
+			notes++
+		}
+	}
+	if len(capw.results) != 0 {
+		t.Errorf("the capture recorded %d check(s) from advisory lines: %+v", len(capw.results), capw.results)
+	}
+	if sink.String() != forwarded.String() {
+		t.Errorf("the capture must forward the advisory lines unchanged")
+	}
+	if got := strings.Count(sink.String(), "\n"); got != notes {
+		t.Errorf("want %d advisory lines, got %d: %q", notes, got, sink.String())
 	}
 }

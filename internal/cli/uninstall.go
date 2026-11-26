@@ -42,6 +42,9 @@ Preserved (intentionally, see the leftover report):
   - project-owned files
   - .local/ entirely (the installed scaffold examples AND any operator overlay)
   - runtime state: .opencode/state/, .opencode/plans/
+  - the pause-on-new-work sentinel (.opencode/state/pause-new-work.json, or
+    under OPENCODE_STATE_ROOT). When one is present, uninstall says so, names
+    where it is and how to clear it: vh-agent-harness pause-new-work disengage
   - the .opencode/ root and the project root
 
 On a seam install the harness footprint is enumerated by re-rendering the
@@ -71,12 +74,19 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	// Look for the pause sentinel before anything is removed. Uninstall never
+	// deletes it, so a pause outlives the harness and is picked up again by a
+	// later install; the note says so while the state is still intact. It is
+	// read through the same helpers `pause-new-work status` uses, and it is
+	// read-only: nothing is written here, whatever the sentinel holds.
+	pauseNote := pauseRetentionNote(cwd)
+
 	// Seam-first: a tree carrying .vh-agent-harness/lineage.yml is seam-managed,
 	// so enumerate the harness footprint by re-rendering the corpus rather than
 	// reading a legacy manifest (which a seam install never writes). Legacy
 	// installs (no lineage) fall back to the manifest-driven path below.
 	if isSeamInstalled(cwd) {
-		return runSeamUninstall(cmd, cwd, uninstallForce)
+		return runSeamUninstall(cmd, cwd, uninstallForce, pauseNote)
 	}
 
 	lm, err := loadManifest()
@@ -96,7 +106,41 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(out, "  --force also removed %d project-owned files\n", res.projectOwnedRemoved)
 	}
 	printLeftoverReport(out, lm, res)
+	printPauseRetentionNote(out, pauseNote)
 	return nil
+}
+
+// pauseRetentionNote is the note uninstall prints when the pause-on-new-work
+// sentinel is present in the install enclosing dir, and "" when there is
+// none. Uninstall never deletes the sentinel (with or without --force), so
+// the note says that the pause is retained, where it lives, and how to clear
+// it. The sentinel is read through the same helpers `pause-new-work status`
+// uses; when the install cannot be located at all (a malformed run-shape.yml)
+// there is nothing reliable to say, and the note is empty. Read-only.
+func pauseRetentionNote(dir string) string {
+	n, present, err := pauseNoticeFor(dir)
+	if err != nil || !present {
+		return ""
+	}
+	const clear = "Clear it with: vh-agent-harness pause-new-work disengage, or remove the sentinel by hand (disengage refuses a directory there)."
+	if n.degraded {
+		why := n.readErr
+		if why == "" {
+			why = "read error not available"
+		}
+		return "note: pause-new-work sentinel is present but could not be read cleanly (" + why +
+			"); uninstall does not remove it (with or without --force), and covered new work counts as refused until it is cleared: " +
+			n.path + ". " + clear
+	}
+	return "note: pause-new-work is engaged; uninstall does not remove its sentinel (with or without --force), " +
+		"so the pause stays in effect for a later install: " + n.path + ". " + clear
+}
+
+// printPauseRetentionNote writes a non-empty pause-retention note.
+func printPauseRetentionNote(out interface{ Write([]byte) (int, error) }, note string) {
+	if note != "" {
+		fmt.Fprintln(out, note)
+	}
 }
 
 // uninstallResult summarizes a completed uninstall for the leftover report.
@@ -178,8 +222,11 @@ func uninstallHarness(lm *loadedManifest, force bool) (*uninstallResult, error) 
 // equivalent of the manifest), deletes the platform-controlled files (managed /
 // armed / overlay / external_generated), preserves project_owned files (unless
 // --force), never touches .local/ or runtime-state subtrees, cleans up the empty
-// dirs it leaves, and removes the S1 lineage record LAST.
-func runSeamUninstall(cmd *cobra.Command, target string, force bool) error {
+// dirs it leaves, and removes the S1 lineage record LAST. pauseNote is the
+// pause-retention note the caller looked up before any removal (see
+// pauseRetentionNote); it is printed after the leftover report, "" prints
+// nothing.
+func runSeamUninstall(cmd *cobra.Command, target string, force bool, pauseNote string) error {
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
 
@@ -259,6 +306,7 @@ func runSeamUninstall(cmd *cobra.Command, target string, force bool) error {
 		fmt.Fprintf(out, "  --force also removed %d project-owned files\n", res.projectOwnedRemoved)
 	}
 	printSeamLeftoverReport(out, target, res)
+	printPauseRetentionNote(out, pauseNote)
 	return nil
 }
 

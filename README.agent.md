@@ -1453,6 +1453,19 @@ export default function transform({ context }) {
   shells to the CLI verb). The sentinel lives under the drift-exempt
   `.opencode/state/` subtree, so creating/removing it never trips
   managed-drift.
+  **Visibility (informational only):** when the sentinel is present,
+  `vh-agent-harness doctor` prints one `note: pause-new-work …` line just
+  before its summary — the state, `engaged_at`, the age and the reason, read
+  through the same resolution `pause-new-work status` uses for that install —
+  and `vh-agent-harness uninstall` ends with a `note:` saying the pause is
+  retained (with or without `--force`), where the sentinel lives, and how to
+  clear it. Both are advisory: the pause state is never a doctor check, is
+  never counted, never changes a verdict or an exit code, and is absent from
+  `doctor --json`. Nothing is printed when the sentinel is absent. A missing
+  or unusable `engaged_at` shows as unknown time, never as an error. Text
+  taken from the sentinel (the reason) is untrusted: it is printed with
+  control characters and escape sequences removed, on one line, capped at 200
+  runes (a cut text ends with `...`).
 
 ### Refresh & migration
 
@@ -1599,7 +1612,10 @@ export default function transform({ context }) {
   staged-errata-content, behavioral-closure, dev-stale-embed, f1-envelope,
   f1-f2-consistency, f2-pairs, head-progress, complexity-advisory,
   recurrence-state, exec-sandbox-floor, shipped-pilots, closeout-reach,
-  rewrite-parity, dead-grants, cohort-links). The `dead-grants` check is the inter-layer
+  rewrite-parity, dead-grants, cohort-links). When the pause-on-new-work
+  sentinel is present, one informational `note: pause-new-work …` line
+  precedes the summary (see *Pause on new work*): it is not a check, is not
+  counted, and changes no verdict or exit code. The `dead-grants` check is the inter-layer
   permission-grant liveness lint: it parses the live `opencode.jsonc` and
   cross-checks every per-agent `permission.bash` grant against the
   shell-guard engine's reachable forms (the shared `internal/permconfig`
@@ -1786,7 +1802,10 @@ export default function transform({ context }) {
   NON-ZERO exit with the complete envelope on stdout — consumers must parse
   the envelope, not branch on the exit code, when they intend to apply their
   own verdict policy (the release-tag wrapper's G0c target run is exactly
-  such a consumer).
+  such a consumer). The envelope is a per-check report: the pause advisory
+  line (the informational `note:` the human report prints when the
+  pause-on-new-work sentinel is present) is human-report only, so the
+  envelope is byte-identical whether that sentinel is present or not.
 - **Inspect / validate skills:** `vh-agent-harness skill list` prints every skill
   (core, overlay-pack, and rendered) with its source, whether it is rendered to
   `.opencode/skills/`, and whether its SKILL.md frontmatter is valid.
