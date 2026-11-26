@@ -25,8 +25,9 @@ package cli
 // AUDITS behavioral-closure declarations across saved artifacts and FAILs
 // UNHEALTHY on inconsistent ones (FAIL → non-zero exit → blocks release G0c).
 // It does NOT gate every closeout transition itself:
-// saveCoordinationTaskCloseout parses rewrite-parity only, never
-// behavioral-closure, so routing an inconclusive crux to defer is an honesty
+// saveCoordinationTaskCloseout checks the decision record (required on every
+// closeout) and the opt-in rewrite-parity contract, never behavioral-closure,
+// so routing an inconclusive crux to defer is an honesty
 // requirement of the authoring workflow (author + reviewer); doctor is the
 // later consistency audit that blocks release. release_gate.go owns RELEASE
 // properties (defer-liveness against shipped migration notes), and the
@@ -69,9 +70,9 @@ package cli
 // reviewer, not the gate). The gate does NOT verify that the real user event
 // reached the handler in the real runtime (condition 3).
 //
-// SCAN SURFACES (durable closeout artifacts):
+// SCAN SURFACES (durable closeout artifacts; both roots are walked recursively):
 //   - .local/coordinator/reports/**/*.md  (local closeout reports; transport)
-//   - docs/checkpoints/*.md               (committed durable closeouts)
+//   - docs/checkpoints/**/*.md            (committed durable closeouts)
 // Both are safe because an artifact with no token contributes no finding.
 
 import (
@@ -138,6 +139,18 @@ var bcValidInteractionEvidence = map[string]bool{
 	"mechanism": true,
 }
 
+// behavioralClosureGrammarHelp is appended to every FAIL detail. The findings
+// say WHY a declaration is inconsistent or malformed; this text says how a
+// declaration is READ, so an author whose block was written in an unsupported
+// shape (a JSON object, quoted keys) can tell a malformed declaration from a
+// contradictory one and sees a valid example at the point of failure. It
+// changes no acceptance semantics: the parser below is the only reader, and
+// TestCheckBehavioralClosureFailDetailEmitsAValidExample pins that the example
+// this text emits is itself accepted by that parser.
+const behavioralClosureGrammarHelp = "\nHow a declaration is read: flat `key: value` lines - an unquoted single-word key, a colon, a single-line value (a trailing ` # comment` is ignored). Lines of any other shape are not read as key/value pairs: a JSON object, quoted keys (\"verdict\": ...), and nested lists are NOT supported, and a block with no readable `verdict:` line (a JSON-shaped block has none) reports `has no 'verdict:' field`; stray lines of another shape inside an otherwise valid fence are simply ignored; a folded multi-line value leaves its `>` or `|` marker as the value. One fence carries one complete crux. Declare several cruxes as several independent fences that repeat the same keys; each fence is checked on its own. Inside one fence a repeated key overwrites silently (the last value wins) - that is not a way to declare several cruxes. Valid example:\n" +
+	"```behavioral-closure\nverdict: proven\npath: <load-bearing path>\nverifier: <test/command>\ncommand: <the exact command that exercises it>\nresult: proven\n```\n" +
+	"Grammar, receipt fields, and the interaction-reachability receipt: docs/coordination/CLOSEOUT_TEMPLATE.md, section \"Behavioral closure\"."
+
 // checkBehavioralClosure is the 14th doctor check. See the file-level comment
 // for the full gate contract. It is READ-ONLY: it never mutates a closeout
 // artifact and never shells out.
@@ -198,6 +211,7 @@ func checkBehavioralClosure(target string) checkResult {
 		fmt.Fprintf(&b, "\n  - %s: %s", f.source, f.reason)
 	}
 	b.WriteString("\nA behavioral-closure declaration is a fenced ```behavioral-closure block. verdict: proven REQUIRES result: proven (the crux / load-bearing path exercised end-to-end); any other verdict may pair with any result. When interaction_touching: true is declared, the interaction-reachability receipt (interaction_action, interaction_target, interaction_environment, interaction_verifier, interaction_tree, interaction_outcome, interaction_evidence) MUST be present and consistent; interaction_evidence: mechanism cannot pair with result: proven (downgrade to skipped). Fix the declaration, or remove the block if it does not apply. (The token declares consistency; it does not prove the path executed.)")
+	b.WriteString(behavioralClosureGrammarHelp)
 	return checkResult{name: name, tier: tierFail, detail: b.String()}
 }
 

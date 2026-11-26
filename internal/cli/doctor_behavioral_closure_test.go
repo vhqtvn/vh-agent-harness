@@ -348,3 +348,140 @@ func TestStripInlineComment(t *testing.T) {
 		}
 	}
 }
+
+// TestAnalyzeBehavioralClosure_UnsupportedShapesStillFail pins that the shapes
+// the grammar help names as unsupported (a JSON object, quoted keys, nested
+// list items, a folded multi-line value) are not silently accepted: their
+// lines are not read as key/value pairs, so the block FAILs. Acceptance
+// semantics are unchanged; this is the "malformed declarations still fail
+// doctor" half of the documented contract.
+func TestAnalyzeBehavioralClosure_UnsupportedShapesStillFail(t *testing.T) {
+	const noVerdict = "behavioral-closure block has no 'verdict:' field"
+	tests := []struct{ name, body, wantReason string }{
+		{"JSON object", "```behavioral-closure\n{\n  \"verdict\": \"proven\",\n  \"path\": \"cmd/app\",\n  \"result\": \"proven\"\n}\n```\n", noVerdict},
+		{"quoted keys", "```behavioral-closure\n\"verdict\": proven\n\"result\": proven\n```\n", noVerdict},
+		{"list items", "```behavioral-closure\n- verdict: proven\n- result: proven\n```\n", noVerdict},
+		{"folded multi-line value leaves its marker", "```behavioral-closure\nverdict: >\n  proven\nresult: proven\n```\n", `unknown verdict ">"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := analyzeBehavioralClosureBlocks(tc.body)
+			if len(got) != 1 {
+				t.Fatalf("expected exactly one reason, got %d (%v)", len(got), got)
+			}
+			if !strings.Contains(got[0], tc.wantReason) {
+				t.Fatalf("reason %q does not name %q", got[0], tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestAnalyzeBehavioralClosure_SeveralIndependentFences pins the documented
+// "one complete crux per fence" form: fences that repeat the same keys are
+// each analysed on their own, so several cruxes in one artifact all pass, and
+// one contradictory fence is reported without affecting its neighbours.
+func TestAnalyzeBehavioralClosure_SeveralIndependentFences(t *testing.T) {
+	fence := func(verdict, result string) string {
+		return "```behavioral-closure\nverdict: " + verdict + "\npath: p\nverifier: v\ncommand: c\nresult: " + result + "\n```\n"
+	}
+	allValid := fence("proven", "proven") + "\nprose between cruxes\n\n" +
+		fence("inconclusive", "not-demonstrable") + fence("failed", "skipped")
+	if got := analyzeBehavioralClosureBlocks(allValid); len(got) != 0 {
+		t.Fatalf("several independent valid fences must all pass, got %v", got)
+	}
+	oneBad := fence("proven", "proven") + fence("proven", "skipped") + fence("failed", "skipped")
+	got := analyzeBehavioralClosureBlocks(oneBad)
+	if len(got) != 1 || !strings.Contains(got[0], `crux result is "skipped"`) {
+		t.Fatalf("exactly the contradictory fence must be reported, got %v", got)
+	}
+}
+
+// TestAnalyzeBehavioralClosure_RepeatedKeyLastWins CHARACTERIZES existing
+// behaviour; it does not endorse it. A repeated key inside one fence
+// overwrites silently, which is why the docs say a repeated key is not a way
+// to declare several cruxes. If this test ever fails, the documented "the last
+// value wins" sentence must change with it.
+func TestAnalyzeBehavioralClosure_RepeatedKeyLastWins(t *testing.T) {
+	if got := analyzeBehavioralClosureBlocks("```behavioral-closure\nverdict: proven\nresult: skipped\nresult: proven\n```\n"); len(got) != 0 {
+		t.Fatalf("the last value (proven) must win: expected no reason, got %v", got)
+	}
+	got := analyzeBehavioralClosureBlocks("```behavioral-closure\nverdict: proven\nresult: proven\nresult: skipped\n```\n")
+	if len(got) != 1 {
+		t.Fatalf("the last value (skipped) must win: expected one reason, got %v", got)
+	}
+}
+
+// TestAnalyzeBehavioralClosure_DocumentedLineSemantics pins two grammar rules
+// the closeout template states: lines of another shape inside an otherwise
+// valid fence (prose, a list item, a blank line) are ignored rather than
+// read as pairs, and keys are matched case-insensitively.
+func TestAnalyzeBehavioralClosure_DocumentedLineSemantics(t *testing.T) {
+	t.Run("stray lines inside a valid fence are ignored", func(t *testing.T) {
+		body := "```behavioral-closure\n" +
+			"verdict: proven\n" +
+			"\n" +
+			"a stray prose line\n" +
+			"- a list item\n" +
+			"result: proven\n" +
+			"```\n"
+		if got := analyzeBehavioralClosureBlocks(body); len(got) != 0 {
+			t.Fatalf("stray lines must be ignored: expected no reason, got %v", got)
+		}
+	})
+	t.Run("keys are case-insensitive", func(t *testing.T) {
+		body := "```behavioral-closure\nVerdict: proven\nRESULT: proven\n```\n"
+		if got := analyzeBehavioralClosureBlocks(body); len(got) != 0 {
+			t.Fatalf("case-varied keys must be read: expected no reason, got %v", got)
+		}
+	})
+}
+
+// TestBehavioralClosureTemplateExampleIsAccepted loads the shipped closeout
+// template and runs the parser over the WHOLE file, so every
+// ```behavioral-closure block the template shows (the canonical example with
+// its inline comments) is accepted by the same gate that reads real
+// declarations.
+func TestBehavioralClosureTemplateExampleIsAccepted(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "templates", "core", "docs", "coordination", "CLOSEOUT_TEMPLATE.md"))
+	if err != nil {
+		t.Fatalf("read closeout template: %v", err)
+	}
+	if len(behavioralClosureRe.FindAllStringSubmatch(string(raw), -1)) == 0 {
+		t.Fatalf("the closeout template no longer shows a ```behavioral-closure block")
+	}
+	if got := analyzeBehavioralClosureBlocks(string(raw)); len(got) != 0 {
+		t.Fatalf("every block shown by the template must be accepted, got %v", got)
+	}
+}
+
+// TestCheckBehavioralClosureFailDetailEmitsAValidExample pins the FAIL detail
+// contract: the detail names the flat grammar, says which shapes are not read,
+// points at the closeout template, and carries a valid example that the parser
+// itself accepts, so an author can copy the example straight out of the
+// failure.
+func TestCheckBehavioralClosureFailDetailEmitsAValidExample(t *testing.T) {
+	dir := t.TempDir()
+	writeCloseoutArtifact(t, dir, "docs/checkpoints/2026-11-26-slice.md",
+		"# Closeout\n\n```behavioral-closure\n{\n  \"verdict\": \"proven\",\n  \"result\": \"proven\"\n}\n```\n")
+	r := checkBehavioralClosure(dir)
+	if r.tier != tierFail {
+		t.Fatalf("a JSON-shaped declaration must still FAIL, got tier %s (detail: %s)", r.tier, r.detail)
+	}
+	for _, want := range []string{
+		"has no 'verdict:' field",
+		"flat `key: value` lines",
+		"NOT supported",
+		"docs/coordination/CLOSEOUT_TEMPLATE.md",
+	} {
+		if !strings.Contains(r.detail, want) {
+			t.Errorf("FAIL detail does not contain %q", want)
+		}
+	}
+	blocks := behavioralClosureRe.FindAllStringSubmatch(r.detail, -1)
+	if len(blocks) != 1 {
+		t.Fatalf("the FAIL detail must carry exactly one example fence, got %d", len(blocks))
+	}
+	if got := analyzeBehavioralClosureBlocks(blocks[0][0]); len(got) != 0 {
+		t.Fatalf("the example emitted in the FAIL detail must be accepted by the parser, got %v", got)
+	}
+}

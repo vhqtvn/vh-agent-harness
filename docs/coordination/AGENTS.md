@@ -40,4 +40,5 @@ These rules apply to `docs/coordination/` and its descendants.
   same slice
 - when a rule here changes reusable review or coordination guidance, update the
   matching `.github/instructions/` or `.github/prompts/` mirror in the same
-  slice
+  slice when the repo keeps those optional mirrors; the templates in this
+  directory always ship and are the canonical source

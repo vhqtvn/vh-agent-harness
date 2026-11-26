@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -359,4 +360,108 @@ func TestComplexityDispositionsReconcile_SeedOnly(t *testing.T) {
 	if res2.Outcome != OutcomeNoop {
 		t.Fatalf("present: expected Noop, got %s", res2.Outcome)
 	}
+}
+
+// documentedDispositionsGuide is the shipped coordination guide that publishes
+// the complexity-dispositions examples. The test reads the TEMPLATE copy: those
+// are the bytes adopters receive, and the guide is never rendered differently
+// for the examples.
+const documentedDispositionsGuide = "../../templates/core/docs/coordination/README.md"
+
+// extractFencedExample returns the body of the first fenced ```yaml block that
+// follows marker in doc. It fails the test when the marker or the fence is
+// missing, so a renamed marker cannot silently turn the example check into a
+// no-op.
+func extractFencedExample(t *testing.T, doc, marker string) string {
+	t.Helper()
+	at := strings.Index(doc, marker)
+	if at < 0 {
+		t.Fatalf("marker %q not found in the guide", marker)
+	}
+	rest := doc[at+len(marker):]
+	const open = "```yaml\n"
+	start := strings.Index(rest, open)
+	if start < 0 {
+		t.Fatalf("no ```yaml fence after marker %q", marker)
+	}
+	body := rest[start+len(open):]
+	end := strings.Index(body, "\n```")
+	if end < 0 {
+		t.Fatalf("unterminated fence after marker %q", marker)
+	}
+	return body[:end+1]
+}
+
+// The guide publishes both disposition variants as complete files. Each must
+// load through the schema loader without errors: a documented example the
+// loader rejects would teach the wrong shape.
+func TestComplexityDispositionsValidate_DocumentedExamples(t *testing.T) {
+	raw, err := os.ReadFile(documentedDispositionsGuide)
+	if err != nil {
+		t.Fatalf("read guide: %v", err)
+	}
+	for _, tc := range []struct{ marker, decision string }{
+		{"<!-- example: complexity-dispositions accept-as-cohesive -->", "accept-as-cohesive"},
+		{"<!-- example: complexity-dispositions split-defer -->", "split-defer"},
+	} {
+		t.Run(tc.decision, func(t *testing.T) {
+			block := extractFencedExample(t, string(raw), tc.marker)
+			if !strings.Contains(block, "decision: "+tc.decision+"\n") {
+				t.Fatalf("example after %q does not carry decision %q:\n%s", tc.marker, tc.decision, block)
+			}
+			if errs := (ComplexityDispositions{}).Validate([]byte(block)); len(errs) != 0 {
+				t.Fatalf("documented %s example rejected: %+v", tc.decision, errs)
+			}
+		})
+	}
+}
+
+// Pins the key handling the guide documents: an unknown TOP-LEVEL key is
+// rejected and named; an unknown key nested inside an entry is ignored
+// silently, so a misspelled nested field surfaces only as the required field
+// it stood for going missing. Validation behaviour itself is not changed here.
+func TestComplexityDispositionsValidate_DocumentedKeyHandling(t *testing.T) {
+	cohesive := func(responsibilityKey, extra string) string {
+		return `version: 1
+dispositions:
+  - disposition_id: D-001
+    logical_artifact: "a"
+    paths: ["a.go"]
+    decision: accept-as-cohesive
+` + extra + `    signal:
+      metric_kind: file_loc
+      observations:
+        - path: "a.go"
+    accept_rationale:
+      ` + responsibilityKey + `: r
+      organizing_spine: r
+      cohesion_evidence: r
+      internal_boundaries: r
+      extraction_tradeoff: r
+      verification_seams: r
+      reconsider_trigger: r
+`
+	}
+
+	t.Run("unknown top-level key is rejected and named", func(t *testing.T) {
+		errs := (ComplexityDispositions{}).Validate([]byte("version: 1\nrogue: 1\ndispositions: []\n"))
+		if len(errs) != 1 || errs[0].Field != "rogue" {
+			t.Fatalf("expected exactly one error on field \"rogue\", got %+v", errs)
+		}
+	})
+
+	t.Run("unknown nested key is ignored", func(t *testing.T) {
+		errs := (ComplexityDispositions{}).Validate([]byte(cohesive("responsibility", "    unknown_note: ignored\n")))
+		if len(errs) != 0 {
+			t.Fatalf("a nested unknown key must be ignored, got %+v", errs)
+		}
+	})
+
+	t.Run("misspelled nested required field fails as required", func(t *testing.T) {
+		errs := (ComplexityDispositions{}).Validate([]byte(cohesive("responsibilit", "")))
+		if len(errs) != 1 || errs[0].Field != "dispositions[0].accept_rationale.responsibility" ||
+			errs[0].Message != "is required (non-empty)" {
+			t.Fatalf("expected the real field to be reported as required, got %+v", errs)
+		}
+	})
 }

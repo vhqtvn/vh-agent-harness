@@ -12,16 +12,16 @@ Use this for repo-local non-GPU shell work that may outlive one shell call or on
 
 1. Prefer a session alias (`/session-start <alias>`), or pass `--session <alias>`.
 2. Launch detached via helper:
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py launch --job <name> -- <command ...>`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py launch --job <name> -- <command ...>`
 3. Poll status/logs with short calls:
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py status --job <name> --lines 40`
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py logs --job <name> --lines 80`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py status --job <name> --lines 40`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py logs --job <name> --lines 80`
 4. Stop explicitly when needed:
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py stop --job <name> --force`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py stop --job <name> --force`
 5. Recover after compaction/session loss:
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py list`
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py status --job-dir tmp/agent-runs/<alias>/bg-jobs/<name>`
-   - `vh-agent-harness exec python .opencode/skills/bgshell-job/scripts/bgshell_job.py resume --job-dir tmp/agent-runs/<alias>/bg-jobs/<name>`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py list`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py status --job-dir tmp/agent-runs/<alias>/bg-jobs/<name>`
+   - `vh-agent-harness exec python3 .opencode/skills/bgshell-job/scripts/bgshell_job.py resume --job-dir tmp/agent-runs/<alias>/bg-jobs/<name>`
 
 ## Helper behavior
 

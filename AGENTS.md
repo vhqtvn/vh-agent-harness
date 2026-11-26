@@ -203,7 +203,10 @@ closeout, declare a **crux**: the path, the verifier, the command, and whether
 that path was actually exercised. The declaration is a fenced
 `behavioral-closure` token carrying `verdict` (proven | inconclusive | failed |
 abandoned) and `result` (proven | skipped | not-demonstrable, the crux
-outcome).
+outcome). A fence carries ONE complete crux as flat `key: value` lines;
+declare several cruxes as several independent fences (the same keys may repeat
+across fences). The grammar, a valid example, and the unsupported shapes are
+specified in `docs/coordination/CLOSEOUT_TEMPLATE.md`.
 
 - The consistency rule: `verdict: proven` is honest only when `result: proven`
   (the load-bearing path was demonstrated). Otherwise the verdict MUST be
@@ -233,8 +236,9 @@ outcome).
   (NOT `proven`) → `verdict: inconclusive`. The honest authoring workflow
   routes such a crux to defer rather than `completed` — an honesty requirement
   enforced by author + reviewer, NOT a mechanical refusal at the
-  `saveCoordinationTaskCloseout` transition (which parses `rewrite-parity`
-  only, never `behavioral-closure`). `vh-agent-harness doctor` separately
+  `saveCoordinationTaskCloseout` transition (which checks the decision record
+  on every closeout and the opt-in `rewrite-parity` contract, never
+  `behavioral-closure`). `vh-agent-harness doctor` separately
   audits saved declarations for internal consistency and marks the repo
   UNHEALTHY on inconsistent ones (FAIL → non-zero exit → blocks release G0c).
   Never record the infeasibility as silent prose, and never claim `proven` for
@@ -253,10 +257,18 @@ outcome).
   distinguish "committed and landed" from "committed and reverted/reset": `git
   show` succeeds for an orphaned or reflog-only commit, so it passes throughout
   a window in which the "promoted to canon / landed" claim is false. (doctor
-  check #24 `closeout-reach` reconciles the closeout ledger against branch
-  reachability directly, so a defective land-verifier is also caught by the
-  better mechanism — but the declared crux command must still be a
-  reachability form.)
+  check #24 `closeout-reach` cross-references the closeout ledger against
+  branch reachability directly, so a defective land-verifier is also caught by
+  the better mechanism — but the declared crux command must still be a
+  reachability form.) When that check WARNs that a committed ledger entry is
+  no longer reachable, one possible cause is a rebase or another history
+  rewrite that landed the same work under a NEW SHA: the ledger keeps the SHA
+  the gate recorded, and content equivalence is not reachability. No harness
+  command edits or removes a specific ledger entry (doctor is read-only; the
+  gate appends entries and trims the oldest ones only at its size cap).
+  Confirm whether the work landed under another SHA; if it did not, re-land it
+  through the gated-commit route, which records a new entry. Do not delete
+  ledger entries to silence the warning.
 
 - **Interaction-reachability receipt (interaction-touching changes):** a
   behavior change that touches a **user-interaction path** — a codepath whose
@@ -476,7 +488,7 @@ When making changes:
 - Prefer the standard command templates under `.opencode/commands/` when they fit the task: `coordination`, `harness`, `write-task`, `research`, `solution-brief`, `task-ready`, `task-update`, `task-repair`, `task-list`, `task-open`, `resume-task`, `task-closeout`, `task-delete`, `task-review`, `skill-propose`, `repo-map`, `read-files`, `draft-plan`, `approve-plan`, `plan-save`, `plans`, `adopt-plan`, `implement`, `implement-goal`, `workstream-start`, `workstream-open`, `workstream-update`, `workstream-clear`, `backlog-cleanup`, `docs-sync`, `ship-review`, and `commit-review`.
 - Commit gate rule for every agent/session: before any `git commit` attempt, run `commit-reviewer` (typically via `/commit-review`) on the exact slice, read the reviewer response, and stop when it returns blocked/split guidance. (Where `core/gated-commit` is not selected there is no commit route at all — see `.opencode/docs/git-execution-routing.md` → "Capability condition".)
 - **Escape hatch:** If the gated-commit mechanism locks up, the operator can bypass it: `rm -rf .git/commit-gate.lock/ && git reset --mixed` clears the lock and index, then `git add <paths>` stages the deliberate slice, then `SKIP_COMMIT_GATE=1 git commit ...` commits exactly what was staged — the gate never stages implicitly, and an empty index is refused with guidance (stage explicit paths, then retry). This is operator-only — agents must never use this path.
-- When using `/commit-review`, always provide a `Feature summary` and `Exact file list`. Prefer naming the `Primary lane` and any relevant repo rules/docs up front. If the review intentionally spans more than 8 files, include `File-cap override` with a short reason. Use `docs/coordination/PROMPT_TEMPLATE.md` or `.github/prompts/commit-review.prompt.md` for the repo-standard request shape.
+- When using `/commit-review`, always provide a `Feature summary` and `Exact file list`. Prefer naming the `Primary lane` and any relevant repo rules/docs up front. If the review intentionally spans more than 8 files, include `File-cap override` with a short reason. Use `docs/coordination/PROMPT_TEMPLATE.md` for the repo-standard request shape (or `.github/prompts/commit-review.prompt.md` when the repo keeps that mirror).
 - Prefer the session-memory commands when the task is long-lived or artifact-heavy: `session-start`, `task-contract-save`, `task-contract-open`, `checkpoint-save`, `checkpoint-open`, `handoff-save`, and `job-cleanup`.
 - For the local coordinator workflow, keep the split strict:
   - `/coordination` for read-only routing and task-mode advice
@@ -690,8 +702,9 @@ The canonical lifecycle is documented in
   DEFER finding is captured to `.local/` only after passing the intake bar, and
   is curated later; it is not transcribed into `backlog.md` in the same slice.
 - **DEFER/follow-up triage:** when deciding a candidate's disposition at
-  card-creation (resolve-now vs. drive-to-verdict vs. defer-with-trigger), the
-  `resolve-first` skill is the front-gate classifier for that triage.
+  card-creation, the `resolve-first` skill is the front-gate classifier for
+  that triage; it defines the disposition set, which this overview does not
+  restate.
 
 ### Skill-authoring proposal intake (model-originated candidate transport)
 

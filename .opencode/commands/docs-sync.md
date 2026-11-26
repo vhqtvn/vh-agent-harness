@@ -14,9 +14,7 @@ Check and update as needed:
 - docs/coordination/
 - docs/ai/delivery-rules.md
 - AGENTS.md
-- .github/copilot-instructions.md
-- .github/instructions/
-- .github/prompts/
+- the optional GitHub/Copilot mirrors, when the repo keeps them: `.github/copilot-instructions.md`, `.github/instructions/`, `.github/prompts/` (the harness ships none of these; `docs/coordination/` always ships and is the canonical source)
 
 Rules:
 - consult `docs/ai/codebase-operational-primitives.md` (when one exists) for canonical paths, helper functions, container names, env conventions, and API response shapes before acting — do not chase or fail when it is absent, and do not rediscover these from scratch when it is present.
@@ -27,7 +25,8 @@ Rules:
 - durable milestone snapshots belong in docs/checkpoints/
 - do not put run-specific benchmark logs into docs/ai/
 - keep `.github/instructions/` and `.github/prompts/` aligned with the durable
-  coordination and review surfaces they mirror
+  coordination and review surfaces they mirror (`docs/coordination/`), when
+  the repo keeps those mirrors
 - if docs mention repo-local skills, keep detailed workflow logic in `.opencode/skills/` and promote only the durable operator guidance humans need to remember
 - record changed files and verification notes when moving work to done
 - if blocked, record the exact blocker and next decision needed

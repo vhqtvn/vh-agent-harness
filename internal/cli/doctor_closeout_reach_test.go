@@ -119,6 +119,67 @@ func TestCheckCloseoutReach_Unit(t *testing.T) {
 		if !strings.Contains(r.detail, "orphaned") && !strings.Contains(r.detail, "NOT reachable") {
 			t.Errorf("dir-1 WARN detail should explain reachability; got %q", r.detail)
 		}
+		// The detail must explain one possible cause and the sanctioned response
+		// without naming a ledger-editing command (none exists) or suggesting
+		// that entries be deleted. The ledger statement must be exact about what
+		// does write the ledger: the gate appends and trims only at its size cap.
+		for _, want := range []string{"rebase", "NEW SHA", "content equivalence is not reachability", "gated-commit route", "No harness command edits or removes a specific ledger entry", "only at its size cap", "do not delete ledger entries"} {
+			if !strings.Contains(r.detail, want) {
+				t.Errorf("dir-1 WARN detail should explain %q; got %q", want, r.detail)
+			}
+		}
+		for _, unwanted := range []string{"reconcile the ledger", "delete the entry", "edit the ledger", "Usual cause:"} {
+			if strings.Contains(r.detail, unwanted) {
+				t.Errorf("dir-1 WARN detail must not suggest %q; got %q", unwanted, r.detail)
+			}
+		}
+	})
+
+	// A new-SHA case: the ledgered work was rebased (or cherry-picked) and
+	// re-landed under a NEW SHA with identical content. The ledger still
+	// names the old SHA, so the check WARNs — content equivalence is not
+	// reachability — and the detail names the rebase as one possible cause.
+	t.Run("rebased_work_under_a_new_SHA_WARN_names_the_cause", func(t *testing.T) {
+		dir, commit := reachRepo(t)
+		c0 := commit("root")
+		ledgered := commit("gated work the gate recorded")
+		seedReachLedger(t, dir, []string{ledgered})
+		resetTo(t, dir, c0)
+		if out, err := exec.Command("git", "-C", dir, "cherry-pick", ledgered).CombinedOutput(); err != nil {
+			t.Fatalf("git cherry-pick %s: %v\n%s", ledgered, err, out)
+		}
+		// A cherry-pick onto the identical parent with identical metadata
+		// reproduces the SAME SHA. A real rebase always changes committer
+		// metadata; amend the message to stand in for that so the work
+		// genuinely re-lands under a new SHA.
+		if out, err := exec.Command("git", "-C", dir, "commit", "-q", "--amend", "-m", "gated work the gate recorded (re-landed)").CombinedOutput(); err != nil {
+			t.Fatalf("git commit --amend: %v\n%s", err, out)
+		}
+		gitOut := func(args ...string) string {
+			t.Helper()
+			out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+			if err != nil {
+				t.Fatalf("git %v: %v", args, err)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		relaunched := gitOut("rev-parse", "HEAD")
+		if relaunched == ledgered {
+			t.Fatalf("fixture did not produce a new SHA: %s", relaunched)
+		}
+		if treeOld, treeNew := gitOut("rev-parse", ledgered+"^{tree}"), gitOut("rev-parse", relaunched+"^{tree}"); treeOld != treeNew {
+			t.Fatalf("fixture: expected identical content under the new SHA, trees %s vs %s", treeOld, treeNew)
+		}
+		r := checkCloseoutReach(dir)
+		if r.tier != tierWarn {
+			t.Fatalf("rebased work: tier = %q, want WARN (content equivalence is not reachability); detail=%q", r.tier, r.detail)
+		}
+		if !strings.Contains(r.detail, closeoutReachShortID(ledgered)) {
+			t.Errorf("rebased work: WARN detail should name the ledgered (old) short SHA %s; got %q", closeoutReachShortID(ledgered), r.detail)
+		}
+		if !strings.Contains(r.detail, "rebase") || !strings.Contains(r.detail, "NEW SHA") {
+			t.Errorf("rebased work: WARN detail should name the rebase cause; got %q", r.detail)
+		}
 	})
 
 	t.Run("reachable_committed_no_WARN", func(t *testing.T) {

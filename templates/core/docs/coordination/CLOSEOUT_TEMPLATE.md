@@ -32,6 +32,21 @@ result: proven               # proven | skipped | not-demonstrable (the crux out
 
 - `verdict: proven` is honest only when the crux `result: proven`. Otherwise the
   verdict MUST be inconclusive, failed, or abandoned.
+- Grammar: a fence holds flat `key: value` lines — an unquoted single-word key,
+  a colon, a single-line value. A trailing ` # …` comment is ignored; keys are
+  matched case-insensitively. Other lines (blank, prose, list items) are
+  ignored. One fence carries ONE complete crux. Declare several cruxes as
+  several independent fences that repeat the same keys: each fence is checked
+  on its own, and repetition is fine. Inside one fence a repeated key
+  overwrites silently (the last value wins) — that is not a way to declare
+  several cruxes. JSON objects, quoted keys, and nested lists are NOT
+  supported: their lines are not read as key/value pairs. A block with no
+  readable `verdict:` line — a JSON-shaped block has none — reports `has no
+  'verdict:' field` and FAILs doctor; stray lines of another shape inside an
+  otherwise valid fence are simply ignored. A folded multi-line value (`>` or
+  `|`) is not supported either: the marker itself becomes the value.
+  `vh-agent-harness doctor` scans `.local/coordinator/reports/**/*.md` and
+  `docs/checkpoints/**/*.md` (both directories are walked recursively).
 - The declaration is a declaration, not a proof: a consistent token does not
   prove the path executed — that needs the repo-specific live verification.
 - Verifier-infeasible: when the verified seam cannot observe the load-bearing
@@ -40,7 +55,8 @@ result: proven               # proven | skipped | not-demonstrable (the crux out
   `verdict: inconclusive`. The honest authoring workflow routes such a crux to
   defer rather than `completed` — an honesty requirement enforced by author +
   reviewer, NOT a mechanical refusal at the `saveCoordinationTaskCloseout`
-  transition (which parses `rewrite-parity` only, never `behavioral-closure`).
+  transition (which checks the decision record on every closeout and the
+  opt-in `rewrite-parity` contract, never `behavioral-closure`).
   `vh-agent-harness doctor` separately audits saved declarations for internal
   consistency and marks the repo UNHEALTHY on inconsistent ones (FAIL →
   non-zero exit → blocks release G0c). Never record the infeasibility as silent
@@ -98,8 +114,9 @@ result: proven               # proven | skipped | not-demonstrable (the crux out
     with `result: proven`. This is structural enforcement, NOT advisory — a
     doctor FAIL blocks release and flags the repo UNHEALTHY. (The
     closeout-transition gate `saveCoordinationTaskCloseout` does NOT parse
-    `behavioral-closure`; it enforces only the opt-in `rewrite-parity` Stage-2
-    contract. The behavioral-closure honesty model — including the
+    `behavioral-closure`; it enforces the decision record, which is required
+    on every closeout, and the opt-in `rewrite-parity` Stage-2 contract. The
+    behavioral-closure honesty model — including the
     interaction-reachability receipt — lives entirely in the doctor audit.)
   - When no verified seam can observe the outcome in the real environment →
     `result: not-demonstrable` → `verdict: inconclusive` → the doctor check

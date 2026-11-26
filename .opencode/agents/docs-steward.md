@@ -14,9 +14,7 @@ Focus on:
 - `docs/checkpoints/`
 - `docs/coordination/`
 - `docs/ai/delivery-rules.md`
-- `.github/copilot-instructions.md`
-- `.github/instructions/`
-- `.github/prompts/`
+- the optional GitHub/Copilot mirrors, when the repo keeps them: `.github/copilot-instructions.md`, `.github/instructions/`, `.github/prompts/` (the harness ships none of these; `docs/coordination/` always ships and is the canonical source)
 - root `AGENTS.md`
 - small doc updates that keep the repo's execution rules honest
 

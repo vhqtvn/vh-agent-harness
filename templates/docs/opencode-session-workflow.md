@@ -98,7 +98,7 @@ belongs in a worker session.
 4. if the task is still in coordinator-side refinement, keep it as `draft`
 5. use `/task-ready <id>` once the task has a real file scope, success criteria, and validation plan
 6. use `/task-update <id>` when the task metadata should change without moving lifecycle state; keep broad edits in `draft|ready`, owner-only updates in `working`, and narrow follow-up fields in `reported|blocked`
-7. if a research task card is incomplete but should keep its current lifecycle state, use `/task-repair <id>`
+7. repair a card with `/task-repair <id>` when it should keep its current lifecycle state: the command routes on what the card is — an incomplete research card's missing contract fields, a degraded card's enum core fields (restore-only, guarded status restoration), or the release staging of one healthy errata-class card
 8. open a fresh execution session and run `/resume-task <id>`
 9. if the task is already `working` under another session alias, continue from that same alias unless you explicitly intend a takeover
 10. do the work in that execution session

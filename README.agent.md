@@ -1693,11 +1693,18 @@ export default function transform({ context }) {
   it SKIPs cleanly when there is no ledger or fewer than N closeouts (consumers
   and fresh checkouts see nothing), and never changes doctor's exit code (WARN
   only — doctor INFORMs; the coordinator reads, never acts). The
-  `closeout-reach` check reconciles the same closeout ledger against branch
-  REACHABILITY in both directions: (dir-1, WARN) a committed entry whose
-  `post_commit_head` is NOT reachable from any branch (orphaned — the operator
-  `git reset` escape hatch moved the branch away after the gate recorded the
-  commit; the object may still exist but no branch tip reaches it); (dir-2,
+  `closeout-reach` check cross-references the same closeout ledger against
+  branch REACHABILITY in both directions: (dir-1, WARN) a committed entry whose
+  `post_commit_head` is NOT reachable from any branch (orphaned — one possible
+  cause is a rebase or another history rewrite that landed the same work
+  under a NEW SHA, because the ledger keeps the SHA the gate recorded and
+  content equivalence is not reachability; other causes are the operator
+  `git reset` escape hatch and a garbage-collected commit. No harness command
+  edits or removes a specific ledger entry (doctor is read-only; the gate
+  appends entries and trims the oldest ones only at its size cap): confirm
+  whether the work landed under another SHA and, if it did not, re-land it
+  through the gated-commit route; never delete ledger entries to silence the
+  WARN); (dir-2,
   INFO/advisory) a commit reachable on the current branch with NO ledger entry
   (work that landed unrecorded — e.g. a cherry-pick through the escape hatch;
   indistinguishable from a review bypass). Reachability — NOT object existence —
@@ -1734,7 +1741,15 @@ export default function transform({ context }) {
   (`.local/coordinator/reports` or `docs/checkpoints`) carries a
   `behavioral-closure` declaration that is internally inconsistent —
   specifically a `verdict: proven` claimed WITHOUT a proven crux `result:` —
-  and is fail-closed on unknown/malformed declarations; an absent token PASSES
+  and is fail-closed on unknown/malformed declarations (a JSON object or
+  quoted keys are not read, so such a block has no `verdict:` field; the FAIL
+  detail names the flat grammar, the unsupported shapes, and a valid example —
+  one complete crux per fence, several cruxes as several independent fences;
+   the grammar lives in `docs/coordination/CLOSEOUT_TEMPLATE.md`. The FAIL
+   detail carries a valid example fence, so do not paste doctor FAIL output
+   verbatim into a scanned artifact: the pasted example would read as a
+  `proven` declaration nobody authored); an absent
+  token PASSES
   (the pilot does not force adoption, so pre-pilot closeouts stay HEALTHY).
   When the author declares `interaction_touching: true`, the check additionally
   requires the six `interaction_*` receipt fields (`interaction_action`,
@@ -1792,9 +1807,14 @@ export default function transform({ context }) {
   NEVER returns FAIL — complexity signals INFORM; they do not gate. The check
   SKIPs when the policy is absent or disabled, PASSES when no file is
   nominated, and WARNs when candidates exist. A malformed policy WARNs too
-  (the armed-schema owns the FAIL). The blank
-  `complexity-dispositions.yml` is validated structurally without taking update
-  ownership. This is the staged advisory hybrid: complexity is advisory
+  (the armed-schema owns the FAIL). The project-owned
+  `.opencode/repo-configs/complexity-dispositions.yml` (seeded blank once,
+  never overwritten by `update`) is validated structurally by `armed-schema`
+  when present; this check does not read it, so an entry never changes the
+  candidate count or silences the WARN. Both variants and the
+  root-versus-nested unknown-key behaviour are documented with validated
+  examples in `docs/coordination/README.md` → "Complexity dispositions". This
+  is the staged advisory hybrid: complexity is advisory
   evidence, never transition authority.
   `vh-agent-harness diff` shows drift vs. the corpus.
 - **Machine-readable doctor:** `vh-agent-harness doctor --json` replaces the

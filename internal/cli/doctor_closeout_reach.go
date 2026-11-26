@@ -189,8 +189,16 @@ func checkCloseoutReach(target string) checkResult {
 	// ---- tier + detail ----
 	switch {
 	case len(unreachable) > 0:
+		// The detail explains one possible cause (a rebase or another history
+		// rewrite landing the same work under a new SHA) and the sanctioned
+		// response. It deliberately names no ledger-editing command: none
+		// exists, and deleting entries to silence the warning would destroy the
+		// gate's record. The ledger statement is exact about what does write the
+		// ledger: the gate appends entries and trims the oldest ones only when the
+		// record count exceeds its size cap. WARN stays a visibility tier; this
+		// check never FAILs.
 		detail := fmt.Sprintf(
-			"%s reference(s) a post_commit_head NOT reachable from any branch (orphaned): %s — recorded by the gate but no longer on a branch tip (operator git reset escape hatch, or gc'd); reconcile the ledger or re-land the commit(s)",
+			"%s reference(s) a post_commit_head NOT reachable from any branch (orphaned): %s — the commit-gate recorded this SHA, but no branch reaches it now. One possible cause: a rebase or another history rewrite landed the same work under a NEW SHA (the ledger keeps the SHA the gate recorded, and content equivalence is not reachability); other causes: the operator git reset escape hatch, or a garbage-collected commit. No harness command edits or removes a specific ledger entry: doctor is read-only, and the gate appends entries and trims the oldest ones only at its size cap. Check whether the work landed under another SHA (git log --branches --oneline); if it did not, re-land it through the gated-commit route, which records a new, reachable entry. The old entry stays until the gate's size cap rolls it off; do not delete ledger entries to silence this warning",
 			pluralEntry(len(unreachable)), joinShortSHAs(unreachable))
 		if len(unledgered) > 0 {
 			detail += fmt.Sprintf(

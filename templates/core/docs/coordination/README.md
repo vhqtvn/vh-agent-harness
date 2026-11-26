@@ -54,7 +54,14 @@ converge on correctness without blocking edits:
    only; never a commit hook; never blocking). Read-only roles
    (`researcher`, `worker-read-only`) run it via the contained
    `vh-agent-harness defer-triggers` wrapper (strict sandbox, no args); `build`
-   and interactive operator use may run the bare `node …` form directly.
+   and interactive operator use may run the bare `node …` form directly. The
+   bare form's full invocation contract is its `--help` text
+    (`node .opencode/scripts/check-defer-triggers.mjs --help`). An invalid
+    invocation — an unknown option or mode, a missing value, a repeated
+    value-taking option, or a release-only option outside release mode — is a
+    usage error: a diagnostic on stderr and exit 64, with nothing evaluated.
+    A valid run in the default promoter mode is unchanged and never blocking;
+    the release-mode classifications and exit codes are documented in `--help`.
 
 The **promoter** curates candidates, batch-promotes a cycle's consolidated
 status transitions (normalize + archive), and runs the narrow
@@ -177,7 +184,8 @@ Use:
    not every worker. DEFER/p2 candidates are curated into the backlog by the
    promoter only after trigger + Definition of Ready.
 9. When a coordination change alters durable operating rules, update the
-   matching OpenCode or GitHub instruction surface in the same slice.
+   matching OpenCode surface in the same slice, and the GitHub mirror in the
+   same slice when the repo keeps one (see Tool Mirrors).
 
 ## Tool Mirrors
 
@@ -189,8 +197,93 @@ invoke it:
 | OpenCode commands | `.opencode/commands/` | Native repo workflows such as `/coordination`, `/write-task`, `/research`, `/solution-brief`, `/task-ready`, `/task-update`, `/task-repair`, `/task-list`, `/resume-task`, `/task-delete`, and `/commit-review`. |
 | OpenCode primary agents | `opencode.jsonc`, `.opencode/agents/` | Direct chat modes such as `build`, `plan`, and the read-only `coordination` entrypoint. |
 | OpenCode subagents | `.opencode/agents/` | Delegated specialists such as `project-coordinator`, `researcher`, `debate`, `commit-message`, `commit-reviewer`, and `ship-review`. |
-| Copilot path instructions | `.github/instructions/` | File-scoped GitHub/Copilot guidance that mirrors boundary-specific review rules. |
-| Copilot prompt files | `.github/prompts/` | Reusable IDE prompt entrypoints for coordination and file-list review. |
+| Copilot path instructions (when present) | `.github/instructions/` | File-scoped GitHub/Copilot guidance that mirrors boundary-specific review rules. |
+| Copilot prompt files (when present) | `.github/prompts/` | Reusable IDE prompt entrypoints for coordination and file-list review. |
+
+The GitHub/Copilot mirrors are optional. The harness ships no `.github/` tree:
+those directories exist only where the repo's operator maintains them, so
+"update the mirror" applies only when they are present. The coordination
+templates that always ship are the files in `docs/coordination/` —
+`PROMPT_TEMPLATE.md`, `HANDOFF_TEMPLATE.md`, `CLOSEOUT_TEMPLATE.md`, and
+`REPORT_ENVELOPES.md`. Point at them instead of copying their content into
+another surface.
+
+## Complexity dispositions (advisory record)
+
+`vh-agent-harness doctor` nominates large source files as complexity
+candidates (`complexity-advisory`, a WARN). A nomination is advisory only. When
+a nominated file is large by design, or when the split is deliberately
+deferred, record that decision in
+`.opencode/repo-configs/complexity-dispositions.yml`.
+
+What the record does and does not do:
+
+- **It is a record, not a control.** An entry never changes the candidate
+  count and never silences the `complexity-advisory` WARN: doctor does not
+  read this file when it nominates candidates. An entry explains a nomination
+  to the next reader; it authorizes no transition.
+- **Who validates it.** The file is project-owned: it is seeded blank once
+  (`version: 1` and an empty `dispositions:` list) and `update` never
+  overwrites it. Doctor's `armed-schema` check lints it when it is present. A
+  present-but-invalid file FAILS doctor; the blank seed is valid; an absent
+  file is not reported.
+- **Shape.** `version` must be `1`. Each entry under `dispositions` carries a
+  unique `disposition_id`, a `logical_artifact`, `paths` (repo-relative,
+  forward slashes), a `decision` (`accept-as-cohesive` or `split-defer`), a
+  `signal` whose observed paths must occur in `paths`, and exactly one of
+  `accept_rationale` or `defer_link` — the rationale for `accept-as-cohesive`,
+  the link for `split-defer`.
+- **Root versus nested unknown keys.** An unknown key at the TOP level of the
+  file is rejected, and the error names it. A key nested inside an entry that
+  the schema does not know is ignored silently: a misspelled nested field is
+  dropped, and the required field it stood for then fails as "is required
+  (non-empty)". When a required field is reported missing, check its spelling
+  against the examples before adding a second field.
+
+Both variants, as complete files:
+
+<!-- example: complexity-dispositions accept-as-cohesive -->
+```yaml
+version: 1
+dispositions:
+  - disposition_id: totals-cohesive
+    logical_artifact: "order totals"
+    paths:
+      - "src/checkout/totals.go"
+    decision: accept-as-cohesive
+    signal:
+      metric_kind: file_loc
+      observations:
+        - path: "src/checkout/totals.go"
+    accept_rationale:
+      responsibility: "order totals from priced line items"
+      organizing_spine: "the staged total pipeline: subtotal, discounts, tax"
+      cohesion_evidence: "every function reads the same running-total state"
+      internal_boundaries: "pure calculations, no I/O, one public entry point"
+      extraction_tradeoff: "splitting by stage exposes intermediate state across files"
+      verification_seams: "table-driven tests per stage through the public entry point"
+      reconsider_trigger: "a second caller needs one stage in isolation"
+```
+
+<!-- example: complexity-dispositions split-defer -->
+```yaml
+version: 1
+dispositions:
+  - disposition_id: report-builder-split-deferred
+    logical_artifact: "report builder"
+    paths:
+      - "src/reporting/builder.go"
+    decision: split-defer
+    signal:
+      metric_kind: function_loc
+      observations:
+        - path: "src/reporting/builder.go"
+    defer_link:
+      task_id: "<follow-up task id>"
+      target_boundary: "src/reporting/render"
+      trigger: "the next feature that adds a report format"
+      validation_plan: "go test ./src/reporting/... and the golden report fixtures"
+```
 
 ## Review roles
 
@@ -242,8 +335,12 @@ execution notes in the coordinator context.
 6. Use `/task-update <id>` when the card metadata should change without moving
    lifecycle state, but keep broad contract edits in `draft|ready`, owner-only
    edits in `working`, and narrow follow-up edits in `reported|blocked`.
-7. If a research task card is incomplete but should keep its current lifecycle
-   state, repair it with `/task-repair <id>`.
+7. Repair a card with `/task-repair <id>` instead of widening a metadata
+   update. The command routes on what the card is: an incomplete research
+   card's missing contract fields (lifecycle state preserved); a degraded
+   card's enum core fields (restore-only, with guarded draft/ready/staged
+   status restoration); or the release staging of one healthy errata-class
+   card (`task_id` begins `errata-`). It is not a review verdict.
 8. Open a fresh execution session and run `/resume-task <id>`.
 9. If the task is already `working` under another session alias, resume only
    from that same alias unless you explicitly intend a takeover.
