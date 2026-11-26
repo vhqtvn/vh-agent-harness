@@ -3024,6 +3024,8 @@ func TestPauseNoticeWithAge(t *testing.T) {
 		{name: "unrecognized", since: "yesterday", ageWhy: "unrecognized timestamp"},
 		{name: "date only", since: "2026-11-23", ageWhy: "unrecognized timestamp"},
 		{name: "in the future", since: "2026-11-26T07:30:01Z", ageWhy: "timestamp is in the future"},
+		{name: "older than a Duration can hold", since: "0001-01-01T00:00:00Z", ageWhy: "timestamp is too far in the past"},
+		{name: "ancient but representable", since: "2000-01-01T00:00:00Z", age: "9826d7h"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3213,5 +3215,33 @@ func TestPauseSanitizeText_HostileInputKeepsLineShape(t *testing.T) {
 	}
 	if got := pauseSanitizeText("\x1b[2J\x1b[Hwipe the screen"); got != "wipe the screen" {
 		t.Errorf("clear screen: got %q", got)
+	}
+}
+
+// TestPausePathForDisplay: a path is printed as it stands unless it carries
+// something that could break the line; then it is quoted WHOLE. Unlike
+// sentinel text it is an address: its spaces are not collapsed and its length
+// is not capped, or the operator could no longer find the file.
+func TestPausePathForDisplay(t *testing.T) {
+	long := "/" + strings.Repeat("segment/", 150) + "pause-new-work.json"
+	cases := []struct{ name, in, want string }{
+		{"plain", "/repo/.opencode/state/pause-new-work.json", "/repo/.opencode/state/pause-new-work.json"},
+		{"doubled space kept", "/my  project/.opencode/state/x.json", "/my  project/.opencode/state/x.json"},
+		{"leading and trailing space kept", " /state/x.json ", " /state/x.json "},
+		{"long path never cut", long, long},
+		{"utf-8 kept", "/répertoire/état/pause-new-work.json", "/répertoire/état/pause-new-work.json"},
+		{"newline quoted", "/a\nb/x.json", `"/a\nb/x.json"`},
+		{"carriage return and tab quoted", "/a\r\tb/x.json", `"/a\r\tb/x.json"`},
+		{"escape byte quoted", "/a\x1b[31mb/x.json", `"/a\x1b[31mb/x.json"`},
+		{"bidi override quoted", "/a\u202eb/x.json", `"/a\u202eb/x.json"`},
+		{"nul quoted", "/a\x00b", `"/a\x00b"`},
+		{"invalid utf-8 quoted", "/a\xffb/x.json", `"/a\xffb/x.json"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pausePathForDisplay(tc.in); got != tc.want {
+				t.Errorf("pausePathForDisplay(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }

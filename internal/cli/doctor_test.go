@@ -1992,6 +1992,8 @@ func TestDoctorPauseNote_Content(t *testing.T) {
 			want: head + "engaged_at not recorded; reason: release cut" + tail},
 		{name: "engaged_at in the future", setup: withSentinel(`{"engaged_at":"2026-12-01T00:00:00Z","reason":"release cut"}`),
 			want: head + "since 2026-12-01T00:00:00Z, age unknown (timestamp is in the future); reason: release cut" + tail},
+		{name: "engaged_at older than a Duration can hold", setup: withSentinel(`{"engaged_at":"0001-01-01T00:00:00Z","reason":"release cut"}`),
+			want: head + "since 0001-01-01T00:00:00Z, age unknown (timestamp is too far in the past); reason: release cut" + tail},
 		{name: "empty object", setup: withSentinel(`{}`),
 			want: head + "engaged_at not recorded; no reason recorded" + tail},
 		{name: "malformed content", setup: withSentinel(`{not json`),

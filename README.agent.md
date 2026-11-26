@@ -1461,8 +1461,13 @@ export default function transform({ context }) {
   retained (with or without `--force`), where the sentinel lives, and how to
   clear it. Both are advisory: the pause state is never a doctor check, is
   never counted, never changes a verdict or an exit code, and is absent from
-  `doctor --json`. Nothing is printed when the sentinel is absent. A missing
-  or unusable `engaged_at` shows as unknown time, never as an error. Text
+  `doctor --json`. Nothing is printed when the sentinel is absent. Two edge
+  cases: when the install itself cannot be located (a malformed
+  `run-shape.yml`), doctor alone speaks, saying the state could not be
+  determined; and uninstall, like `pause-new-work status`, cannot locate an
+  install that lacks the run-shape marker, so a legacy (manifest-only)
+  install gets no note. A missing or unusable `engaged_at` shows as unknown
+  time, never as an error. Text
   taken from the sentinel (the reason) is untrusted: it is printed with
   control characters and escape sequences removed, on one line, capped at 200
   runes (a cut text ends with `...`).
@@ -1615,7 +1620,9 @@ export default function transform({ context }) {
   rewrite-parity, dead-grants, cohort-links). When the pause-on-new-work
   sentinel is present, one informational `note: pause-new-work …` line
   precedes the summary (see *Pause on new work*): it is not a check, is not
-  counted, and changes no verdict or exit code. The `dead-grants` check is the inter-layer
+  counted, and changes no verdict or exit code. When the install itself
+  cannot be located, the line instead says the state could not be determined.
+  The `dead-grants` check is the inter-layer
   permission-grant liveness lint: it parses the live `opencode.jsonc` and
   cross-checks every per-agent `permission.bash` grant against the
   shell-guard engine's reachable forms (the shared `internal/permconfig`

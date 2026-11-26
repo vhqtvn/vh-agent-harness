@@ -48,9 +48,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -713,7 +715,10 @@ func pauseMetaString(meta map[string]any, key string) string {
 
 // pauseAgeSince reports how long before now the RFC 3339 timestamp since was
 // (fractional seconds are accepted; so is any offset). why says why there is
-// no age when there is none.
+// no age when there is none: an unparsable timestamp, one later than now, or
+// one so old that the interval overflows time.Duration (about 292 years) —
+// that last would otherwise render as the Duration's ceiling, not as a
+// measurement.
 func pauseAgeSince(since string, now time.Time) (age, why string) {
 	t, err := time.Parse(time.RFC3339, since)
 	if err != nil {
@@ -722,7 +727,11 @@ func pauseAgeSince(since string, now time.Time) (age, why string) {
 	if t.After(now) {
 		return "", "timestamp is in the future"
 	}
-	return pauseAgeString(now.Sub(t)), ""
+	d := now.Sub(t)
+	if d == time.Duration(1<<63-1) {
+		return "", "timestamp is too far in the past"
+	}
+	return pauseAgeString(d), ""
 }
 
 // pauseAgeString renders d, which must not be negative, as a compact age: the
@@ -803,6 +812,24 @@ func pauseSanitizeText(s string) string {
 		out += "..."
 	}
 	return out
+}
+
+// pausePathForDisplay is the path p as it may be printed inside a one-line
+// note: as it stands when every rune in it is printable, and Go-quoted
+// otherwise (a line break, an escape byte or any other non-printable rune
+// shows as an escape), so a path can no more break a line than a reason can.
+// It is deliberately not pauseSanitizeText: a path is an address, so it is
+// kept whole — spaces are not collapsed and nothing is cut.
+func pausePathForDisplay(p string) string {
+	if !utf8.ValidString(p) {
+		return strconv.Quote(p)
+	}
+	for _, r := range p {
+		if !unicode.IsPrint(r) {
+			return strconv.Quote(p)
+		}
+	}
+	return p
 }
 
 // pauseStripEscapes removes terminal escape sequences from s: CSI (ESC [

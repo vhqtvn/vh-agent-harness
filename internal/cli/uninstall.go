@@ -44,7 +44,10 @@ Preserved (intentionally, see the leftover report):
   - runtime state: .opencode/state/, .opencode/plans/
   - the pause-on-new-work sentinel (.opencode/state/pause-new-work.json, or
     under OPENCODE_STATE_ROOT). When one is present, uninstall says so, names
-    where it is and how to clear it: vh-agent-harness pause-new-work disengage
+    where it is and how to clear it: vh-agent-harness pause-new-work disengage.
+    Like "vh-agent-harness pause-new-work status", the note needs the run-shape
+    marker (.vh-agent-harness/run-shape.yml): uninstall cannot locate a
+    markerless (manifest-only) install, and says nothing there
   - the .opencode/ root and the project root
 
 On a seam install the harness footprint is enumerated by re-rendering the
@@ -117,11 +120,17 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 // it. The sentinel is read through the same helpers `pause-new-work status`
 // uses; when the install cannot be located at all (a malformed run-shape.yml)
 // there is nothing reliable to say, and the note is empty. Read-only.
+//
+// The path in the note comes from the checkout location or from
+// OPENCODE_STATE_ROOT, not from the sentinel, so it is not untrusted text —
+// but it is still printed through pausePathForDisplay, so it cannot break the
+// line either.
 func pauseRetentionNote(dir string) string {
 	n, present, err := pauseNoticeFor(dir)
 	if err != nil || !present {
 		return ""
 	}
+	path := pausePathForDisplay(n.path)
 	const clear = "Clear it with: vh-agent-harness pause-new-work disengage, or remove the sentinel by hand (disengage refuses a directory there)."
 	if n.degraded {
 		why := n.readErr
@@ -130,10 +139,10 @@ func pauseRetentionNote(dir string) string {
 		}
 		return "note: pause-new-work sentinel is present but could not be read cleanly (" + why +
 			"); uninstall does not remove it (with or without --force), and covered new work counts as refused until it is cleared: " +
-			n.path + ". " + clear
+			path + ". " + clear
 	}
 	return "note: pause-new-work is engaged; uninstall does not remove its sentinel (with or without --force), " +
-		"so the pause stays in effect for a later install: " + n.path + ". " + clear
+		"so the pause stays in effect for a later install: " + path + ". " + clear
 }
 
 // printPauseRetentionNote writes a non-empty pause-retention note.

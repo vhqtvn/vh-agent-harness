@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -225,6 +226,23 @@ func assertPauseRetentionNote(t *testing.T, out, sentinel string, want []string)
 	}
 }
 
+// skipWhenInsideAnInstall skips the test when dir — a temp root that carries
+// no run-shape marker of its own — sits inside a harness install. Root
+// resolution walks up past such a fixture, so a row that relies on finding
+// nothing above it would read that install's REAL sentinel instead. Should the
+// temp dir sit inside an install (a TMPDIR nested in a repo), the row skips
+// rather than aim the verb at that install.
+func skipWhenInsideAnInstall(t *testing.T, dir string) {
+	t.Helper()
+	enclosing, err := pauseProjectRootFor(dir)
+	if err != nil {
+		t.Skipf("%s: run-shape load error above the fixture: %v", dir, err)
+	}
+	if enclosing != "" {
+		t.Skipf("%s sits inside harness install %s (TMPDIR=%q): this row would read that install's real sentinel", dir, enclosing, os.Getenv("TMPDIR"))
+	}
+}
+
 // TestUninstall_PauseSentinel: on a seam install the sentinel is retained,
 // with and without --force, whatever it holds, and the report says so; with
 // no sentinel there is no note at all. On a legacy (manifest) install — which
@@ -261,6 +279,9 @@ func TestUninstall_PauseSentinel(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
+			if tc.legacy && !tc.marker {
+				skipWhenInsideAnInstall(t, root)
+			}
 			managed := seamManagedProbe
 			if tc.legacy {
 				seedLegacyManifest(t, root)
@@ -321,6 +342,50 @@ func TestUninstall_PauseSentinel(t *testing.T) {
 			}
 			assertPauseRetentionNote(t, out, fx.sentinel, tc.wantNote)
 		})
+	}
+}
+
+// TestUninstall_PauseNoteKeepsOneLineOnAHostilePath: the path in the note is
+// an address (here chosen through OPENCODE_STATE_ROOT), not sentinel text, but
+// a path carrying a line break or an escape byte must not break the line
+// either. Such a path is printed quoted and whole; a clean one is printed as
+// it stands, doubled spaces included.
+func TestUninstall_PauseNoteKeepsOneLineOnAHostilePath(t *testing.T) {
+	cases := []struct {
+		name   string
+		dir    string // state root, inside the fixture
+		quoted bool   // the note must carry the path Go-quoted
+	}{
+		{name: "clean path", dir: "override-state"},
+		{name: "doubled space is an address", dir: "override  state"},
+		{name: "line break", dir: "override\nstate", quoted: true},
+		{name: "escape byte", dir: "override\x1b[31mstate", quoted: true},
+	}
+	for _, tc := range cases {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/force=%v", tc.name, force), func(t *testing.T) {
+				root := t.TempDir()
+				seamInstallInto(t, root)
+				fx := uninstallPauseFixture(t, root)
+				override := filepath.Join(root, tc.dir)
+				fx.withOverride(t, override)
+				fx.sentinel = filepath.Join(override, pauseSentinelFilename)
+				fx.writeSentinel(t, pauseEngagedBody)
+				want := fx.sentinel
+				if tc.quoted {
+					want = strconv.Quote(fx.sentinel)
+				}
+
+				out, err := uninstallOut(t, root, force)
+				if err != nil {
+					t.Fatalf("uninstall: %v (out:\n%s)", err, out)
+				}
+				assertPauseRetentionNote(t, out, want, []string{"pause-new-work is engaged"})
+				if !pathExists(t, fx.sentinel) {
+					t.Errorf("the sentinel must be retained")
+				}
+			})
+		}
 	}
 }
 

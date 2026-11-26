@@ -83,13 +83,15 @@ var doctorCmd = &cobra.Command{
   closeout-reach  ledger reconciles with branch reachability     WARN if committed entry post_commit_head unreachable from any branch; INFO if unledgered branch commits; SKIP greenfield
   redlines        private-redlines registry hygiene (applicability-gated) FAIL if sensitive registry tracked/unignored; WARN if unreadable/insecure-mode; PASS with opaque binding ids; OMITTED (no section) when no registry
   dead-grants     per-agent grants reachable past the shell-guard engine   FAIL if a dead allow/ask grant exists (an ask is an interaction promise that can never fire); INFO if only redundant dead deny grants; SKIP no opencode.jsonc — Grants denied only by project-owned forbidden-pattern rules are out of scope and not counted here.
-  cohort-links    installed .opencode/ JS tree ES-module link integrity   FAIL if a proven broken import edge touches the active platform set (importer or provider currently renders — includes preserved/diverged platform files; blocks release G0c); WARN if adopter-internal proven edges or unknown findings (dynamic imports, unsupported syntax — unknown never FAILs);    SKIP uninitialized — link integrity only; behavior of preserved files is not verified
+  cohort-links    installed .opencode/ JS tree ES-module link integrity   FAIL if a proven broken import edge touches the active platform set (importer or provider currently renders — includes preserved/diverged platform files; blocks release G0c); WARN if adopter-internal proven edges or unknown findings (dynamic imports, unsupported syntax — unknown never FAILs); SKIP uninitialized — link integrity only; behavior of preserved files is not verified
 
 When the pause-on-new-work sentinel (.opencode/state/pause-new-work.json, or
 its OPENCODE_STATE_ROOT location) is present, one informational "note:" line
 reports it: the state, engaged_at, age and reason. It is advisory only — never
-a FAIL, never counted, absent from --json — and nothing is printed when the
-sentinel is absent. A paused repo is not an unhealthy repo.
+a FAIL, never counted, absent from --json. Nothing is printed when the sentinel
+is absent, unless the harness install itself cannot be located (a malformed
+run-shape.yml): the line then says the state could not be determined. A paused
+repo is not an unhealthy repo.
 
 Exits non-zero if any FAIL is found. WARNs (armed file absent, lineage absent)
 do not fail. This is the seam doctor surface; the legacy manifest model is
