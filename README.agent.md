@@ -53,9 +53,16 @@ To see what changed in a release and how to migrate, inspect its migration note
 ## Golden rules
 
 1. **Preview before applying.** `install --dry-run` / `update --dry-run` print
-   the full per-file plan (overwrite / unchanged / seed / preserve /
-   managed-diverged / reconcile / conflict) and write nothing. Read it before
-   the real run.
+   the per-file plan for the managed render (overwrite / unchanged / seed /
+   preserve / managed-diverged / reconcile / conflict) and write nothing. Read
+   it before the real run. The plan is NOT a complete list of what the real
+   run writes: every post-apply step is skipped by a dry-run and none of them
+   appears in the plan. The EMPTY per-agent model selectors
+   (`.local/config/agent-model/<name>`), the default `run-shape.yml`, the
+   `AGENTS.md` compose, the always-on context doc
+   (`.vh-agent-harness/docs/opencode-session-workflow.md`), and the
+   lineage / rendered-outputs bookkeeping are written only by a real
+   `install`/`update`.
 2. **Do not hand-edit a `platform_managed` file unless you mean to keep the
     edit.** `update` overwrites a `platform_managed` file **only when it is still
     the bytes the platform last wrote** (the recorded origin hash). If you have
@@ -277,11 +284,15 @@ registered but held out via the disabled premium tier.
 - **Model preflight (hard refusal).** Every ACTIVE leaf needs a non-empty
   `.local/config/agent-model/<leaf>` file (operator-local, gitignored). The
   orchestrator hard-refuses dispatch when one is missing or zero bytes —
-  seed the model file before activating a seat. The refusal is also
-  enforced MECHANICALLY by the reference implementation
-  (`run_cascade` in `.opencode/sys-scripts/tier_cascade.py`), which
-  preflight-raises before any leaf — lightweight or tier — is consulted,
-  so it does not depend on orchestrator prompt conformance.
+  seed the model file before activating a seat. In the LIVE path that
+  refusal is the orchestrator prompt's own preflight (step 3 of
+  `.opencode/agents/commit-reviewer.md`), so it rests on orchestrator
+  prompt conformance. The reference loader (`preflight_models`, called by
+  `run_cascade` in `.opencode/sys-scripts/tier_cascade.py`) raises the
+  same refusal before any leaf — lightweight or tier — is consulted, but
+  only on its own reference path: no live command, script, or plugin calls
+  `tier_cascade` today, so it is not a mechanical backstop for the live
+  dispatch.
 - **Lightweight reviews** select the first ACTIVE GENERALIST (`b` under the
   default roster), not the specialist that happens to be the first
   configured leaf.
@@ -310,8 +321,12 @@ writes the chosen model id into the file:
 .local/config/agent-model/media-perception
 ```
 
-While empty, `doctor` reports a WARN (`config-refs` check) — agents fall back
-to OpenCode's default model until a real id is set.
+While empty, `doctor` reports a WARN (`config-refs` check) — a general agent
+(such as `media-perception`) falls back to OpenCode's default model until a
+real id is set. ACTIVE commit-reviewer leaves are the exception: they never
+run on a fallback model, because the commit-reviewer orchestrator refuses the
+whole dispatch while any active leaf's model file is empty (see
+"Commit-reviewer panel: bounded-B roster" above).
 
 #### Media-perception: missing-tool vs broken-model-reference
 

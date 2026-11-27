@@ -190,6 +190,22 @@ func nextSteps(st harnessState) []string {
 			"migrate to `profile:` + `capabilities:`. The shipped `release` pack is selectable the same "+
 			"two ways: `capabilities: [core/release]` OR `overlays: [release]` (both converge). Run "+
 			"`vh-agent-harness update` after editing.")
+		// Commit-review selector step (truth-in-guidance): install/update seed
+		// every per-agent model selector EMPTY, and the commit-reviewer
+		// orchestrator refuses EVERY dispatch while an ACTIVE reviewer leaf's
+		// model file is empty (its prompt preflight — step 3 of
+		// .opencode/agents/commit-reviewer.md). Gated on the reviewer panel
+		// actually being rendered here so a roster without commit review does
+		// not show a step it cannot act on.
+		if commitReviewRendered(st.ProjectRoot) {
+			steps = append(steps, "Commit review needs reviewer models before it will run: "+
+				"write a model id into `.local/config/agent-model/commit-reviewer-a` through "+
+				"`commit-reviewer-d` (one file per ACTIVE seat — `update` seeds them EMPTY, and the "+
+				"commit-reviewer orchestrator refuses every dispatch while one is empty), then restart "+
+				"opencode — `{file:}` model bindings are resolved at config load. The `committer` "+
+				"shares the `build` selector, so `.local/config/agent-model/build` picks the model "+
+				"that lands the approved commit.")
+		}
 		if st.RuntimeBackend == "host-shell" || st.RuntimeBackend == "" {
 			steps = append(steps, "Runtime is host-shell (commands run on the host). To run in a container or via "+
 				"your own wrapper, edit .vh-agent-harness/run-shape.yml: `backend: docker-compose` "+
@@ -295,6 +311,15 @@ func yesNo(b bool, yes, no string) string {
 func isRegularFile(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
+}
+
+// commitReviewRendered reports whether the commit-reviewer panel is rendered in
+// this install, detected by the presence of its first leaf prompt under
+// .opencode/agents/. It gates the reviewer-model step in nextSteps so a roster
+// without commit review never shows that step. It tolerates a root that does
+// not exist (every Stat error reads as "not rendered").
+func commitReviewRendered(root string) bool {
+	return isRegularFile(filepath.Join(root, ".opencode", "agents", "commit-reviewer-a.md"))
 }
 
 func isExistingDir(p string) bool {

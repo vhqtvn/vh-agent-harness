@@ -326,3 +326,91 @@ func scenarioNames(scs []reviewTierScenario) []string {
 	}
 	return names
 }
+
+// reviewTierPanelKeysDriver reports, through the REAL merged loader, which
+// panel subkeys survive parsing. It is the evidence behind the base config's
+// panel._comment: the loader parses exactly roles, lenses, and leaf_roles —
+// class_ownership, quorum, and escalation are inert (never parsed, so no
+// consumer of CascadeConfig can read them).
+const reviewTierPanelKeysDriver = `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import tier_cascade
+
+cfg = tier_cascade.CascadeConfig.from_file(sys.argv[2], None)
+keys = ["roles", "lenses", "leaf_roles", "class_ownership", "quorum", "escalation"]
+print(json.dumps({
+    "panel_present": cfg.panel is not None,
+    "parsed": {k: hasattr(cfg.panel, k) for k in keys},
+}))
+`
+
+// TestReviewTiersPanelInertKeysUnparsed pins the inert-subkey claim the
+// shipped review-tiers.json panel._comment makes: through the embedded
+// reference loader, the panel carries roles/lenses/leaf_roles (read for seat
+// routing) and does NOT carry class_ownership/quorum/escalation (no consumer
+// reads them). The embedded base config must also stay valid JSON. If a future
+// loader starts parsing one of the inert keys, this fails and the comment must
+// be re-worded to match.
+func TestReviewTiersPanelInertKeysUnparsed(t *testing.T) {
+	// JSON validity runs unconditionally — the comment edit must never break
+	// the config adopters load.
+	base := embeddedCoreFile(t, ".opencode/config/review-tiers.json")
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(base, &doc); err != nil {
+		t.Fatalf("embedded review-tiers.json is not valid JSON: %v", err)
+	}
+	if _, ok := doc["panel"]; !ok {
+		t.Fatal("embedded review-tiers.json must declare a panel section")
+	}
+
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not on PATH — cannot drive the reference merged loader (tier_cascade.py)")
+	}
+
+	tmp := t.TempDir()
+	tcPath := filepath.Join(tmp, "tier_cascade.py")
+	basePath := filepath.Join(tmp, "review-tiers.base.json")
+	driverPath := filepath.Join(tmp, "driver_panel_keys.py")
+	// The reference loader and base config come from the EMBEDDED corpus —
+	// the exact bytes a built binary ships.
+	if err := os.WriteFile(tcPath, embeddedCoreFile(t, ".opencode/sys-scripts/tier_cascade.py"), 0o644); err != nil {
+		t.Fatalf("write tier_cascade.py: %v", err)
+	}
+	if err := os.WriteFile(basePath, base, 0o644); err != nil {
+		t.Fatalf("write base config: %v", err)
+	}
+	if err := os.WriteFile(driverPath, []byte(reviewTierPanelKeysDriver), 0o644); err != nil {
+		t.Fatalf("write driver: %v", err)
+	}
+
+	cmd := exec.Command(python, driverPath, tmp, basePath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("driver failed: %v\n--- stderr ---\n%s", err, stderr.String())
+	}
+
+	var got struct {
+		PanelPresent bool            `json:"panel_present"`
+		Parsed       map[string]bool `json:"parsed"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("driver stdout is not JSON: %v\n--- stdout ---\n%s", err, stdout.String())
+	}
+	if !got.PanelPresent {
+		t.Fatal("the shipped base config must parse with a panel section")
+	}
+	for _, k := range []string{"roles", "lenses", "leaf_roles"} {
+		if !got.Parsed[k] {
+			t.Errorf("panel.%s must be parsed by the reference loader (seat routing reads it)", k)
+		}
+	}
+	for _, k := range []string{"class_ownership", "quorum", "escalation"} {
+		if got.Parsed[k] {
+			t.Errorf("panel.%s is documented as INERT (no consumer reads it) but the reference loader now parses it — re-word review-tiers.json panel._comment", k)
+		}
+	}
+}

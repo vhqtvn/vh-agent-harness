@@ -333,3 +333,66 @@ func TestGuide_InstalledSurfacesAvailableUnselectedPacks(t *testing.T) {
 		t.Errorf("hint should point at `overlay list`; steps:\n%s", joined)
 	}
 }
+
+// TestGuide_InstalledReviewerModelStep pins the truth-in-guidance step: an
+// installed repo where the commit-reviewer panel is rendered must be told to
+// seed the reviewer model selectors (and `build`, shared with the committer)
+// and then restart opencode, because the orchestrator refuses every dispatch
+// while an ACTIVE leaf's model file is empty. A repo WITHOUT the rendered
+// panel must not carry the step.
+func TestGuide_InstalledReviewerModelStep(t *testing.T) {
+	newInstalledDir := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		vh := filepath.Join(dir, ".vh-agent-harness")
+		if err := os.MkdirAll(vh, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// A run-shape makes FindForRoot resolve the install root (installed phase).
+		if err := os.WriteFile(filepath.Join(vh, "run-shape.yml"),
+			[]byte("run_shape_version: \"0.1\"\nruntime:\n  backend: host-shell\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+
+	// Without the rendered reviewer panel: no reviewer-model step.
+	bare := newInstalledDir(t)
+	if joined := strings.Join(nextSteps(detectHarnessState(bare)), " "); strings.Contains(joined, "agent-model/commit-reviewer-a") {
+		t.Errorf("a repo without the commit-reviewer panel must not carry the reviewer-model step; steps:\n%s", joined)
+	}
+
+	// With the panel rendered (its first leaf prompt present): the step appears
+	// in `guide` AND in the install/update next-steps footer.
+	dir := newInstalledDir(t)
+	leaf := filepath.Join(dir, ".opencode", "agents", "commit-reviewer-a.md")
+	if err := os.MkdirAll(filepath.Dir(leaf), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leaf, []byte("# leaf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(nextSteps(detectHarnessState(dir)), " ")
+	for _, want := range []string{
+		"`.local/config/agent-model/commit-reviewer-a`",
+		"`commit-reviewer-d`",
+		"one file per ACTIVE seat",
+		"refuses every dispatch while one is empty",
+		"`.local/config/agent-model/build`",
+		"`committer` shares the `build` selector",
+		"then restart opencode",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("installed steps must contain %q; steps:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "session model") {
+		t.Errorf("installed steps must not describe a session-model fallback (not implemented); steps:\n%s", joined)
+	}
+
+	var buf bytes.Buffer
+	printNextStepsFooter(&buf, dir)
+	if !strings.Contains(buf.String(), "`.local/config/agent-model/commit-reviewer-a`") {
+		t.Errorf("the install/update next-steps footer must carry the reviewer-model step; footer:\n%s", buf.String())
+	}
+}

@@ -2318,3 +2318,107 @@ func TestDoctorPause_NoteIsNeverCapturedAsACheck(t *testing.T) {
 		t.Errorf("want %d advisory lines, got %d: %q", notes, got, sink.String())
 	}
 }
+
+// writeEmptyModelFixture writes a minimal opencode.jsonc whose agent entries
+// reference the given {file:./.local/config/agent-model/<sel>} selectors, then
+// creates each selector as an EMPTY file — the state `update` seeds and the
+// operator has not filled in yet. It returns the fixture root.
+func writeEmptyModelFixture(t *testing.T, selectors ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	var b strings.Builder
+	b.WriteString("{\n  \"agent\": {\n")
+	for i, sel := range selectors {
+		if i > 0 {
+			b.WriteString(",\n")
+		}
+		fmt.Fprintf(&b, "    %q: { \"model\": \"{file:./.local/config/agent-model/%s}\" }", sel, sel)
+	}
+	b.WriteString("\n  }\n}\n")
+	if err := os.WriteFile(filepath.Join(dir, "opencode.jsonc"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, sel := range selectors {
+		p := filepath.Join(dir, ".local", "config", "agent-model", sel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// TestConfigRefs_EmptyReviewerSelectorNamesOrchestratorRefusal pins the
+// truth-in-diagnostics wording: when a commit-reviewer leaf selector is among
+// the empty model files, the WARN must say the orchestrator refuses the whole
+// dispatch (the leaf never runs on a fallback model), must name the seat, and
+// must not repeat the blanket "agents fall back" sentence or describe a
+// session-model fallback (none is implemented).
+func TestConfigRefs_EmptyReviewerSelectorNamesOrchestratorRefusal(t *testing.T) {
+	dir := writeEmptyModelFixture(t, "commit-reviewer-a", "build")
+	r := checkConfigRefs(dir)
+	if r.tier != tierWarn {
+		t.Fatalf("tier = %q, want %q; detail: %s", r.tier, tierWarn, r.detail)
+	}
+	for _, want := range []string{
+		"commit-reviewer orchestrator refuses the whole dispatch",
+		"ACTIVE reviewer leaf",
+		"empty reviewer selector(s): commit-reviewer-a",
+		"registered-but-inactive seat is exempt",
+	} {
+		if !strings.Contains(r.detail, want) {
+			t.Errorf("detail must contain %q; detail: %s", want, r.detail)
+		}
+	}
+	for _, banned := range []string{
+		"set a model id; agents fall back",
+		"session model",
+		"session-model",
+	} {
+		if strings.Contains(r.detail, banned) {
+			t.Errorf("detail must not contain %q (untrue for an empty reviewer selector, or not implemented); detail: %s", banned, r.detail)
+		}
+	}
+}
+
+// TestConfigRefs_EmptyGeneralSelectorOnlyKeepsFallbackText pins the other
+// half: when ONLY general-agent selectors are empty, the historical sentence
+// stays true and is emitted unchanged, with no orchestrator-refusal claim.
+func TestConfigRefs_EmptyGeneralSelectorOnlyKeepsFallbackText(t *testing.T) {
+	dir := writeEmptyModelFixture(t, "build", "media-perception")
+	r := checkConfigRefs(dir)
+	if r.tier != tierWarn {
+		t.Fatalf("tier = %q, want %q; detail: %s", r.tier, tierWarn, r.detail)
+	}
+	if want := "set a model id; agents fall back to OpenCode's default until then"; !strings.Contains(r.detail, want) {
+		t.Errorf("detail must contain the general-agent fallback sentence %q; detail: %s", want, r.detail)
+	}
+	for _, banned := range []string{"refuses the whole dispatch", "commit-reviewer", "session model"} {
+		if strings.Contains(r.detail, banned) {
+			t.Errorf("detail must not contain %q when no reviewer selector is empty; detail: %s", banned, r.detail)
+		}
+	}
+}
+
+// TestReviewerLeafSelectorsFiltersToSeats covers the helper directly: only
+// commit-reviewer LEAF selectors are reported, as bare seat ids, in input
+// order. General agents, a suffix-less orchestrator selector, and a bare
+// prefix are not.
+func TestReviewerLeafSelectorsFiltersToSeats(t *testing.T) {
+	got := reviewerLeafSelectors([]string{
+		".local/config/agent-model/build",
+		".local/config/agent-model/commit-reviewer-a",
+		".local/config/agent-model/commit-reviewer-e",
+		".local/config/agent-model/commit-reviewer",
+		".local/config/agent-model/commit-reviewer-",
+	})
+	want := []string{"commit-reviewer-a", "commit-reviewer-e"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("reviewerLeafSelectors = %q, want %q", got, want)
+	}
+	if got := reviewerLeafSelectors(nil); got != nil {
+		t.Errorf("reviewerLeafSelectors(nil) = %q, want nil", got)
+	}
+}

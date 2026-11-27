@@ -2179,9 +2179,14 @@ var configRefRe = regexp.MustCompile(`\{file:([^}]+)\}`)
 // checkConfigRefs verifies that every `{file:...}` reference in opencode.jsonc
 // resolves to an existing file, and flags per-agent model files that exist but
 // are empty (operator has not chosen a model yet). A missing referenced file
-// breaks OpenCode's config load (FAIL); an empty agent-model file means the
-// agent falls back to OpenCode's default until a model id is set (WARN). The
-// literal `<name>` example in the file's header comment is skipped.
+// breaks OpenCode's config load (FAIL); an empty agent-model file is a WARN
+// whose consequence differs by agent, and the detail states it accurately for
+// today: a GENERAL agent falls back to OpenCode's default model until a model
+// id is set, but a commit-reviewer leaf never runs on that fallback — the
+// commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE
+// reviewer leaf's model file is empty (prompt-level preflight; a
+// registered-but-inactive seat is exempt). No session-model fallback exists.
+// The literal `<name>` example in the file's header comment is skipped.
 func checkConfigRefs(target string) checkResult {
 	const name = "config-refs"
 	data, err := os.ReadFile(filepath.Join(target, "opencode.jsonc"))
@@ -2211,11 +2216,45 @@ func checkConfigRefs(target string) checkResult {
 			len(missing), missing[0])}
 	}
 	if len(emptyModels) > 0 {
-		return checkResult{name: name, tier: tierWarn, detail: fmt.Sprintf(
+		// Same WARN tier either way; only the wording depends on WHICH
+		// selectors are empty. The general-only sentence is the historical
+		// text and stays true there. When a commit-reviewer leaf selector is
+		// among the empty files, the blanket "agents fall back" claim is
+		// false for that leaf (the orchestrator refuses the dispatch before
+		// any leaf is invoked), so the detail names that refusal instead.
+		// No session-model fallback is described because none is implemented.
+		detail := fmt.Sprintf(
 			"%d agent-model file(s) empty (e.g. %s) — set a model id; agents fall back to OpenCode's default until then",
-			len(emptyModels), emptyModels[0])}
+			len(emptyModels), emptyModels[0])
+		if seats := reviewerLeafSelectors(emptyModels); len(seats) > 0 {
+			detail = fmt.Sprintf(
+				"%d agent-model file(s) empty (e.g. %s) — set a model id. General agents fall back to OpenCode's default until then; commit-reviewer leaves never reach that fallback: the commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE reviewer leaf's model file is empty (empty reviewer selector(s): %s; a registered-but-inactive seat is exempt)",
+				len(emptyModels), emptyModels[0], strings.Join(seats, ", "))
+		}
+		return checkResult{name: name, tier: tierWarn, detail: detail}
 	}
 	return checkResult{name: name, tier: tierPass, detail: fmt.Sprintf("%d {file:} ref(s) resolve", len(seen))}
+}
+
+// reviewerLeafModelPrefix is the repo-relative selector path shared by every
+// commit-reviewer LEAF model file (the registered pool commit-reviewer-a..e).
+// The orchestrator's own selector, if one is ever added, carries no seat
+// suffix and therefore does not match.
+const reviewerLeafModelPrefix = ".local/config/agent-model/commit-reviewer-"
+
+// reviewerLeafSelectors filters a list of empty agent-model paths down to the
+// commit-reviewer leaf selectors and returns their seat ids (for example
+// "commit-reviewer-a"). Only the selector NAME is inspected — review-tiers.json
+// is not read — so a registered-but-inactive seat is listed as well; callers
+// that render the result must not claim every listed seat blocks dispatch.
+func reviewerLeafSelectors(emptyModels []string) []string {
+	var seats []string
+	for _, rel := range emptyModels {
+		if seat, ok := strings.CutPrefix(rel, reviewerLeafModelPrefix); ok && seat != "" {
+			seats = append(seats, "commit-reviewer-"+seat)
+		}
+	}
+	return seats
 }
 
 // autoGateOverlayName is the overlay-pack name the auto-classifier config check

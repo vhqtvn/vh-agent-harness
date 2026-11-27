@@ -42,7 +42,11 @@ state that assumption in the review output.
 ## Orchestrator contract
 
 The `commit-reviewer` agent is a tiered cascade commit reviewer. It will:
-1. Load tier configuration from `.opencode/config/review-tiers.json`.
+1. Load tier configuration from the managed base
+   `.opencode/config/review-tiers.json`, merged with the operator override
+   `.opencode/repo-configs/review-tiers.json` when that file exists (nested
+   objects merge key-by-key with the override winning; arrays and scalars are
+   replaced wholesale).
 2. Obtain the active task contract via the `plan_state` MCP tool
    (`operation: current_session` then `operation: read_task_contract,
    include_body: true`) BEFORE invoking any tier, so it can be forwarded as the
@@ -57,7 +61,11 @@ The `commit-reviewer` agent is a tiered cascade commit reviewer. It will:
    then combine across tiers with fail-fast escalation.
 
 The orchestrator does NOT perform independent review. It only invokes leaves
-and aggregates. All leaves within a tier receive the same review instructions.
+and aggregates. Leaves within a tier receive the same review target, context,
+and review rules; on top of that shared payload each leaf also receives its own
+per-seat `seat_routing` block (role and lens, read from `panel.leaf_roles` in
+the merged configuration), so leaf payloads differ only in that routing
+metadata.
 
 ## Inspection scaffold (for orchestrator reference only)
 
