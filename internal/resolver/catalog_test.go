@@ -17,7 +17,10 @@ func TestCoreCatalog_ValidatesClean(t *testing.T) {
 func TestCoreCatalog_SeedCapabilities(t *testing.T) {
 	c := CoreCatalog()
 	got := c.IDs()
-	want := []string{"core/debate", "core/gated-commit", "core/media-perception", "core/worker-read-only"} // sorted
+	want := []string{ // sorted
+		"core/debate", "core/gated-commit", "core/media-perception",
+		"core/review-roster", "core/review-session-model-fallback", "core/worker-read-only",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("IDs: expected %d (%v), got %d (%v)", len(want), want, len(got), got)
 	}
@@ -240,6 +243,61 @@ func TestCoreCatalog_WorkerReadOnlyCoreOutputs(t *testing.T) {
 	}
 	if errs := m.Validate(); len(errs) != 0 {
 		t.Fatalf("worker-read-only CoreOutputs should validate clean, got: %+v", errs)
+	}
+}
+
+func TestCoreCatalog_ReviewRoster(t *testing.T) {
+	c := CoreCatalog()
+	m, ok := c.Get(CapabilityReviewRoster)
+	if !ok {
+		t.Fatalf("missing %s", CapabilityReviewRoster)
+	}
+	// The compiler registers no catalog agent: declared seats are
+	// project-named and injected at compile time.
+	if len(m.Provides) != 0 {
+		t.Fatalf("core/review-roster must provide no agent, got %v", m.Provides)
+	}
+	if len(m.HardDeps) != 1 || m.HardDeps[0] != "core/gated-commit" {
+		t.Fatalf("core/review-roster must hard-depend on core/gated-commit only, got %v", m.HardDeps)
+	}
+	if len(m.CoreOutputs) != 1 || m.CoreOutputs[0] != RosterArtifactRelPath {
+		t.Fatalf("core/review-roster CoreOutputs = %v, want [%s]", m.CoreOutputs, RosterArtifactRelPath)
+	}
+	if errs := m.Validate(); len(errs) != 0 {
+		t.Fatalf("core/review-roster should validate clean, got: %+v", errs)
+	}
+	// Selecting the compiler pulls in gated-commit through the hard dep.
+	set, err := Resolve([]CapabilityID{CapabilityReviewRoster}, c)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if !set.Has("core/gated-commit") || set.Has(CapabilityReviewSessionModelFallback) {
+		t.Fatalf("closure: %v (optional fallback must stay graceful-absent)", set.All())
+	}
+	if !containsString(set.Agents(), "commit-reviewer-a") || containsString(set.Agents(), "commit-reviewer-sec-audit") {
+		t.Fatalf("agents: %v", set.Agents())
+	}
+}
+
+func TestCoreCatalog_ReviewSessionModelFallback(t *testing.T) {
+	c := CoreCatalog()
+	m, ok := c.Get(CapabilityReviewSessionModelFallback)
+	if !ok {
+		t.Fatalf("missing %s", CapabilityReviewSessionModelFallback)
+	}
+	if len(m.Provides) != 0 || len(m.CoreOutputs) != 0 {
+		t.Fatalf("the fallback must provide no agent and own no file, got %v / %v", m.Provides, m.CoreOutputs)
+	}
+	if len(m.HardDeps) != 1 || m.HardDeps[0] != "core/gated-commit" {
+		t.Fatalf("core/review-session-model-fallback HardDeps = %v", m.HardDeps)
+	}
+	// Independently activatable: selecting it does not adopt the compiler.
+	set, err := Resolve([]CapabilityID{CapabilityReviewSessionModelFallback}, c)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if set.Has(CapabilityReviewRoster) {
+		t.Fatalf("the fallback must not pull in the roster compiler: %v", set.All())
 	}
 }
 

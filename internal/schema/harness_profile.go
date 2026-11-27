@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
 )
 
 // HarnessProfile is the S3 feature-surface selection schema
@@ -71,17 +73,31 @@ type harnessProfileData struct {
 	// deprecated by this field yet. ID grammar and existence are resolver
 	// concerns, not schema concerns: the schema only carries the selection list.
 	Capabilities []string `yaml:"capabilities,omitempty"`
+	// ReviewRoster is the optional per-repo reviewer-roster activation block
+	// (`review_roster: {mode: disabled | inherit | repo-only}`). A nil pointer
+	// keeps the key ABSENT, so every profile that never carried it marshals
+	// byte-identically. The platform default never sets it in v1; the mode is
+	// the project's choice and reconciles project-wins.
+	ReviewRoster *harnessProfileReviewRoster `yaml:"review_roster,omitempty"`
+}
+
+// harnessProfileReviewRoster is the `review_roster` profile block. v1 carries
+// exactly one key: mode (the enum lives in resolver.ParseRosterMode so the
+// schema and the compiler can never disagree on the accepted values).
+type harnessProfileReviewRoster struct {
+	Mode string `yaml:"mode"`
 }
 
 // allowedTopLevel is the exhaustive set of top-level keys a vh-harness-profile.yml
 // may carry. Anything else is an envelope violation.
 var harnessProfileAllowedTopLevel = map[string]bool{
-	"profile":      true,
-	"modules":      true,
-	"features":     true,
-	"overlays":     true,
-	"policy_packs": true,
-	"capabilities": true,
+	"profile":       true,
+	"modules":       true,
+	"features":      true,
+	"overlays":      true,
+	"policy_packs":  true,
+	"capabilities":  true,
+	"review_roster": true,
 }
 
 // Validate reports every structural problem in a vh-harness-profile.yml instance.
@@ -105,10 +121,11 @@ func (HarnessProfile) Validate(raw []byte) []FieldError {
 		if !harnessProfileAllowedTopLevel[k] {
 			errs = append(errs, FieldError{
 				Field:   k,
-				Message: fmt.Sprintf("unknown top-level key %q; allowed: profile, modules, features, overlays, policy_packs, capabilities", k),
+				Message: fmt.Sprintf("unknown top-level key %q; allowed: profile, modules, features, overlays, policy_packs, capabilities, review_roster", k),
 			})
 		}
 	}
+	errs = append(errs, validateReviewRoster(root["review_roster"])...)
 
 	var d harnessProfileData
 	if err := yaml.Unmarshal(raw, &d); err != nil {
@@ -135,6 +152,44 @@ func (HarnessProfile) Validate(raw []byte) []FieldError {
 	errs = appendStringArrayErrors(errs, "capabilities", d.Capabilities)
 
 	// features: map[string]bool already enforced. No further v1 constraints.
+
+	return errs
+}
+
+// validateReviewRoster checks the optional `review_roster` block: it must be a
+// mapping carrying exactly one key, `mode`, whose value is a member of the
+// reviewer-roster mode enum. A nil value (`review_roster:` with nothing under
+// it) is treated as absent — the typed projection decodes it the same way.
+func validateReviewRoster(raw any) []FieldError {
+	if raw == nil {
+		return nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return []FieldError{{Field: "review_roster", Message: "must be a mapping with a single `mode` key (disabled | inherit | repo-only)"}}
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var errs []FieldError
+	for _, k := range keys {
+		if k != "mode" {
+			errs = append(errs, FieldError{Field: "review_roster." + k, Message: fmt.Sprintf("unknown review_roster key %q (only `mode` is allowed)", k)})
+		}
+	}
+	mode, present := m["mode"]
+	if !present {
+		return append(errs, FieldError{Field: "review_roster", Message: "requires a `mode` key (disabled | inherit | repo-only)"})
+	}
+	s, isString := mode.(string)
+	if !isString {
+		return append(errs, FieldError{Field: "review_roster.mode", Message: "must be a string (disabled | inherit | repo-only)"})
+	}
+	if _, err := resolver.ParseRosterMode(s); err != nil {
+		errs = append(errs, FieldError{Field: "review_roster.mode", Message: fmt.Sprintf("invalid review_roster.mode %q; enum: disabled | inherit | repo-only", s)})
+	}
 	return errs
 }
 
@@ -267,6 +322,23 @@ func (HarnessProfile) Reconcile(project, platformDefault []byte) (ReconcileResul
 	mergedFeatures, featNote := reconcileFeaturesMap(pData.Features, dData.Features)
 	applied = append(applied, featNote)
 
+	// --- review_roster (project-selectable block; project-wins) ---
+	// The platform default never carries the block in v1, so this is either a
+	// retained project selection or absent. There is nothing to seed.
+	mergedReviewRoster, rrNote := pData.ReviewRoster, ""
+	switch {
+	case pData.ReviewRoster != nil:
+		rrNote = fmt.Sprintf("review_roster.mode: retained project selection %q", pData.ReviewRoster.Mode)
+		if dData.ReviewRoster == nil || dData.ReviewRoster.Mode == pData.ReviewRoster.Mode {
+			rrNote = fmt.Sprintf("review_roster.mode: unchanged (%q)", pData.ReviewRoster.Mode)
+		}
+	case dData.ReviewRoster != nil:
+		mergedReviewRoster, rrNote = dData.ReviewRoster, fmt.Sprintf("review_roster.mode: seeded platform default %q", dData.ReviewRoster.Mode)
+	}
+	if rrNote != "" {
+		applied = append(applied, rrNote)
+	}
+
 	// A needs-decision conflict blocks the apply: do not write a partial file.
 	if len(proposals) > 0 {
 		return ReconcileResult{
@@ -283,6 +355,7 @@ func (HarnessProfile) Reconcile(project, platformDefault []byte) (ReconcileResul
 		Overlays:     mergedOverlays,
 		PolicyPacks:  mergedPacks,
 		Capabilities: mergedCapabilities,
+		ReviewRoster: mergedReviewRoster,
 	}
 	out, err := marshalHarnessProfile(merged)
 	if err != nil {

@@ -154,10 +154,12 @@ func TestCompileCoreSelectionPlan_CoreCatalogMediaSelected(t *testing.T) {
 	if !reflect.DeepEqual(plan.ActiveLivePaths, wantActive) {
 		t.Errorf("ActiveLivePaths = %v, want %v", plan.ActiveLivePaths, wantActive)
 	}
-	// worker-read-only is also a CoreOutputs-declaring capability in the real
-	// catalog; it is NOT selected here, so its single owned path is inactive.
+	// worker-read-only and the review-roster compiler are also
+	// CoreOutputs-declaring capabilities in the real catalog; neither is
+	// selected here, so their owned paths are inactive.
 	wantInactive := map[string]bool{
-		".opencode/agents/worker-read-only.md": true,
+		".opencode/agents/worker-read-only.md":          true,
+		".opencode/config/effective-review-roster.json": true,
 	}
 	if !reflect.DeepEqual(plan.InactiveLivePaths, wantInactive) {
 		t.Errorf("InactiveLivePaths = %v, want %v", plan.InactiveLivePaths, wantInactive)
@@ -178,9 +180,10 @@ func TestCompileCoreSelectionPlan_CoreCatalogMediaUnselected(t *testing.T) {
 		t.Errorf("ActiveLivePaths should be empty when no opt-in capability is selected, got %v", plan.ActiveLivePaths)
 	}
 	wantInactive := map[string]bool{
-		".opencode/agents/media-perception.md":       true,
-		".opencode/skills/media-perception/SKILL.md": true,
-		".opencode/agents/worker-read-only.md":       true,
+		".opencode/agents/media-perception.md":          true,
+		".opencode/skills/media-perception/SKILL.md":    true,
+		".opencode/agents/worker-read-only.md":          true,
+		".opencode/config/effective-review-roster.json": true,
 	}
 	if !reflect.DeepEqual(plan.InactiveLivePaths, wantInactive) {
 		t.Errorf("InactiveLivePaths = %v, want %v", plan.InactiveLivePaths, wantInactive)

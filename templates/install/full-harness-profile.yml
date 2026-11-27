@@ -35,14 +35,21 @@
 # ────────────────────────────────────────────────────────────────────────────
 #
 # Supervised preset (baseline 8 agents + gated-commit + debate clusters), plus
-# every shipped core capability, plus every shipped overlay pack — all
-# enumerated explicitly (auditability over derivation).
+# every shipped core capability EXCEPT the default-out ones (the reviewer-roster
+# compiler, core/review-roster, is opt-in and deliberately absent here), plus
+# every shipped overlay pack — all enumerated explicitly (auditability over
+# derivation).
 profile: supervised
 capabilities:
   - core/debate
   - core/gated-commit
   - core/media-perception
   - core/release
+  # Session-model fallback for unresolved reviewer seats: default-in for NEW
+  # full installs only; existing installs never receive it. In this release it
+  # only records intent — it changes no model binding, even once the opt-in
+  # roster compiler (core/review-roster) is selected.
+  - core/review-session-model-fallback
   - core/worker-read-only
 overlays:
   - auto-classifier-pilot

@@ -347,12 +347,14 @@ func runInstall(cmd *cobra.Command, _ []string) error {
 
 	printInstallSelection(out, target, bootstrap, selectionSource)
 
+	var rosterPreview string
 	report, stalePreserved, err := seamApply(SeamApplyOptions{
 		Target:            target,
 		Answers:           answers,
 		DryRun:            installFl.dryRun,
 		Bootstrap:         bootstrap,
 		AllowBrokenCohort: installFl.allowBrokenCohort,
+		RosterPreview:     &rosterPreview,
 	})
 	if err != nil {
 		return err
@@ -360,6 +362,7 @@ func runInstall(cmd *cobra.Command, _ []string) error {
 
 	if installFl.dryRun {
 		printDryRunPlan(out, "install", target, report)
+		printRosterPreview(out, rosterPreview)
 		return nil
 	}
 
@@ -375,6 +378,7 @@ func runInstall(cmd *cobra.Command, _ []string) error {
 	if sp := summarizeProposals(report.Proposals); sp != "" {
 		fmt.Fprintln(out, sp)
 	}
+	printRosterPreview(out, rosterPreview)
 	fmt.Fprintf(out, "replay: %s\n", installReplayCommand(installFl, len(bootstrap) > 0 && !installFl.full && !installFl.minimal && installFl.profile == ""))
 	// Lineage advance is gated on a fully-applied generation (P1-SUBSTRATE-001):
 	// when any live write failed, substrate.Apply did NOT write lineage and

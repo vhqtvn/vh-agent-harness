@@ -67,7 +67,7 @@ func findLivePlatformManagedPath(t *testing.T, root string) string {
 
 // findLiveAuthoredPlatformManagedPath is like findLivePlatformManagedPath but
 // EXCLUDES the platform-regenerated paths (regeneratedPlatformPaths, currently
-// allowed-commands.js and opencode.jsonc). Use this for tests that need a managed path whose
+// allowed-commands.js, opencode.jsonc and the compiled reviewer roster). Use this for tests that need a managed path whose
 // origin-hash three-way preservation actually applies (consumer edits/deletions
 // update respects) — i.e. NOT a path the platform overwrites canonically every
 // apply. The base helper can return a regenerated path (allowed-commands.js IS

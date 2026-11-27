@@ -124,6 +124,10 @@ type seamStaging struct {
 	// re-applies it explicitly when deriving the active platform set
 	// (ActivePlatformPaths) — the ratified formula, defense in depth.
 	inactiveLive map[string]bool
+	// roster is the compiled reviewer roster of this render, or nil when the
+	// roster compiler is bypassed (capability core/review-roster unselected).
+	// The compiled artifact is already written into staging.
+	roster *rosterCompile
 }
 
 // prepareSeamStaging renders the embedded core corpus + active overlay packs
@@ -174,7 +178,7 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 	// profile) and perform the overlay merges (opencode-append deep-merge,
 	// callable-graph append). Returns the LIVE .opencode-relative paths the
 	// overlays contributed so the classifier can mark them overlay_extension.
-	overlayFiles, skillRecords, inactiveLive, err := renderSeamStaging(staging, renderer, renderAnswers, target, bootstrap)
+	overlayFiles, skillRecords, inactiveLive, roster, err := renderSeamStagingWithRoster(staging, renderer, renderAnswers, target, bootstrap)
 	if err != nil {
 		cleanup()
 		return nil, noop, err
@@ -214,6 +218,7 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 		overlayFiles:   overlayFiles,
 		skillRecords:   skillRecords,
 		inactiveLive:   inactiveLive,
+		roster:         roster,
 	}
 	return ps, cleanup, nil
 }
@@ -231,6 +236,12 @@ type SeamApplyOptions struct {
 	// ALL diagnostics as WARN and proceeds instead of refusing. It is never
 	// persisted (no lineage/profile/state write) and never suppresses doctor.
 	AllowBrokenCohort bool
+	// RosterPreview is an optional out-sink: when non-nil and the reviewer
+	// roster compiler ran for this render, seamApply stores the compiled
+	// roster's human-readable preview (effective roster plus the contribution
+	// source of every value) so the caller can print it with its plan. It is
+	// left untouched when the compiler is bypassed.
+	RosterPreview *string
 }
 
 // seamApply renders, classifies, and applies the embedded core corpus into
@@ -291,6 +302,27 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// bootstrap blob is threaded so a greenfield full install lints against
 	// the selection that actually drove the render.
 	warnIfGatedCommitIncoherent(target, ps.staging, opts.Bootstrap)
+
+	// Reviewer roster (H1b): hand the compiled roster's preview to the caller
+	// and flag a legacy override. The legacy file is NOT an input of the
+	// compiler, so a repo carrying both has two roster authorities. This is a
+	// WARNING in H1 — the compiled artifact is not yet read by the live review
+	// orchestrator, which still loads the base roster plus this override —
+	// printed for dry-run and live alike, mirroring the warnings above.
+	//
+	// The warning states that the legacy override REMAINS the live review
+	// input until H2. It must never advise removing it: until the orchestrator
+	// reads the compiled roster, deleting the override silently changes the
+	// live roster (the declarations in review-roster.json are not consumed by
+	// a live review yet).
+	if ps.roster != nil {
+		if opts.RosterPreview != nil {
+			*opts.RosterPreview = ps.roster.roster.Preview()
+		}
+		if ps.roster.legacyOverride {
+			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and the compiled roster is not consumed by a live review yet — until the orchestrator reads the compiled roster (handoff H2) the legacy override REMAINS the live review input alongside the managed base, so keep it in place\n", resolver.LegacyOverrideRelPath)
+		}
+	}
 
 	// Pre-write cohort-link check (O4 Slice 2). Two-phase by design: a
 	// plan-only (dry-run) Apply derives the per-path classes WITHOUT taking
@@ -902,6 +934,15 @@ func seedRunShapeDefault(target string) error {
 // seamApply). Non-skill overlay units (agents/commands, permission packs) are
 // NOT recorded: v1 orphan detection is overlay-skill-scoped only.
 func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswers map[string]string, target string, bootstrap []byte) ([]string, []renderstate.Record, map[string]bool, error) {
+	overlayFiles, skillRecords, inactiveLive, _, err := renderSeamStagingWithRoster(staging, renderer, renderAnswers, target, bootstrap)
+	return overlayFiles, skillRecords, inactiveLive, err
+}
+
+// renderSeamStagingWithRoster is renderSeamStaging plus the compiled reviewer
+// roster. The fifth return value is nil when the roster compiler is bypassed
+// (capability core/review-roster unselected); otherwise it carries the
+// effective roster whose artifact was written into staging.
+func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, renderAnswers map[string]string, target string, bootstrap []byte) ([]string, []renderstate.Record, map[string]bool, *rosterCompile, error) {
 	// Fold in the project.config.json-sourced tokens (mission/architecture/db).
 	// project.config.json is project_owned and read LIVE from the target so the
 	// seeded CLAUDE.md/Makefile resolve {{MISSION_SUMMARY}} etc. The config keys
@@ -918,7 +959,7 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// false-flag drift on every gated agent block.
 	capAnswers, renderPacks, capCatalog, capSelected, err := resolveCapabilityAnswers(target, bootstrap)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	renderAnswers = mergeRenderAnswers(renderAnswers, capAnswers)
 	// Capability-owned core-output filter (Slice 2): compile the per-request
@@ -947,14 +988,23 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// inactive-residue exemption, or silently being absent (when selected). It
 	// runs BEFORE any rendering or staging.
 	if err := validateCoreOutputsSourceExistence(capCatalog); err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	if err := renderer.Render(staging, substrate.RenderSpec{
 		TemplateSource:   corpus.CoreDir,
 		Answers:          renderAnswers,
 		ExcludeLivePaths: corePlan.InactiveLivePaths,
 	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: render into staging: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: render into staging: %w", err)
+	}
+	// Reviewer roster (H1b): compile the layered declarations over the staged
+	// shipped base and overwrite the staged artifact placeholder. This runs
+	// inside the shared render so `update`, `update --dry-run`, `install` and
+	// `doctor` compile the same roster from the same inputs. It is a no-op
+	// (roster == nil) unless capability core/review-roster is selected.
+	roster, err := compileSeamRoster(staging, target, capSelected, capCatalog, bootstrap)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	// Greenfield bootstrap seeding parity: when a bootstrap recipe drives this
 	// render and the target has NO live profile, REPLACE the staged platform
@@ -969,10 +1019,10 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 		if _, statErr := os.Stat(filepath.Join(target, harnessProfileName)); os.IsNotExist(statErr) {
 			stagedProfile := filepath.Join(staging, filepath.FromSlash(harnessProfileName))
 			if err := os.MkdirAll(filepath.Dir(stagedProfile), 0o755); err != nil {
-				return nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile dir: %w", err)
+				return nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile dir: %w", err)
 			}
 			if err := os.WriteFile(stagedProfile, bootstrap, 0o644); err != nil {
-				return nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile: %w", err)
+				return nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile: %w", err)
 			}
 		}
 	}
@@ -1008,7 +1058,7 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 			// from the profile overlays: list / capabilities: selection.
 			// Refusing the whole render is correct: a partial overlay set is
 			// unpredictable state.
-			return nil, nil, nil, fmt.Errorf("seam: overlay %q (selected via the profile overlays: list or a resolved capability) failed to open: %w\n"+
+			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %q (selected via the profile overlays: list or a resolved capability) failed to open: %w\n"+
 				"fix the pack or remove it from the profile overlays: list / capabilities: selection; refusing to render an incomplete overlay set",
 				name, err)
 		}
@@ -1017,14 +1067,14 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 		// at the explicit S2 managed→owned replacement path.
 		shadow, err := pack.DetectShadowing(existing)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("seam: overlay %s: shadow check: %w", name, err)
+			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: shadow check: %w", name, err)
 		}
 		if shadow != nil {
-			return nil, nil, nil, shadow
+			return nil, nil, nil, nil, shadow
 		}
 		rendered, err := pack.RenderUnits(staging, renderAnswers)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		overlayFiles = append(overlayFiles, rendered...)
 		for _, rel := range rendered {
@@ -1059,10 +1109,10 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 			})
 		}
 		if err := pack.MergeAppend(staging); err != nil {
-			return nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		if err := pack.AppendCallableGraph(staging); err != nil {
-			return nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		// Materialize the pack's self-describing permission descriptor (if any)
 		// so the Go-native permission emitter (internal/permconfig) can resolve
@@ -1070,7 +1120,7 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 		// canonical Go tables hardcoding any pack's agents.
 		ppRel, err := pack.MaterializePermissionPack(staging)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		if ppRel != "" {
 			overlayFiles = append(overlayFiles, ppRel)
@@ -1083,7 +1133,7 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// silently dropped.
 	report, err := overlay.InjectExtensionSnippets(staging, packs, renderAnswers)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: inject prompt-extension snippets: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: inject prompt-extension snippets: %w", err)
 	}
 	for _, o := range report.Orphans {
 		fmt.Fprintf(os.Stderr, "seam: warning: orphan prompt-extension snippet (no matching anchor): pack=%s target=%s slot=%s\n", o.Pack, o.TargetRel, o.Slot)
@@ -1100,12 +1150,12 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// auto-coheres with the canonical form.
 	permPacks, err := permconfig.LoadPacks(staging)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: load permission-packs: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: load permission-packs: %w", err)
 	}
 	cfgPath := filepath.Join(staging, "opencode.jsonc")
 	data, err := os.ReadFile(cfgPath)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: read staged opencode.jsonc for permission emission: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: read staged opencode.jsonc for permission emission: %w", err)
 	}
 	features := permconfig.Features{Backlog: renderAnswers["features.backlog"] == "true"}
 	// Phase 2c permission transform (F-intent): if the project maintains a
@@ -1115,20 +1165,32 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// the emitter (sole writer of opencode.jsonc) sees the merged intent. doctor
 	// re-renders via this same pipeline so a changed/malformed transform surfaces
 	// as drift or a loud FAIL — never silent.
-	roster, err := permconfig.ExtractRoster(data)
+	//
+	// Reviewer roster (H1b): register the compiled seats (the dynamic agent
+	// blocks plus their permission pack) BEFORE the transform and the canonical
+	// emitter read the config, so both treat a declared seat like any other
+	// rendered agent. A no-op when the compiler is bypassed.
+	data, rosterPack, err := applyRosterToConfig(data, roster)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: extract agent roster: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
-	extra, err := applyConfigTransform(target, data, roster, renderPacks, renderAnswers)
+	if roster != nil {
+		permPacks = append(permPacks, rosterPack)
+	}
+	agentRoster, err := permconfig.ExtractRoster(data)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: extract agent roster: %w", err)
+	}
+	extra, err := applyConfigTransform(target, data, agentRoster, renderPacks, renderAnswers)
+	if err != nil {
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	emitted, err := permconfig.EmitWithExtra(data, permPacks, features, extra)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: emit canonical permissions: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: emit canonical permissions: %w", err)
 	}
 	if err := os.WriteFile(cfgPath, emitted, 0o644); err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: write canonical opencode.jsonc: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: write canonical opencode.jsonc: %w", err)
 	}
 	// Phase 4 capability-installer: post-render fail-closed reference
 	// validation. Assert that no reference in the just-emitted opencode.jsonc
@@ -1142,7 +1204,7 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// closed before the broken artifact reaches the live tree. True no-op when
 	// the render is consistent (the dogfood render today).
 	if err := validateRenderedRefs(staging, emitted); err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	// Generate allowed-commands.js from the same Go canonical tables so the
 	// shell-guard runtime hook (which imports it as a JS module at exec time)
@@ -1153,12 +1215,12 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 	// see the runbook: vh-agent-harness docs preserved-managed-reconciliation.
 	acDir := filepath.Join(staging, ".opencode", "repo-configs")
 	if err := os.MkdirAll(acDir, 0o755); err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: ensure repo-configs dir: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: ensure repo-configs dir: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(acDir, "allowed-commands.js"), permconfig.GenerateAllowedCommandsJS(), 0o644); err != nil {
-		return nil, nil, nil, fmt.Errorf("seam: write generated allowed-commands.js: %w", err)
+		return nil, nil, nil, nil, fmt.Errorf("seam: write generated allowed-commands.js: %w", err)
 	}
-	return overlayFiles, skillRecords, corePlan.InactiveLivePaths, nil
+	return overlayFiles, skillRecords, corePlan.InactiveLivePaths, roster, nil
 }
 
 // validateCoreOutputsSourceExistence is the runtime half of the CoreOutputs
@@ -1293,6 +1355,11 @@ const (
 var regeneratedPlatformPaths = map[string]bool{
 	allowedCommandsRel: true,
 	opencodeJSONCRel:   true,
+	// The compiled reviewer roster is overwritten by the roster compiler on
+	// every apply where capability core/review-roster is selected (H1b). It is
+	// never gated by the origin store: it is always either absent (capability
+	// unselected) or regenerated.
+	resolver.RosterArtifactRelPath: true,
 }
 
 // effectiveRegeneratedPaths returns the regenerated set actually in force for a

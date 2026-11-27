@@ -1,0 +1,13 @@
+{
+    "_comment": "CORPUS PLACEHOLDER, not a usable roster. The effective reviewer roster is GENERATED: when capability core/review-roster is selected, the roster compiler runs inside the render pipeline (`vh-agent-harness update`), compiles the shipped base (.opencode/config/review-tiers.json) with the optional user-level and repo-level sparse declarations and the repo legacy model selectors, and overwrites this seed in the render staging before anything is written. The seed exists only so the artifact path is classified platform_managed and gated by the capability. roster.compiled is false here and true in every compiled roster: a copy with compiled=false on disk means the compile step was skipped — re-run `vh-agent-harness update`.",
+    "schema_version": 2,
+    "generated": {
+        "by": "vh-agent-harness update",
+        "compiler": "review-roster/1",
+        "note": "UNCOMPILED SEED. The roster compiler replaces this file in the render staging; it is never a review input."
+    },
+    "roster": {
+        "schema_version": 1,
+        "compiled": false
+    }
+}

@@ -155,7 +155,7 @@ func TestInstall_GreenfieldDefaultSeedsFrozenFullRecipe(t *testing.T) {
 	}
 	for _, want := range []string{
 		"profile: supervised",
-		"- core/debate", "- core/gated-commit", "- core/media-perception", "- core/release", "- core/worker-read-only",
+		"- core/debate", "- core/gated-commit", "- core/media-perception", "- core/release", "- core/review-session-model-fallback", "- core/worker-read-only",
 		"- auto-classifier-pilot", "- contract-invariant-audit-pilot", "- formal-verification-pilot",
 		"- frontend-ui-pilot", "- release", "- repo-mail", "- resolve-first-pilot",
 	} {

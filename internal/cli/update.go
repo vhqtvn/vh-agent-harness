@@ -245,11 +245,13 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 	// the signal a consumer needs to know the tokens are unresolved.)
 	warnUnresolvedProjectConfigTokens(os.Stderr, abs)
 
+	var rosterPreview string
 	report, stalePreserved, err := seamApply(SeamApplyOptions{
 		Target:            abs,
 		Answers:           answers,
 		DryRun:            updateDryRun,
 		AllowBrokenCohort: updateAllowBrokenCohort,
+		RosterPreview:     &rosterPreview,
 	})
 	if err != nil {
 		return err
@@ -257,6 +259,7 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 
 	if updateDryRun {
 		printDryRunPlan(out, "update", abs, report)
+		printRosterPreview(out, rosterPreview)
 		// --prune-orphans composes with --dry-run: print what the prune WOULD do
 		// without deleting anything. Emitted here (not inside the shared
 		// printDryRunPlan in guide.go, which a parallel slice owns) so this
@@ -281,6 +284,7 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 	if sp := summarizeProposals(report.Proposals); sp != "" {
 		fmt.Fprintln(out, sp)
 	}
+	printRosterPreview(out, rosterPreview)
 	if report.LineagePath != "" {
 		fmt.Fprintf(out, "lineage: %s\n", report.LineagePath)
 	}

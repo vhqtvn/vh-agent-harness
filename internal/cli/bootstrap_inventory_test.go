@@ -64,6 +64,15 @@ var bootstrapCapabilityLedger = []bootstrapInventoryDecision{
 	{name: "core/gated-commit", decision: "in", reason: "gated-commit protocol"},
 	{name: "core/media-perception", decision: "in", reason: "read-only perception specialist"},
 	{name: "core/release", decision: "in", reason: "release specialist (via the release overlay pack)"},
+	// The reviewer-roster compiler is deliberately DEFAULT-OUT (Decision 7):
+	// an install that has not opted in must render byte-identically to a build
+	// without it, so it is absent from every preset and from the frozen recipe.
+	{name: "core/review-roster", decision: "out", reason: "reviewer-roster compiler; opt-in — selecting it adopts the compiler for the repo"},
+	// The session-model fallback is INDEPENDENTLY activated (Decision 7, debate
+	// A1): default-in for NEW full installs through this explicit decision
+	// plus the frozen recipe; EXISTING installs are unchanged (the minimal
+	// core default is never widened, and reconciliation never backfills it).
+	{name: "core/review-session-model-fallback", decision: "in", reason: "session-model fallback for unresolved reviewer seats; default-in for new full installs only"},
 	{name: "core/worker-read-only", decision: "in", reason: "prompt-scoped read-only worker"},
 }
 
