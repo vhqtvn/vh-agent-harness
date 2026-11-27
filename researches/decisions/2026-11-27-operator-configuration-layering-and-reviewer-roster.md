@@ -24,7 +24,7 @@ The authority levels of the positions recorded herein are:
 
 ## 1. Problem and Operator Context
 
-The harness operator manages 10+ active repositories using `vh-agent-harness` concurrently on a single Linux workstation. In this operational environment, model provider quotas, rate limits, and pricing structures fluctuate frequently, causing frequent model churn. 
+The harness operator manages 10+ active repositories using `vh-agent-harness` concurrently on a single Linux workstation. In this operational environment, model provider quotas, rate limits, and pricing structures fluctuate frequently, causing frequent model churn.
 
 Under the existing codebase design, configuring or updating reviewer models requires repetitively touching per-repository files across every workspace. To address this friction while protecting repo stability, the architecture must balance several operational goals and constraints:
 
@@ -72,7 +72,7 @@ Every code anchor cited in this record has been verified against the current rep
 
 ## 3. Decision 1: Compile Target & Single Effective Roster
 
-1. **Dedicated Generated Output:** The compilation pipeline targets a separate, generated, `platform_managed` effective roster file (e.g., `.opencode/config/effective-review-roster.json`). 
+1. **Dedicated Generated Output:** The compilation pipeline targets a separate, generated, `platform_managed` effective roster file (e.g., `.opencode/config/effective-review-roster.json`).
 2. **Legacy Override Untouched:** The legacy operator override `.opencode/repo-configs/review-tiers.json` remains strictly unmanaged and is **never written or modified** by the harness compiler.
 3. **Dual Consumer Realignment:** Both consumers—the live prompt (`commit-reviewer.md`) and the reference test loader (`tier_cascade.py`)—shall be realigned to read exclusively from the single generated effective roster.
 4. **Single Deterministic Resolver:** One unified resolver in the Go engine feeds compilation, `--dry-run` previews, CLI explanations, and `doctor` diagnostic checks, eliminating split-brain behavior.
@@ -127,10 +127,10 @@ Overrides at both user and repository levels utilize a sparse exception vocabula
 
 ## 7. Decision 5: Ordering & Cascade Topology
 
-1. **Deterministic Ordering:** Leaf dispatch ordering within tiers is governed by explicit numeric `order` values.
+1. **Deterministic Ordering:** Leaf ranking within tiers is governed by explicit numeric `order` values, establishing enumeration rank, lightweight-pick rank, and fallback-chain rank.
 2. **Stable Shipped Ranks:** Default seats carry stable default ranks (`commit-reviewer-a`: 10, `b`: 20, `c`: 30, `d`: 40, `e`: 50).
 3. **Tie-Breaking:** Identical `order` values break ties deterministically by alphanumeric sort on the full agent ID.
-4. **Topological Invariant:** Ordering affects only the sequential dispatch sequence within a tier; it cannot violate tier boundaries, fail-fast escalation rules, or consensus thresholds.
+4. **Topological Invariant:** Tier leaves are dispatched in parallel; `order` establishes enumeration rank, lightweight-pick rank, and fallback-chain rank rather than a sequential dispatch sequence. Ordering cannot violate tier boundaries, fail-fast escalation rules, or consensus thresholds. (Serializing leaf dispatch within a tier is a separate topology change not decided in this record.)
 
 ---
 
@@ -188,7 +188,7 @@ Overrides at both user and repository levels utilize a sparse exception vocabula
 
 ### Ratified Text (Verbatim)
 > "Target a thin allowlisted existing-update runner for the first release, gated on single-repository named-ID runtime acceptance and a reconciled handoff budget; if either gate is unmet, defer fleet delivery until those conditions hold."
-> 
+>
 > "Defer full H3; reconsider expansion after thin-runner acceptance identifies a concrete fleet requirement beyond its bounded scope."
 
 ### Thin Runner Scope & Guarantees:
@@ -300,6 +300,18 @@ The following limits of current evidence are explicitly recorded to prevent over
 3. **Handoff Effort Estimates:** Engineering effort estimates for H1, H2, and H3-thin are planning projections, not empirical guarantees.
 4. **Parent Model vs. System Default:** Probe E0 did not definitively isolate whether OpenCode defaulted to the parent session's model or to a global fallback provider default configured in `~/.config/opencode/`.
 5. **Slice D Verification Status:** The verification of commit `20f0793` currently rests on the author's local pre-commit verification run; no durable cross-environment CI receipt has been archived yet.
+
+### Slice D Verification Receipt (2026-11-27)
+- Run on `HEAD` `0f5e0e69bfdde7340c2cb3cd1e50256b705a6231`, tree `58d0e02d9c5bfd652c4bf0e2fb4dd77f9a2aa9d5`. `20f0793` (tree `1c83f72a8e3a5c3e72de2f77782f469c23763933`) is an ancestor; the only differing paths are two documentation files (`docs/planning/backlog.md` and this record). Clean tree before and after. Toolchain: go1.25.0 linux/amd64, Node v26.13.1.
+- `gofmt -l .`: exit 0; one gitignored scratch path from another session listed; the tracked Go set is clean. `go vet ./...`: exit 0, no findings. `go test ./... -count=1`: exit 0; 33 `ok`, 1 `[no test files]`, 0 `FAIL`. `make test-js`: exit 0; 331 pass, 0 fail, 1 skipped.
+- Caveats: the run was on `HEAD`, which includes the two later documentation files; `go build ./...`, `make build`, and `make update` were not run.
+```behavioral-closure
+path: repository pre-commit verification for 20f0793 (tracked code tree, identical at HEAD 0f5e0e6, tree 58d0e02d)
+verifier: canonical checks gofmt, go vet, go test ./... -count=1, make test-js  # gofmt holds for the tracked .go set only; the raw `gofmt -l .` also listed one gitignored, untracked scratch file outside the assessed tree (section 3.1)
+command: go test ./... -count=1
+result: proven
+verdict: proven
+```
 
 ---
 
