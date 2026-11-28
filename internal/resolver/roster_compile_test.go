@@ -164,46 +164,62 @@ func TestCompileRoster_ResetSkipsLowerLayersForEveryKey(t *testing.T) {
 	}
 }
 
-// TestCompileRoster_ActiveSeatsNeedUniqueLastIDSegments is the N10 stopgap.
-// Review consumers key a leaf on the LAST hyphen segment of its id, so two
-// ACTIVE seats sharing it (distinct full ids) fail closed with an error that
-// names both seats. Inactive seats never join a tier and are exempt.
-func TestCompileRoster_ActiveSeatsNeedUniqueLastIDSegments(t *testing.T) {
-	// Seats c and d are deactivated so the active-count fence cannot mask
-	// the collision: 4 active, 3 generalists.
-	repo := mustDecl(t, SourceRepo, testRepoSource, `{"reviewers":{
+// TestCompileRoster_ActiveSeatsMayShareLastIDSegment is the N10 lift. Review
+// consumers attribute a seat by its FULL agent ID, so two ACTIVE seats that
+// share a last hyphen segment (distinct full ids) compile and are registered
+// as two independently addressable seats. The compiler used to fail closed
+// on this pair because the reference cascade keyed a leaf on that segment.
+func TestCompileRoster_ActiveSeatsMayShareLastIDSegment(t *testing.T) {
+	// Seats c and d are deactivated so the pair cannot trip the active-count
+	// fence: 4 active, 3 generalists.
+	const decl = `{"reviewers":{
 		"commit-reviewer-c":{"active":false},"commit-reviewer-d":{"active":false},
-		"commit-reviewer-sec-audit":{},"commit-reviewer-perf-audit":{}}}`)
-	err := compileErr(t, RosterInput{Mode: RosterModeInherit, Repo: repo},
-		`active seats commit-reviewer-perf-audit, commit-reviewer-sec-audit share the last id segment "audit"`,
-		"rename the declared seat(s)")
-	for _, masked := range []string{"active reviewer seat(s)", "generalist seat(s)"} {
-		if strings.Contains(err, masked) {
-			t.Fatalf("the collision must stand on its own, not be masked by the %q fence: %s", masked, err)
+		"commit-reviewer-sec-audit":{},"commit-reviewer-perf-audit":{}}}`
+	for _, fallback := range []bool{false, true} {
+		r := compileOK(t, RosterInput{Mode: RosterModeInherit, Repo: mustDecl(t, SourceRepo, testRepoSource, decl), SessionModelFallback: fallback})
+		sec, perf := seatOf(t, r, "commit-reviewer-sec-audit"), seatOf(t, r, "commit-reviewer-perf-audit")
+		// Each full ID resolves to its OWN seat: identity is never derived
+		// from the shared "audit" segment.
+		if !sec.Declared || !perf.Declared || !sec.Active || !perf.Active {
+			t.Fatalf("fallback=%v: both declared seats must be active: %+v / %+v", fallback, sec, perf)
+		}
+		if sec == perf {
+			t.Fatalf("the shared last segment collapsed two seats into one")
+		}
+		if got := r.ActiveIDs(); !reflect.DeepEqual(got, []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-perf-audit", "commit-reviewer-sec-audit"}) {
+			t.Fatalf("fallback=%v: active seats in (order, full ID) rank: %v", fallback, got)
+		}
+		if !reflect.DeepEqual(r.Tiers[0].Leaves, r.ActiveIDs()) {
+			t.Fatalf("the tier must list both FULL ids: %v", r.Tiers[0].Leaves)
+		}
+		if got := r.DeclaredIDs(); !reflect.DeepEqual(got, []string{"commit-reviewer-perf-audit", "commit-reviewer-sec-audit"}) {
+			t.Fatalf("declared ids: %v", got)
+		}
+		// The artifact carries the full ids wherever a consumer reads a seat.
+		raw, err := r.MarshalArtifact()
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		for _, id := range []string{"commit-reviewer-sec-audit", "commit-reviewer-perf-audit"} {
+			if !strings.Contains(string(raw), `"`+id+`"`) {
+				t.Fatalf("the artifact must name the full id %q", id)
+			}
 		}
 	}
-	// A declared seat colliding with a SHIPPED seat's single-letter segment.
-	repo = mustDecl(t, SourceRepo, testRepoSource, `{"reviewers":{
-		"commit-reviewer-c":{"active":false},"commit-reviewer-d":{"active":false},"commit-reviewer-x-a":{}}}`)
-	compileErr(t, RosterInput{Mode: RosterModeInherit, Repo: repo},
-		`active seats commit-reviewer-a, commit-reviewer-x-a share the last id segment "a"`)
-	// Control: an INACTIVE declared seat never joins a tier, so no collision.
-	repo = mustDecl(t, SourceRepo, testRepoSource, `{"reviewers":{"commit-reviewer-sec-audit":{},"commit-reviewer-perf-audit":{"active":false}}}`)
-	if got := compileOK(t, RosterInput{Mode: RosterModeInherit, Repo: repo}).ActiveIDs(); !reflect.DeepEqual(got, []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-c", "commit-reviewer-d", "commit-reviewer-sec-audit"}) {
-		t.Fatalf("an inactive seat with a colliding last segment must compile: %v", got)
+	// The other pair the stopgap used to reject: a declared seat whose last
+	// segment equals a SHIPPED seat's single-letter segment.
+	r := compileOK(t, RosterInput{Mode: RosterModeInherit, Repo: mustDecl(t, SourceRepo, testRepoSource, `{"reviewers":{
+		"commit-reviewer-c":{"active":false},"commit-reviewer-d":{"active":false},"commit-reviewer-x-a":{}}}`)})
+	if got := r.ActiveIDs(); !reflect.DeepEqual(got, []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-x-a"}) {
+		t.Fatalf("a declared seat may share a shipped seat's last segment: %v", got)
 	}
-	// Control: distinct last segments compile.
-	repo = mustDecl(t, SourceRepo, testRepoSource, `{"reviewers":{
-		"commit-reviewer-c":{"active":false},"commit-reviewer-d":{"active":false},
-		"commit-reviewer-sec-audit":{},"commit-reviewer-perf-lens":{}}}`)
-	if got := compileOK(t, RosterInput{Mode: RosterModeInherit, Repo: repo}).ActiveCount(); got != 4 {
-		t.Fatalf("distinct last segments must compile: %d active", got)
+	if a, x := seatOf(t, r, "commit-reviewer-a"), seatOf(t, r, "commit-reviewer-x-a"); a.Declared || !x.Declared || a.Role != "r2_contract_data" || x.Role != DefaultRole {
+		t.Fatalf("each seat keeps its own resolved values: %+v / %+v", a, x)
 	}
-	for id, want := range map[string]string{"commit-reviewer-a": "a", "commit-reviewer-sec-audit": "audit", "commit-reviewer-9lives": "9lives"} {
-		if got := lastIDSegment(id); got != want {
-			t.Errorf("lastIDSegment(%q) = %q, want %q", id, got, want)
-		}
-	}
+	// The capacity fences still apply to the pair on their own account.
+	compileErr(t, RosterInput{Mode: RosterModeInherit, Repo: mustDecl(t, SourceRepo, testRepoSource,
+		`{"reviewers":{"commit-reviewer-sec-audit":{},"commit-reviewer-perf-audit":{}}}`)},
+		"6 active reviewer seat(s); the active count must stay in [2, 5]")
 }
 
 func TestCompileRoster_ActiveFalseSuppressesInheritedMembership(t *testing.T) {

@@ -337,7 +337,9 @@ func CoreCatalog() *Catalog {
 			// registered in opencode.jsonc at compile time, not catalogued
 			// here. Its single CoreOutput is the generated effective roster;
 			// the corpus file is a placeholder seed that the compile step
-			// overwrites in the render staging (never written uncompiled).
+			// overwrites in the render staging (the compiler never writes it
+			// uncompiled; `update` restores the placeholder over a stale
+			// compiled artifact once the capability is deselected).
 			HardDeps:     []string{"core/gated-commit"},
 			OptionalDeps: []string{CapabilityReviewSessionModelFallback},
 			CoreOutputs:  []string{RosterArtifactRelPath},
@@ -348,12 +350,12 @@ func CoreCatalog() *Catalog {
 			// to nothing. Independently activated (Decision 7): a NEW full
 			// install selects it through the frozen recipe, an EXISTING
 			// install keeps today's refusal until it selects the capability
-			// itself. In handoff H1 it is a record of INTENT only: selecting
-			// it changes no model binding — an unresolved seat keeps today's
-			// {file:...} selector reference and the live file-based preflight
-			// keeps refusing the dispatch — and it never resolves a key or
-			// activates a seat. Session-model inheritance (dropping that
-			// reference, with its disclosure in the orchestrator) is H2.
+			// itself. It acts only inside a compiled roster: when selected,
+			// an unresolved seat's agent block carries NO `model` key, so the
+			// seat inherits the calling session's model and the review
+			// consumers must disclose that by seat (see EmittedModelRef). It
+			// never resolves a key or activates a seat, and it changes no
+			// binding of a seat that is bound to a literal or a selector.
 			HardDeps: []string{"core/gated-commit"},
 		},
 	)

@@ -38,6 +38,25 @@ that operator-owned override exists. Merge semantics: nested dicts merge
 recursively with the override winning key-by-key; lists (notably ``tiers``)
 and scalars are REPLACED wholesale by the override. The override is the
 operator's roster lever — it never edits the managed base file.
+
+Compiled roster (opt-in capability core/review-roster): when the generated
+effective roster ``.opencode/config/effective-review-roster.json`` exists
+beside the base config and says ``roster.compiled: true``, it is the SINGLE
+source of the review roster — tiers, leaves, roles and lenses are read from
+it and the base + override merge is skipped entirely. Reading the legacy
+files while a compiled roster is active would silently drop the operator's
+declared seats. A compiled roster brings its OWN registered seats
+(``roster.seats[]``, keyed by full agent ID): roster validation checks leaf
+IDs against them instead of the legacy a..e pool, and the session-model
+fallback (``roster.session_model_fallback``) lets an UNRESOLVED seat run on
+the calling session's model — disclosed in every result, never presented as
+a multi-model review. An absent or uncompiled artifact keeps the legacy path
+exactly as it was.
+
+Attribution is by FULL agent ID everywhere: a per-leaf result key is
+``tier{N}_{full leaf id}``, so two seats may share a last id segment
+(``commit-reviewer-sec-audit`` and ``commit-reviewer-perf-audit``) without
+colliding.
 """
 
 from __future__ import annotations
@@ -50,12 +69,14 @@ from pathlib import Path
 from typing import Optional
 
 
-# The bounded-B registered leaf pool. Go registration (resolver catalog,
-# permconfig tables, opencode.jsonc agent blocks) ships exactly these five
-# seats; roster validation rejects any tier or leaf_roles entry naming a leaf
-# outside this set. Registered != active: which subset is on duty is a
-# review-tiers.json roster decision (default active = a..d = 3 generalists +
-# 1 specialist; e is registered but held out via the disabled premium tier).
+# The LEGACY bounded-B registered leaf pool: the five seats Go registration
+# ships unconditionally (resolver catalog, permconfig tables, opencode.jsonc
+# agent blocks). Roster validation checks against it ONLY when no compiled
+# roster is active; a compiled roster (opt-in) replaces it with its own
+# registered seats (``roster.seats[]``). Registered != active: which subset
+# is on duty is a review-tiers.json roster decision (default active = a..d =
+# 3 generalists + 1 specialist; e is registered but held out via the disabled
+# premium tier).
 REGISTERED_LEAVES: tuple[str, ...] = (
     "commit-reviewer-a",
     "commit-reviewer-b",
@@ -63,6 +84,18 @@ REGISTERED_LEAVES: tuple[str, ...] = (
     "commit-reviewer-d",
     "commit-reviewer-e",
 )
+
+# Model binding kinds a compiled roster records per seat (roster.seats[].model
+# .binding). A ``literal`` or ``selector`` binding names a real model; an
+# ``unresolved`` binding names none (see preflight_models).
+MODEL_LITERAL = "literal"
+MODEL_SELECTOR = "selector"
+MODEL_UNRESOLVED = "unresolved"
+_MODEL_BINDINGS = frozenset({MODEL_LITERAL, MODEL_SELECTOR, MODEL_UNRESOLVED})
+
+# Repo-relative location of the repo-local, gitignored per-agent model
+# selectors (``.local/config/agent-model/<agent>``).
+LEGACY_SELECTOR_DIR = ".local/config/agent-model"
 
 # Roles whose seats count as GENERALISTS for roster composition. A generalist
 # covers every finding class (block_finder lens semantics); r1_backup_secondary
@@ -78,6 +111,23 @@ MAX_ACTIVE_LEAVES = 5
 # .opencode/repo-configs/ are unmanaged, so this file is entirely the
 # operator's — the harness never renders or reconciles it.
 REVIEW_TIERS_OVERRIDE_PATH = ".opencode/repo-configs/review-tiers.json"
+
+# The GENERATED effective reviewer roster (platform_managed, written only by
+# `vh-agent-harness update` when capability core/review-roster is selected).
+# It sits beside the managed base config and is consulted by from_file
+# whenever it exists and says `roster.compiled: true`.
+EFFECTIVE_ROSTER_FILENAME = "effective-review-roster.json"
+EFFECTIVE_ROSTER_RELPATH = ".opencode/config/effective-review-roster.json"
+
+# Domain-free disclosure emitted into EVERY result of a review run under the
+# session-model fallback (Decision 7.2): an unresolved seat inherits the
+# calling session's model, and that must never read as a multi-model review.
+SESSION_MODEL_DISCLOSURE = (
+    "session-model fallback active: seat(s) {seats} bind no model of their "
+    "own and inherit the calling session's model — their findings are "
+    "same-model, independently-prompted reviews, NOT a multi-model panel; "
+    "do not present or weigh them as diverse-model corroboration"
+)
 
 # Fixture prerequisite surfaced (never silently passed) when an operator
 # configures a roster with two or more specialist seats: per-class quorum
@@ -158,12 +208,17 @@ class LightweightReviewConfig:
 
 
 class ModelPreflightError(ValueError):
-    """An ACTIVE leaf has no usable model file — dispatch must hard-refuse.
+    """An ACTIVE leaf has no usable model — dispatch must hard-refuse.
 
     Raised by :func:`preflight_models` when ``.local/config/agent-model/<leaf>``
-    is missing or zero bytes for any leaf in an active tier. Model identity is
-    operator-local (gitignored), so this check lives in runtime dispatch, not
-    in any build-time validator.
+    is missing or zero bytes for any leaf in an active tier that depends on a
+    selector file. Model identity is operator-local (gitignored), so this
+    check lives in runtime dispatch, not in any build-time validator. Under a
+    compiled roster two seats never depend on that file: a seat bound to a
+    literal model, and an UNRESOLVED seat covered by the session-model
+    fallback (which inherits the calling session's model and is disclosed —
+    see :func:`session_model_seats`). Without the fallback an unresolved seat
+    is refused exactly like today.
     """
 
 
@@ -195,6 +250,46 @@ class PanelConfig:
 
     def is_generalist(self, leaf: str) -> bool:
         return self.role_of(leaf) in GENERALIST_ROLES
+
+
+@dataclass(frozen=True)
+class SeatModel:
+    """One registered seat's model binding, as the compiled roster records it.
+
+    ``binding`` is ``literal`` (``value`` names the model), ``selector``
+    (``path`` is the repo-relative selector file the seat reads), or
+    ``unresolved`` (no model of its own).
+    """
+
+    binding: str
+    value: Optional[str] = None
+    path: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One registered seat (active or inactive) of a compiled roster.
+
+    Identity is the FULL agent ID (the dict key), never a suffix of it.
+    """
+
+    active: bool
+    model: SeatModel
+
+
+@dataclass
+class CompiledRoster:
+    """Parsed subset of the generated ``roster`` section of an effective roster.
+
+    ``seats`` holds EVERY registered seat by full agent ID; only the active
+    ones serve on a tier. ``session_model_fallback`` records whether the
+    capability core/review-session-model-fallback was selected when the
+    roster was compiled: when true an unresolved seat carries no ``model``
+    key and inherits the calling session's model.
+    """
+
+    seats: dict[str, Seat] = field(default_factory=dict)
+    session_model_fallback: bool = False
 
 
 def _path_aware_match(file_path: str, pattern: str) -> bool:
@@ -251,6 +346,10 @@ class CascadeConfig:
     findings_combination: str = "merge_across_tiers"
     lightweight_review: Optional[LightweightReviewConfig] = None
     panel: Optional[PanelConfig] = None
+    # The compiled roster this config was loaded from, or None on the legacy
+    # path (base config + optional override). Drives registered-seat
+    # validation and the session-model fallback preflight.
+    compiled_roster: Optional[CompiledRoster] = None
 
     SUPPORTED_SCHEMA_VERSIONS = {1, 2}
     SUPPORTED_ESCALATION_POLICIES = {"all_approve"}
@@ -262,16 +361,31 @@ class CascadeConfig:
         cls,
         path: str | Path,
         override_path: str | Path | None = None,
+        *,
+        compiled_path: str | Path | bool | None = None,
     ) -> CascadeConfig:
-        """Load the base config, then additively merge an optional override.
+        """Load the ACTIVE roster: the compiled roster when one is active,
+        otherwise the base config additively merged with an optional override.
+
+        *compiled_path* locates the generated effective roster
+        (``.opencode/config/effective-review-roster.json``). ``None`` (the
+        default) looks for it beside the base config; a path reads that file
+        instead; ``False`` skips the lookup and forces the legacy path. When
+        the file exists and says ``roster.compiled: true`` it is the SINGLE
+        source of tiers, leaves, roles and lenses — the base config and
+        *override_path* are NOT read, because merging the legacy files over a
+        compiled roster would silently drop the operator's declared seats.
 
         *override_path* (canonical location:
         ``.opencode/repo-configs/review-tiers.json``) is the operator-owned
-        project roster lever. When the file exists its keys are deep-merged
-        over the base: nested dicts merge recursively with the override
-        winning; lists (``tiers``) and scalars are replaced wholesale. When
-        it does not exist the base config is used unchanged.
+        project roster lever of the LEGACY path. When the file exists its keys
+        are deep-merged over the base: nested dicts merge recursively with the
+        override winning; lists (``tiers``) and scalars are replaced wholesale.
+        When it does not exist the base config is used unchanged.
         """
+        compiled = cls._read_compiled_roster(path, compiled_path)
+        if compiled is not None:
+            return cls.from_dict(compiled)
         with open(path) as f:
             data = json.load(f)
         if override_path is not None and Path(override_path).is_file():
@@ -279,6 +393,60 @@ class CascadeConfig:
                 override = json.load(f)
             data = _deep_merge(data, override)
         return cls.from_dict(data)
+
+    @staticmethod
+    def _read_compiled_roster(
+        base_path: str | Path,
+        compiled_path: str | Path | bool | None,
+    ) -> Optional[dict]:
+        """Return the parsed compiled roster document, or None for the legacy path.
+
+        None is returned when the lookup is disabled (``compiled_path is
+        False``), when the artifact is absent, or when it is present but NOT
+        compiled (the corpus placeholder says ``roster.compiled: false``: a
+        copy on disk then means the compile step did not run, and the review
+        must fall back to the legacy files). A file that exists but cannot be
+        parsed, or whose ``roster`` section is malformed, raises ValueError:
+        a review must never run on a roster nobody could read.
+        """
+        if compiled_path is False:
+            return None
+        if compiled_path is None:
+            candidate = Path(base_path).with_name(EFFECTIVE_ROSTER_FILENAME)
+        else:
+            candidate = Path(compiled_path)
+        if not candidate.is_file():
+            return None
+        try:
+            with open(candidate) as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"Compiled review roster {candidate} exists but cannot be read "
+                f"as JSON ({exc}) — re-run `vh-agent-harness update`"
+            ) from exc
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"Compiled review roster {candidate} must hold a JSON object"
+            )
+        roster = data.get("roster")
+        if not isinstance(roster, dict):
+            raise ValueError(
+                f"Compiled review roster {candidate} has no `roster` section"
+            )
+        if roster.get("compiled") is not True:
+            return None
+        return data
+
+    def registered_leaves(self) -> frozenset[str]:
+        """The leaf IDs this roster may place on a tier.
+
+        A compiled roster registers its own seats (full agent IDs from
+        ``roster.seats[]``); the legacy path keeps the shipped a..e pool.
+        """
+        if self.compiled_roster is not None:
+            return frozenset(self.compiled_roster.seats)
+        return frozenset(REGISTERED_LEAVES)
 
     @classmethod
     def from_dict(cls, data: dict) -> CascadeConfig:
@@ -408,6 +576,17 @@ class CascadeConfig:
                 leaf_selector=leaf_selector,
             )
 
+        # Compiled roster: a present `roster` section that says compiled:true
+        # brings its own registered seats. They are parsed BEFORE the panel
+        # so leaf_roles entries are validated against them instead of the
+        # legacy a..e pool.
+        roster_data = data.get("roster")
+        compiled_roster: Optional[CompiledRoster] = None
+        registered: Optional[frozenset[str]] = None
+        if isinstance(roster_data, dict) and roster_data.get("compiled") is True:
+            compiled_roster = _parse_compiled_roster(roster_data)
+            registered = frozenset(compiled_roster.seats)
+
         # Parse the optional schema_version 2 panel section — roster-relevant
         # keys only (roles, lenses, leaf_roles). class_ownership and quorum
         # stay UNPARSED routing documentation (see module docstring).
@@ -419,7 +598,12 @@ class CascadeConfig:
                     f"Config field 'panel' must be an object, "
                     f"got {type(panel_data).__name__}"
                 )
-            panel = _parse_panel(panel_data)
+            panel = _parse_panel(panel_data, registered)
+        elif compiled_roster is not None:
+            raise ValueError(
+                "a compiled review roster must carry its `panel` section "
+                "(roles, lenses, leaf_roles)"
+            )
 
         return cls(
             schema_version=schema_version,
@@ -429,6 +613,7 @@ class CascadeConfig:
             findings_combination=findings_combination,
             lightweight_review=lightweight_review,
             panel=panel,
+            compiled_roster=compiled_roster,
         )
 
     def should_use_lightweight_review(self, changed_files: list[str]) -> bool:
@@ -468,13 +653,17 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _parse_panel(panel_data: dict) -> PanelConfig:
+def _parse_panel(panel_data: dict, registered: Optional[frozenset[str]] = None) -> PanelConfig:
     """Parse the roster-relevant subset of the ``panel`` section.
 
     Structural validation happens here (types, complete role/lens entries);
     roster-level composition validation (N>=2 generalists, total<=5, known
-    leaf IDs) happens in :func:`validate_roster`.
+    leaf IDs) happens in :func:`validate_roster`. *registered* is the set of
+    leaf IDs a ``panel.leaf_roles`` entry may name: the compiled roster's own
+    seats when one is active, the shipped a..e pool otherwise.
     """
+    if registered is None:
+        registered = frozenset(REGISTERED_LEAVES)
     roles = panel_data.get("roles", {})
     lenses = panel_data.get("lenses", {})
     leaf_roles_raw = panel_data.get("leaf_roles", {})
@@ -502,10 +691,10 @@ def _parse_panel(panel_data: dict) -> PanelConfig:
                 f"required on any present entry (omit the entry entirely for the "
                 f"generalist default, but never a half entry) — got role={role!r}, lens={lens!r}"
             )
-        if leaf not in REGISTERED_LEAVES:
+        if leaf not in registered:
             raise ValueError(
                 f"panel.leaf_roles names unknown leaf {leaf!r}; registered pool is "
-                f"{list(REGISTERED_LEAVES)}"
+                f"{sorted(registered)}"
             )
         if role not in roles:
             raise ValueError(
@@ -518,6 +707,71 @@ def _parse_panel(panel_data: dict) -> PanelConfig:
         leaf_roles[leaf] = LeafRole(role=role, lens=lens)
 
     return PanelConfig(roles=roles, lenses=lenses, leaf_roles=leaf_roles)
+
+
+def _parse_compiled_roster(roster_data: dict) -> CompiledRoster:
+    """Parse the ``roster`` section of a compiled effective roster.
+
+    Only what a review consumes is read: every registered seat by FULL agent
+    ID with its active flag and model binding, and the session-model fallback
+    selection. Per-key contribution sources are provenance for humans and are
+    deliberately not parsed. Every shape problem raises ValueError — the
+    file is generated, so a malformed section means it was hand-edited or
+    truncated, and a review must not run on a guess.
+    """
+    seats_raw = roster_data.get("seats")
+    if not isinstance(seats_raw, list) or not seats_raw:
+        raise ValueError(
+            "compiled review roster: roster.seats must be a non-empty array"
+        )
+    seats: dict[str, Seat] = {}
+    for index, entry in enumerate(seats_raw):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"compiled review roster: roster.seats[{index}] must be an object"
+            )
+        leaf = entry.get("id")
+        if not isinstance(leaf, str) or not leaf:
+            raise ValueError(
+                f"compiled review roster: roster.seats[{index}].id must be a non-empty string"
+            )
+        if leaf in seats:
+            raise ValueError(
+                f"compiled review roster: seat {leaf!r} is listed more than once"
+            )
+        active = entry.get("active")
+        if not isinstance(active, bool):
+            raise ValueError(
+                f"compiled review roster: seat {leaf!r} field 'active' must be a boolean"
+            )
+        model_raw = entry.get("model")
+        if not isinstance(model_raw, dict):
+            raise ValueError(
+                f"compiled review roster: seat {leaf!r} has no `model` object"
+            )
+        binding = model_raw.get("binding")
+        if binding not in _MODEL_BINDINGS:
+            raise ValueError(
+                f"compiled review roster: seat {leaf!r} has unknown model binding "
+                f"{binding!r}; expected one of {sorted(_MODEL_BINDINGS)}"
+            )
+        value = model_raw.get("value")
+        path = model_raw.get("path")
+        if binding == MODEL_LITERAL and not (isinstance(value, str) and value):
+            raise ValueError(
+                f"compiled review roster: seat {leaf!r} has a literal binding without a model value"
+            )
+        if binding == MODEL_SELECTOR and not (isinstance(path, str) and path):
+            raise ValueError(
+                f"compiled review roster: seat {leaf!r} has a selector binding without a selector path"
+            )
+        seats[leaf] = Seat(active=active, model=SeatModel(binding=binding, value=value, path=path))
+    fallback = roster_data.get("session_model_fallback", False)
+    if not isinstance(fallback, bool):
+        raise ValueError(
+            "compiled review roster: roster.session_model_fallback must be a boolean"
+        )
+    return CompiledRoster(seats=seats, session_model_fallback=fallback)
 
 
 def active_leaves(config: CascadeConfig) -> list[str]:
@@ -562,14 +816,20 @@ def validate_roster(config: CascadeConfig) -> list[str]:
 
     Raises ValueError on any hard violation (panel configs only):
       - a leaf ID appearing in more than one tier (or twice in one tier);
-      - a leaf ID outside the registered 5-seat pool;
+      - a leaf ID outside the registered pool — the shipped a..e pool on the
+        legacy path, the compiled roster's own seats when one is active;
       - fewer than MIN_GENERALISTS (=2) active generalist seats;
       - more than MAX_ACTIVE_LEAVES (=5) active leaves total.
 
+    A COMPILED roster is additionally checked for membership consistency:
+    its tiers must list exactly the seats ``roster.seats[]`` marks active,
+    so a hand-edited or truncated artifact can never dispatch a seat the
+    compiler held out, nor drop one it activated.
+
     Structural panel checks (incomplete role/lens entries, unknown
     roles/lenses/leaves in leaf_roles) are enforced at parse time in
-    _parse_panel, which from_file/from_dict always run when a panel section
-    is present — so they also reject before dispatch. (Parse-time tier
+    _parse_panel, which from_file/from_dict always run when a panel section is
+    present — so they also reject before dispatch. (Parse-time tier
     checks — non-empty leaves, valid aggregation, at least one active tier —
     apply to v1 configs too, exactly as they always have.)
 
@@ -586,6 +846,7 @@ def validate_roster(config: CascadeConfig) -> list[str]:
         return []
 
     warnings: list[str] = []
+    registered = config.registered_leaves()
 
     seen: set[str] = set()
     for tier in config.tiers:
@@ -596,17 +857,27 @@ def validate_roster(config: CascadeConfig) -> list[str]:
                     f"may serve on at most one tier"
                 )
             seen.add(leaf)
-            if leaf not in REGISTERED_LEAVES:
+            if leaf not in registered:
                 raise ValueError(
                     f"tier {tier.name!r} names unknown leaf {leaf!r}; registered pool "
-                    f"is {list(REGISTERED_LEAVES)}"
+                    f"is {sorted(registered)}"
                 )
 
     active = active_leaves(config)
+    if config.compiled_roster is not None:
+        active_seats = {
+            leaf for leaf, seat in config.compiled_roster.seats.items() if seat.active
+        }
+        if set(active) != active_seats:
+            raise ValueError(
+                "compiled review roster is inconsistent: its tiers list active "
+                f"seat(s) {sorted(set(active))} but roster.seats marks "
+                f"{sorted(active_seats)} active — re-run `vh-agent-harness update`"
+            )
     if len(active) > MAX_ACTIVE_LEAVES:
         raise ValueError(
             f"active roster has {len(active)} leaves; bounded-B capacity is at most "
-            f"{MAX_ACTIVE_LEAVES} (registered pool {list(REGISTERED_LEAVES)})"
+            f"{MAX_ACTIVE_LEAVES} (registered pool {sorted(registered)})"
         )
 
     generalists, specialists = roster_composition(config)
@@ -627,25 +898,72 @@ def validate_roster(config: CascadeConfig) -> list[str]:
     return warnings
 
 
+def session_model_seats(config: CascadeConfig) -> list[str]:
+    """ACTIVE seats that inherit the calling session's model, in tier order.
+
+    Under a compiled roster with the session-model fallback selected
+    (``roster.session_model_fallback``), a seat whose model binding is
+    ``unresolved`` carries no model of its own and runs on the model of the
+    session that called the review. Every such seat MUST be disclosed
+    (Decision 7.2 — never present a single-model seat as a multi-model
+    review), so :func:`run_cascade` copies this list into every result. Empty
+    on the legacy path and whenever the fallback is not selected.
+    """
+    roster = config.compiled_roster
+    if roster is None or not roster.session_model_fallback:
+        return []
+    return [
+        leaf
+        for leaf in active_leaves(config)
+        if roster.seats[leaf].model.binding == MODEL_UNRESOLVED
+    ]
+
+
+def _selector_relative_path(config: CascadeConfig, leaf: str) -> str:
+    """Repo-relative selector file *leaf* reads its model from (legacy path)."""
+    return f"{LEGACY_SELECTOR_DIR}/{leaf}"
+
+
 def preflight_models(
     config: CascadeConfig,
     repo_root: str | Path = ".",
 ) -> None:
-    """Hard-refuse dispatch when any ACTIVE leaf has no usable model file.
+    """Hard-refuse dispatch when any ACTIVE leaf has no usable model.
 
-    For every leaf on an active tier, ``<repo_root>/.local/config/agent-model/
-    <leaf>`` must exist and be non-empty. Model identity is operator-local
-    (gitignored, never in templates), so this is a RUNTIME dispatch check —
-    the orchestrator runs it BEFORE invoking any leaf (lightweight Step 0 or
-    tier cascade alike), and :func:`run_cascade` enforces the same refusal
-    MECHANICALLY on its own dispatch path (pre-dispatch, before any leaf is
-    consulted). Raises ModelPreflightError naming every offending seat;
-    returns None when the roster is dispatchable.
+    LEGACY path: for every leaf on an active tier,
+    ``<repo_root>/.local/config/agent-model/<leaf>`` must exist and be
+    non-empty.
+
+    COMPILED roster: each seat's recorded binding decides. A ``literal``
+    binding is a real model and needs no file. A ``selector`` binding needs
+    its recorded selector file to exist and be non-empty. An ``unresolved``
+    binding needs no selector file when the session-model fallback is active
+    — the seat inherits the calling session's model and is recorded as such
+    (:func:`session_model_seats`) — and is refused otherwise, exactly like the
+    legacy path.
+
+    Model identity is operator-local (gitignored, never in templates), so this
+    is a RUNTIME dispatch check — the orchestrator runs it BEFORE invoking any
+    leaf (lightweight Step 0 or tier cascade alike), and :func:`run_cascade`
+    enforces the same refusal MECHANICALLY on its own dispatch path
+    (pre-dispatch, before any leaf is consulted). Raises ModelPreflightError
+    naming every offending seat; returns None when the roster is dispatchable.
     """
-    model_dir = Path(repo_root) / ".local" / "config" / "agent-model"
     problems: list[str] = []
     for leaf in active_leaves(config):
-        model_file = model_dir / leaf
+        seat = config.compiled_roster.seats.get(leaf) if config.compiled_roster else None
+        if seat is not None:
+            if seat.model.binding == MODEL_LITERAL:
+                continue  # bound to a real model; no selector file involved
+            if (
+                seat.model.binding == MODEL_UNRESOLVED
+                and config.compiled_roster.session_model_fallback
+            ):
+                continue  # inherits the calling session's model; disclosed by run_cascade
+            selector_rel = seat.model.path or _selector_relative_path(config, leaf)
+        else:
+            selector_rel = _selector_relative_path(config, leaf)
+        model_file = Path(repo_root) / selector_rel
         if not model_file.is_file():
             problems.append(f"{leaf}: model file missing ({model_file})")
         elif model_file.stat().st_size == 0:
@@ -701,10 +1019,12 @@ def seat_routing(config: CascadeConfig, leaf: str) -> Optional[dict]:
     This is the reference implementation of the orchestrator's
     ``seat_routing`` block (attention steering ONLY — it changes NO
     disposition, evidence, aggregation, or quorum rule). It MUST be
-    computed from the MERGED configuration (base + operator override, i.e.
-    whatever ``CascadeConfig.from_file`` returned) so that an override
-    changing a leaf's ``role``/``lens`` reaches the leaf's routing payload
-    — reading only the base file would silently drop override changes.
+    computed from the ACTIVE configuration — the compiled roster when one is
+    active, otherwise the base + operator override merge — i.e. whatever
+    ``CascadeConfig.from_file`` returned, so that a change to a leaf's
+    ``role``/``lens`` (declared, or carried by the override on the legacy
+    path) reaches the leaf's routing payload — reading only the base file
+    would silently drop it.
 
     The generalist/specialist branch uses :data:`GENERALIST_ROLES` (both
     ``r1_redundant`` and ``r1_backup_secondary`` are generalists), the same
@@ -752,6 +1072,10 @@ class CascadeResult:
     deferred_findings: list[str] = field(default_factory=list)
     dropped_findings: list[str] = field(default_factory=list)
     resolved_categories: dict[str, int] = field(default_factory=dict)
+    # Seats that ran on the calling session's model (session-model fallback).
+    # A first-class field, not only a note: the disclosure cannot be dropped
+    # by trimming validation_notes.
+    session_model_seats: list[str] = field(default_factory=list)
 
 
 def _lower_confidence(c1: Confidence, c2: Confidence) -> Confidence:
@@ -939,8 +1263,16 @@ def run_cascade(
     the orchestrator prompt mandates. The refusal does not depend on
     orchestrator prompt conformance: run_cascade itself hard-refuses
     (ModelPreflightError) before ANY leaf — lightweight or tier — is
-    consulted, whenever an ACTIVE leaf's model file is missing or zero
-    bytes. Inactive (disabled-tier) seats are exempt.
+    consulted, whenever an ACTIVE leaf that depends on a model file finds it
+    missing or zero bytes. Inactive (disabled-tier) seats are exempt.
+
+    Attribution is by FULL agent ID: every per-leaf key is
+    ``tier{N}_{full leaf id}``, so same-suffix seats never collide. Seats
+    that run on the calling session's model (compiled roster + session-model
+    fallback) are disclosed three ways, none droppable by trimming notes: a
+    ``[roster]`` line in validation_notes, the result's
+    ``session_model_seats`` list, and ``inherits_session_model`` on the
+    seat's own leaf_results entry.
     """
     # Step -1: ROSTER VALIDATION — hard-reject before ANY dispatch path
     # (duplicate/unknown seat IDs, <2 generalists, >5 active leaves; the
@@ -959,10 +1291,21 @@ def run_cascade(
     # exempt (active_leaves only walks non-disabled tiers).
     preflight_models(config, repo_root=repo_root)
 
-    def _with_roster_notes(notes: str) -> str:
-        if not roster_warnings:
+    # Step -0.4: SESSION-MODEL DISCLOSURE — the seats that will run on the
+    # calling session's model are named up front (Decision 7.2).
+    inherited = session_model_seats(config)
+    inherited_set = set(inherited)
+
+    def _with_roster_notes(notes: str, ran: list[str]) -> str:
+        """Prefix *notes* with the roster warnings and, when *ran* is not
+        empty, the session-model disclosure for exactly the seats that RAN
+        on the calling session's model in this review."""
+        lines = [f"[roster] {w}" for w in roster_warnings]
+        if ran:
+            lines.append("[roster] " + SESSION_MODEL_DISCLOSURE.format(seats=", ".join(ran)))
+        if not lines:
             return notes
-        prefix = "\n".join(f"[roster] {w}" for w in roster_warnings)
+        prefix = "\n".join(lines)
         return f"{prefix}\n{notes}" if notes else prefix
 
     # Step 0: Lightweight review check
@@ -999,6 +1342,22 @@ def run_cascade(
             deferred_ids = [f.get("id", "?") for f in lw_findings if f.get("disposition") == Disposition.DEFER.value]
             dropped_ids = [f.get("id", "?") for f in lw_findings if f.get("disposition") == Disposition.DROP.value]
 
+            lw_result: dict = {
+                "verdict": lr.verdict.value,
+                "confidence": lr.confidence.value,
+                "risk": lr.risk.value,
+                "issue_count": lr.issue_count,
+                "blocking_count": len(blocking_ids),
+                "deferred_count": len(deferred_ids),
+                "dropped_count": len(dropped_ids),
+                # Full-ID attribution: the single leaf that actually ran.
+                "leaf": leaf_name,
+            }
+            # Only the seat that ran is disclosed as inherited here.
+            lw_inherited = [leaf_name] if leaf_name in inherited_set else []
+            if lw_inherited:
+                lw_result["inherits_session_model"] = True
+
             return CascadeResult(
                 verdict=lr.verdict,
                 confidence=lr.confidence,
@@ -1007,22 +1366,15 @@ def run_cascade(
                 followups=lr.followups,
                 reviewed_files=lr.reviewed_files,
                 split_reason=lr.split_reason,
-                validation_notes=_with_roster_notes(lr.validation_notes or "Lightweight single-leaf review"),
+                validation_notes=_with_roster_notes(lr.validation_notes or "Lightweight single-leaf review", lw_inherited),
                 tiers_executed=[tier.name],
                 tiers_skipped=[t.name for t in config.tiers if t.name != tier.name],
-                leaf_results={"lightweight": {
-                    "verdict": lr.verdict.value,
-                    "confidence": lr.confidence.value,
-                    "risk": lr.risk.value,
-                    "issue_count": lr.issue_count,
-                    "blocking_count": len(blocking_ids),
-                    "deferred_count": len(deferred_ids),
-                    "dropped_count": len(dropped_ids),
-                }},
+                leaf_results={"lightweight": lw_result},
                 lightweight=True,
                 findings=lw_findings,
                 deferred_findings=deferred_ids,
                 dropped_findings=dropped_ids,
+                session_model_seats=lw_inherited,
             )
 
     combined_blocking: list[dict] = []
@@ -1031,6 +1383,8 @@ def run_cascade(
     combined_files: set[str] = set()
     combined_notes: list[str] = []
     all_leaf_results: dict[str, dict] = {}
+    # Seats that actually RAN on the calling session's model so far.
+    inherited_ran: list[str] = []
     tiers_executed: list[str] = []
     tiers_skipped: list[str] = []
     overall_confidence = Confidence.HIGH
@@ -1047,13 +1401,11 @@ def run_cascade(
         # Gather results for this tier's leaves
         tier_results: list[LeafResult] = []
         for leaf_idx, leaf_name in enumerate(tier.leaves):
-            # Hardened seat-letter extraction: split on the final hyphen so
-            # any registered leaf id (commit-reviewer-a .. -e, and any future
-            # -f/-g style id) keys correctly. The old leaf_name[-1] form
-            # happened to work for single-letter suffixes but is fragile by
-            # accident rather than by construction.
-            leaf_letter = leaf_name.split("-")[-1]  # e.g. "commit-reviewer-b" -> "b"
-            leaf_key = f"tier{tier_idx + 1}_{leaf_letter}"
+            # Full-ID attribution: the key carries the leaf's FULL agent ID,
+            # never a suffix of it, so two seats may share a last id segment
+            # (commit-reviewer-sec-audit / commit-reviewer-perf-audit) without
+            # colliding. Merge notes below are labeled with this same key.
+            leaf_key = f"tier{tier_idx + 1}_{leaf_name}"
 
             if leaf_name in leaf_simulator:
                 lr = leaf_simulator[leaf_name]
@@ -1088,6 +1440,10 @@ def run_cascade(
                 "deferred_count": deferred_count,
                 "dropped_count": dropped_count,
             }
+            if leaf_name in inherited_set:
+                # The seat ran on the calling session's model (Decision 7.2).
+                leaf_dict["inherits_session_model"] = True
+                inherited_ran.append(leaf_name)
             if lr.failed:
                 leaf_dict["failed"] = True
             all_leaf_results[leaf_key] = leaf_dict
@@ -1159,7 +1515,7 @@ def run_cascade(
                     followups=combined_followups,
                     reviewed_files=sorted(combined_files),
                     split_reason=None,
-                    validation_notes=_with_roster_notes("\n".join(combined_notes)),
+                    validation_notes=_with_roster_notes("\n".join(combined_notes), list(inherited_ran)),
                     tiers_executed=tiers_executed,
                     tiers_skipped=tiers_skipped,
                     leaf_results=all_leaf_results,
@@ -1167,6 +1523,7 @@ def run_cascade(
                     deferred_findings=[f.get("id", "?") for f in combined_findings if f.get("disposition") == Disposition.DEFER.value],
                     dropped_findings=[f.get("id", "?") for f in combined_findings if f.get("disposition") == Disposition.DROP.value],
                     resolved_categories=resolved_categories,
+                    session_model_seats=list(inherited_ran),
                 )
             elif tier_verdict == Verdict.SPLIT:
                 return CascadeResult(
@@ -1177,7 +1534,7 @@ def run_cascade(
                     followups=combined_followups,
                     reviewed_files=sorted(combined_files),
                     split_reason="; ".join(split_reasons),
-                    validation_notes=_with_roster_notes("\n".join(combined_notes)),
+                    validation_notes=_with_roster_notes("\n".join(combined_notes), list(inherited_ran)),
                     tiers_executed=tiers_executed,
                     tiers_skipped=tiers_skipped,
                     leaf_results=all_leaf_results,
@@ -1185,6 +1542,7 @@ def run_cascade(
                     deferred_findings=[f.get("id", "?") for f in combined_findings if f.get("disposition") == Disposition.DEFER.value],
                     dropped_findings=[f.get("id", "?") for f in combined_findings if f.get("disposition") == Disposition.DROP.value],
                     resolved_categories=resolved_categories,
+                    session_model_seats=list(inherited_ran),
                 )
         else:
             # Non-fail-fast: track worst verdict, continue to next tier
@@ -1205,7 +1563,7 @@ def run_cascade(
         followups=combined_followups,
         reviewed_files=sorted(combined_files),
         split_reason=final_split_reason,
-        validation_notes=_with_roster_notes("\n".join(combined_notes)),
+        validation_notes=_with_roster_notes("\n".join(combined_notes), list(inherited_ran)),
         tiers_executed=tiers_executed,
         tiers_skipped=tiers_skipped,
         leaf_results=all_leaf_results,
@@ -1213,4 +1571,5 @@ def run_cascade(
         deferred_findings=[f.get("id", "?") for f in combined_findings if f.get("disposition") == Disposition.DEFER.value],
         dropped_findings=[f.get("id", "?") for f in combined_findings if f.get("disposition") == Disposition.DROP.value],
         resolved_categories=resolved_categories,
+        session_model_seats=list(inherited_ran),
     )

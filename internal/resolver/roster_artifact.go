@@ -65,11 +65,14 @@ type rosterSection struct {
 	// distinguishable from an effective roster.
 	Compiled bool   `json:"compiled"`
 	Mode     string `json:"mode"`
-	// SessionModelFallback records ONLY that capability
-	// core/review-session-model-fallback is selected. In handoff H1 it is a
-	// record of intent: it changes no model binding in opencode.jsonc and no
-	// seat inherits the calling session's model. Session-model inheritance,
-	// with its disclosure in the orchestrator, arrives with handoff H2.
+	// SessionModelFallback records whether capability
+	// core/review-session-model-fallback is selected. When true, a seat whose
+	// model binding is `unresolved` carries NO `model` key in opencode.jsonc
+	// and inherits the calling session's model; the review consumers (the
+	// orchestrator prompt and the reference loader) MUST disclose that by
+	// seat. When false an unresolved seat keeps its
+	// {file:./.local/config/agent-model/<id>} reference and the review is
+	// refused until a model is configured.
 	SessionModelFallback bool         `json:"session_model_fallback"`
 	ActiveCount          int          `json:"active_count"`
 	GeneralistCount      int          `json:"generalist_count"`
@@ -180,7 +183,7 @@ func (r *CompiledRoster) MarshalArtifact() ([]byte, error) {
 		Generated: rosterGenerated{
 			By:       "vh-agent-harness update",
 			Compiler: rosterCompilerVersion,
-			Note:     "GENERATED effective reviewer roster — do not hand-edit; `vh-agent-harness update` overwrites it. Compiled from the shipped base (.opencode/config/review-tiers.json), the optional user-level and repo-level sparse declarations, and the repo legacy model selectors. The per-key contribution source of every value is recorded in roster.seats[].sources. roster.session_model_fallback only records that core/review-session-model-fallback is selected; in this release it changes no model binding.",
+			Note:     "GENERATED effective reviewer roster — do not hand-edit; `vh-agent-harness update` overwrites it. Compiled from the shipped base (.opencode/config/review-tiers.json), the optional user-level and repo-level sparse declarations, and the repo legacy model selectors. The per-key contribution source of every value is recorded in roster.seats[].sources. roster.session_model_fallback is the live session-model fallback selection: when true, a seat whose model binding is `unresolved` inherits the calling session's model and the review must disclose that by seat; when false such a seat is refused until a model is configured.",
 		},
 		Tiers:               tiers,
 		FailFast:            r.base.FailFast,
@@ -207,26 +210,41 @@ func (r *CompiledRoster) MarshalArtifact() ([]byte, error) {
 }
 
 // EmittedModelRef returns the `model` value of a seat's agent block in the
-// emitted opencode.jsonc. It is the ONE definition of the emitted binding:
-// the seam writes exactly this string (internal/cli/roster_config.go) and the
-// dry-run preview prints it, so the preview can never describe a binding
-// other than the one `update` writes.
+// emitted opencode.jsonc, and whether the block carries one at all. It is the
+// ONE definition of the emitted binding: the seam writes exactly this string
+// (internal/cli/roster_config.go) and the dry-run preview prints it, so the
+// preview can never describe a binding other than the one `update` writes.
 //
-// In handoff H1 the value never depends on the session-model fallback. An
-// unresolved seat keeps today's {file:./<legacy selector dir>/<id>}
-// reference, so the live file-based model preflight keeps refusing the
-// dispatch until the operator configures a model: a seat can never silently
-// run on the calling session's model. Dropping that reference
-// (session-model inheritance, with its disclosure in the orchestrator) is
-// handoff H2.
-func EmittedModelRef(s Seat) string {
+//   - literal model string      -> "<string>", true
+//   - non-empty legacy selector -> "{file:./<selector>}", true (today's form)
+//   - unresolved                -> ("", false) when the session-model fallback
+//     is selected: the block carries NO `model` key, so the seat inherits the
+//     calling session's model (the review consumers disclose that by seat);
+//     ("{file:./<legacy selector dir>/<id>}", true) otherwise, so the
+//     file-based preflight keeps refusing the dispatch until a model is
+//     configured
+//
+// The returned reference is never dangling: seedAgentModelDefaults seeds
+// every {file:./.local/config/agent-model/...} selector it finds in the
+// emitted config, and a legacy-selector binding only ever names a file that
+// already exists non-empty.
+func EmittedModelRef(s Seat, sessionModelFallback bool) (string, bool) {
 	switch s.Model.Kind {
 	case ModelLiteral:
-		return s.Model.Value
+		return s.Model.Value, true
 	case ModelSelector:
-		return "{file:./" + s.Model.Path + "}"
+		return "{file:./" + s.Model.Path + "}", true
+	case ModelUnresolved:
+		if sessionModelFallback {
+			// Session-model inheritance (Decision 7.2): no model key, so
+			// nothing is dangling and the orchestrator must disclose it.
+			return "", false
+		}
 	}
-	return "{file:./" + LegacySelectorDir + "/" + s.ID + "}"
+	// An unknown binding kind falls through to the selector reference (fail
+	// closed): it must never degrade into an empty model or the session
+	// model.
+	return "{file:./" + LegacySelectorDir + "/" + s.ID + "}", true
 }
 
 // Preview renders the compiled roster for humans: every registered seat in
@@ -245,11 +263,17 @@ func (r *CompiledRoster) Preview() string {
 		if s.Active {
 			status = "active"
 		}
+		ref, _ := EmittedModelRef(s, r.SessionModelFallback)
+		if ref == "" {
+			// The one binding with no `model` value to print: the seat
+			// carries no `model` key at all.
+			ref = "(no model key: inherits the calling session's model)"
+		}
 		fmt.Fprintf(&b, "    %s (%s, tier %s%s): role=%s lens=%s order=%s model=%s -> %s",
 			s.ID, tagged(status, s.Sources.Active), s.Tier, declaredSuffix(s.Declared),
 			tagged(s.Role, s.Sources.Role), tagged(s.Lens, s.Sources.Lens),
 			tagged(fmt.Sprintf("%d", s.Order), s.Sources.Order), modelLabel(s, r.SessionModelFallback),
-			EmittedModelRef(s))
+			ref)
 		if s.Alias != "" {
 			fmt.Fprintf(&b, " alias=%s", tagged(s.Alias, s.Sources.Alias))
 		}
@@ -273,28 +297,29 @@ func tagged(value, source string) string {
 	return value + "[" + source + "]"
 }
 
-// modelLabel renders the resolved model binding with its source. In H1 an
-// unresolved seat is refused until a model is configured whether or not the
-// fallback capability is selected: the capability changes no binding, so the
-// preview must never say the seat inherits the calling session's model.
+// modelLabel renders the resolved model binding with its source. An
+// unresolved seat inherits the calling session's model when the session-model
+// fallback is selected (a single-model seat the review must disclose), and is
+// refused until a model is configured when it is not.
 func modelLabel(s Seat, fallback bool) string {
 	switch s.Model.Kind {
 	case ModelLiteral:
 		return "literal " + tagged(s.Model.Value, s.Sources.Model)
 	case ModelSelector:
 		return "selector " + tagged(s.Model.Path, s.Sources.Model)
-	}
-	if fallback {
-		return "unresolved (fallback selected, no live effect until H2: binding unchanged, refused until a model is configured)"
+	case ModelUnresolved:
+		if fallback {
+			return "unresolved (inherits the calling session's model under the session-model fallback; the review must disclose it)"
+		}
 	}
 	return "unresolved (refused until a model is configured)"
 }
 
-// fallbackLabel names the session-model fallback SELECTION. A selected
-// fallback has no live effect in H1, which the label must say.
+// fallbackLabel names the session-model fallback SELECTION and what it means
+// for an unresolved seat.
 func fallbackLabel(on bool) string {
 	if on {
-		return "selected (no live effect until H2)"
+		return "selected (unresolved seats inherit the calling session's model)"
 	}
 	return "not selected"
 }

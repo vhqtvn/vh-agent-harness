@@ -38,17 +38,18 @@ const (
 // applyRosterToConfig registers the compiled roster's seats in the rendered
 // opencode.jsonc and returns the permission pack that carries their rules.
 //
-// For every seat it applies the resolved model binding. In handoff H1 that
-// binding never depends on the session-model fallback: the capability
-// records INTENT only, so an unresolved seat keeps today's
-// {file:./.local/config/agent-model/<id>} reference (see
-// resolver.EmittedModelRef) and this file never deletes a `model` key. The
-// deletion, with session-model inheritance and its disclosure in the
-// orchestrator, moves to H2. A shipped seat must already carry its template
-// block (its absence is a hard inconsistency). A declared seat gets a new
-// block; a block already present under that ID is a collision with another
-// agent definition and fails closed. rc == nil (the compiler bypassed) is a
-// no-op returning the input unchanged.
+// For every seat it applies the resolved model binding (resolver.EmittedModelRef
+// is the one definition). An unresolved seat depends on the session-model
+// fallback: when core/review-session-model-fallback is selected its block
+// carries NO `model` key, so the seat inherits the calling session's model
+// (the review consumers disclose that by seat, Decision 7.2); when it is not
+// selected the seat keeps today's {file:./.local/config/agent-model/<id>}
+// reference and the review is refused until a model is configured. A shipped
+// seat must already carry its template block (its absence is a hard
+// inconsistency). A declared seat gets a new block; a block already present
+// under that ID is a collision with another agent definition and fails
+// closed. rc == nil (the compiler bypassed) is a no-op returning the input
+// unchanged.
 func applyRosterToConfig(data []byte, rc *rosterCompile) ([]byte, permconfig.Pack, error) {
 	if rc == nil || rc.roster == nil {
 		return data, permconfig.Pack{}, nil
@@ -78,7 +79,7 @@ func applyRosterToConfig(data []byte, rc *rosterCompile) ([]byte, permconfig.Pac
 		} else if !exists {
 			return nil, permconfig.Pack{}, fmt.Errorf("review roster: shipped seat %q has no agent block in the rendered config", seat.ID)
 		}
-		applySeatModel(block, seat)
+		applySeatModel(block, seat, rc.roster.SessionModelFallback)
 	}
 	out, err := json.MarshalIndent(root, "", "    ")
 	if err != nil {
@@ -111,17 +112,30 @@ func declaredReviewerBlock(id string) map[string]any {
 //
 //   - literal model string      -> "model": "<string>"
 //   - non-empty legacy selector -> "model": "{file:./<selector>}" (today's form)
-//   - unresolved                -> "model": "{file:./<legacy selector dir>/<id>}",
-//     ALSO today's form, so the seat keeps today's refusal behaviour until a
-//     model is configured
+//   - unresolved, fallback NOT selected -> "model": "{file:./<legacy selector dir>/<id>}"
+//     (today's form, so the seat keeps today's refusal behaviour until a
+//     model is configured)
+//   - unresolved, fallback selected     -> NO `model` key: the seat inherits
+//     the calling session's model
 //
-// The session-model fallback is deliberately NOT a parameter. In H1 it
-// records intent only: it must change no binding, and a seat without a
-// `model` key would dispatch on the calling session's model behind a purely
-// file-based live preflight — undisclosed, and a single-model panel presented
-// as a multi-seat review (Decision 7.2). The reference is never dangling:
-// seedAgentModelDefaults seeds every {file:...} selector it finds in the
-// emitted config as an empty file. Session-model inheritance is H2.
-func applySeatModel(block map[string]any, seat resolver.Seat) {
-	block["model"] = resolver.EmittedModelRef(seat)
+// The deletion is safe only because both review consumers (the orchestrator
+// prompt and the reference loader) read the compiled roster and disclose an
+// inherited seat by ID (Decision 7.2: never present a single-model seat as a
+// multi-model review). The alternative — keeping the {file:...} reference —
+// would be the dangerous form here: an empty selector normalizes at OpenCode
+// config load to NO model key, i.e. the same silent inheritance WITHOUT
+// disclosure, while the file-based preflight would still claim a refusal.
+// Every reference that IS emitted is never dangling: seedAgentModelDefaults
+// seeds each {file:./.local/config/agent-model/...} selector it finds in the
+// emitted config as an empty file, and a legacy-selector binding names a file
+// that already exists non-empty.
+func applySeatModel(block map[string]any, seat resolver.Seat, sessionModelFallback bool) {
+	if ref, ok := resolver.EmittedModelRef(seat, sessionModelFallback); ok {
+		block["model"] = ref
+		return
+	}
+	// An inherited seat carries no model key at all. A shipped seat's
+	// template block ships exactly one — the unresolved {file:...} reference
+	// the delete removes; a declared seat's block never had one.
+	delete(block, "model")
 }

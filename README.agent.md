@@ -120,7 +120,7 @@ real target locations.
 | `.vh-agent-harness/product-prefixes.json` | (optional; not seeded) Declare the product-code surface (directory prefixes) for the coordination cross-boundary-slice hint. Absent or malformed → monorepo default `apps/` + `packages/`; create only for a non-monorepo layout (e.g. `src/`). Read at runtime by `coordination-hints-lib.js` (not the render seam). |
 | `.vh-agent-harness/overlays/<pack>/` | Project overlay: `agents/`, `commands/`, `skills/`, `opencode-append.jsonc`, `permission-pack.jsonc`, `callable-graph-snippet.md`. |
 | `.opencode/repo-configs/forbidden-patterns.project.js` | (seeded blank) Project deny-rules (import builders from `forbidden-patterns.core.js`; each rule needs a `why`). |
-| `.opencode/repo-configs/review-tiers.json` | (optional; not seeded) Commit-reviewer panel roster override — shipped recipe file (copy/edit to configure panel composition; see "Commit-reviewer panel" below). |
+| `.opencode/repo-configs/review-tiers.json` | (optional; not seeded) Commit-reviewer panel roster override on the legacy path — shipped recipe file (copy/edit to configure panel composition; see "Commit-reviewer panel" below). A live review reads it only while no compiled roster is active (see "Review roster compiler" below). |
 | `.vh-agent-harness/config-transform.mjs` | (seeded blank) Project permission transform (F-intent). Returns typed `permissionPatches` merged into every render. NO raw config mutation. See "Permission transform (F-intent)" below. |
 | `.vh-agent-harness/config-transform.core.mjs` | (regenerated) Harness-owned types + Decision constants + builder helpers for the transform. Import, do not edit. |
 | `.opencode/plugins/compaction-primitives.project.md` | Project compaction-recovery block (operational primitives an agent needs after context loss). |
@@ -158,7 +158,7 @@ The selection fields and what they mean (implemented in
 | `capabilities:` | Explicit opt-in. A list of capability IDs (e.g. `core/release`) **unions onto** the `profile:` preset — it adds, never replaces. So `profile: minimal` + `capabilities: [core/debate]` = baseline + debate. |
 | `overlays:` | Expert-override pack selection (e.g. `overlays: [release]`). Renders the named pack(s) directly; capability IDs implied by a listed pack's manifest are also folded into the resolver selection, so the two paths converge. |
 | `modules:` | **Deprecated.** A non-empty `modules:` list emits a one-line warning on every render (update/doctor/inventory) nudging migration to `profile:` + `capabilities:`. Still parsed for backward compat (existing profiles keep working); the values carry no effect. |
-| `review_roster:` | (optional block) Mode for the opt-in review-roster compiler: `review_roster: { mode: disabled \| inherit \| repo-only }`. Absent = `inherit`. Validated with the rest of the profile on every render: `inherit` or `repo-only` while `core/review-roster` is NOT selected, or `disabled` while it IS selected, is a hard error, and a value outside the enum fails profile validation (the whole selection then degrades to baseline, as for any invalid profile, and `doctor` reports it). See "Review roster compiler" below. |
+| `review_roster:` | (optional block) Mode for the opt-in review-roster compiler: `review_roster: { mode: disabled \| inherit \| repo-only }`. Absent = `inherit`. Validated on every render: `inherit` or `repo-only` while `core/review-roster` is NOT selected, or `disabled` while it IS selected, is a hard error. A malformed block — a `mode` outside the enum, a missing or non-string `mode`, an unknown key — fails `vh-agent-harness update` with a diagnostic that names the profile path and the offending value; the roster mode is never silently treated as unset. Two whole-profile problems are exceptions to that convention: a profile that exists but cannot be read, and one that cannot be parsed, fail the render (the diagnostic names the profile path). Other profile problems keep the documented degrade-to-baseline convention and are reported by `doctor`. See "Review roster compiler" below. |
 
 `profile:` is the normal knob. Reach for `capabilities:` when you want one extra
 cluster without switching preset; reach for `overlays:` only as an expert
@@ -170,7 +170,7 @@ The catalog ships six capabilities today. Two are pulled in by the
 `supervised` preset (`core/gated-commit`, `core/debate`); two are opt-in only
 (`core/media-perception`, `core/worker-read-only`); and two drive the
 review-roster compiler (`core/review-roster`, `core/review-session-model-fallback`
-— compilation and registration only in this release; see "Review roster
+— the compiler and the live review consumers of its roster; see "Review roster
 compiler" below):
 
 | Capability ID | Provides | In preset? | What it does |
@@ -179,8 +179,8 @@ compiler" below):
 | `core/debate` | `debate`, `debate-proposer`, `debate-critic`, `debate-synth`, `solution-brief` | `supervised` | The multi-model debate pipeline plus the solution-brief wrapper. |
 | `core/media-perception` | `media-perception` (agent + caller-facing skill) | none (opt-in) | A single read-only perception specialist that inspects media (image, diagram, chart, video, document/PDF, audio). For local media, callers pass BOTH `@file <path>` (bytes) and `path:` (locator); for remote media, `url:`. Parent-session attachments do NOT auto-propagate to a task child. |
 | `core/worker-read-only` | `worker-read-only` (dynamic worker leaf) | none (opt-in) | A prompt-scoped read-only worker leaf for bounded repository inspection, path tracing, evidence extraction, and state observation when the dispatch itself completely defines the scope and no durable specialist process is required. `delegateFrom` is `build`, `coordination`, `project-coordinator` (researcher deliberately excluded — it is not a perception specialist, and a researcher already holds the read-only inspection surface itself). Read-only boundary: deny `edit`/`task`/`webfetch`/`skill`, deny-all task (no outbound delegation), candidate-only return; carries NO `exec-sandbox` grant, so it is deliberately narrower than `researcher`/`repo-explorer`/`media-perception` (cannot run arbitrary code). It DOES carry `defer-triggers` — the no-arg contained wrapper that runs ONLY the canonical DEFER-trigger predicate checker (no caller-controlled exe/script/mode), which fits its trigger-currency inspection charter without promoting it to Level B. |
-| `core/review-roster` | none by itself (one agent block per DECLARED reviewer seat) | none (opt-in; ledger decision **default-out**) | Compiles sparse, layered reviewer declarations (shipped base → user-level file → repo file) into ONE effective roster at `.opencode/config/effective-review-roster.json`, and emits an agent block plus a `commit-reviewer` delegate edge for each project-named declared seat. Compilation and registration only: the live commit-reviewer orchestrator does not read the compiled roster yet. Unselected ⇒ the compiler is bypassed entirely and the render is unchanged. |
-| `core/review-session-model-fallback` | none | none (preset); **in the frozen full recipe** for new greenfield installs (ledger decision **default-in**) | Records that an install opts into session-model inheritance for reviewer seats whose model is unresolved. **In this release it is a record of intent only: selecting it changes no model binding and has no live effect.** Every unresolved seat keeps its `{file:./.local/config/agent-model/<id>}` reference, so the orchestrator's file-based model preflight still refuses the whole dispatch while an active seat's selector file is missing or empty — no seat runs on the calling session's model. Inheritance, with its mandatory disclosure in the review log, arrives with handoff H2. It is recorded only in a compiled roster, so it is relevant only when `core/review-roster` is also selected; existing installs and every preset are unchanged. |
+| `core/review-roster` | none by itself (one agent block per DECLARED reviewer seat) | none (opt-in; ledger decision **default-out**) | Compiles sparse, layered reviewer declarations (shipped base → user-level file → repo file) into ONE effective roster at `.opencode/config/effective-review-roster.json`, and emits an agent block plus a `commit-reviewer` delegate edge for each project-named declared seat. While a compiled roster is on disk (`roster.compiled: true`), the commit-reviewer orchestrator prompt INSTRUCTS the live review to read that file ALONE as the single source of tiers, leaves, roles, and lenses, and to key every leaf result on the seat's FULL agent ID; the reference loader does read it that way. Whether a live session follows that instruction is unverified until the runtime canary lands (see "Review roster compiler" below). Unselected ⇒ the compiler is bypassed entirely and the render is unchanged, except that a stale compiled artifact left by an earlier opt-in is reset to the uncompiled placeholder on the next `update`. |
+| `core/review-session-model-fallback` | none | none (preset); **in the frozen full recipe** for new greenfield installs (ledger decision **default-in**) | Lets a reviewer seat whose model is unresolved inherit the calling session's model. It acts only inside a compiled roster (`core/review-roster` selected): there an unresolved seat's agent block carries NO `model` key and the review output MUST disclose the inheritance by seat — those seats are same-model reviews, never multi-model corroboration. Without this capability an unresolved seat keeps its `{file:./.local/config/agent-model/<id>}` reference and the orchestrator's model preflight refuses the whole dispatch while that file is missing or empty. Without a compiled roster the capability has no effect, so existing installs and every preset are unchanged. |
 
 Select `core/media-perception` by adding it to `capabilities:`:
 
@@ -275,32 +275,51 @@ The gate never stages implicitly — an empty index is refused with guidance
 (stage explicit paths, then retry). Agents must never take this path; the
 sanctioned agent route is always the `committer`.
 
-#### Commit-reviewer panel: bounded-B roster (5 registered seats)
+#### Commit-reviewer panel: bounded-B roster (5 shipped seats)
 
-The tier-cascade review cluster registers FIVE leaf seats
+The tier-cascade review cluster ships FIVE leaf seats
 (`commit-reviewer-a` .. `commit-reviewer-e`). Registered ≠ active: the
 shipped default roster stays **3+1** on seats a..d (a = contract/data
 specialist under Lever E; b/c/d = redundant generalists); seat e is
-registered but held out via the disabled premium tier.
+registered but held out via the disabled premium tier. The opt-in "Review
+roster compiler" below can add project-named declared seats and change this
+composition.
 
-- **Roster override seam.** The active roster is changed ONLY via the
-  operator-owned override at `.opencode/repo-configs/review-tiers.json`
-  (additive merge over the managed base `.opencode/config/review-tiers.json`
-  — objects merge key-by-key, arrays like `tiers` replace wholesale). The
-  harness never writes the override; it is entirely the operator's. (The
-  opt-in "Review roster compiler" below writes a SEPARATE generated artifact
-  that the live orchestrator does not read yet, so this override seam is
-  still the only way to change the ACTIVE roster of a live review.)
+- **Roster source.** A live review reads ONE roster. While a compiled roster
+  is active (`.opencode/config/effective-review-roster.json` with
+  `roster.compiled: true`), the orchestrator prompt instructs the live review
+  to read that file ALONE, and the reference loader reads it that way (live
+  absorption of that instruction is unverified — see "Review roster compiler"
+  below). Otherwise (the legacy path) the active roster is changed
+  ONLY via the operator-owned override at
+  `.opencode/repo-configs/review-tiers.json` (additive merge over the managed
+  base `.opencode/config/review-tiers.json` — objects merge key-by-key,
+  arrays like `tiers` replace wholesale). The harness never writes the
+  override; it is entirely the operator's.
 - **Roster validators (before any dispatch).** Leaf IDs unique and within
-  the registered pool; ≥2 active generalist seats; ≤5 active seats; every
-  present `panel.leaf_roles` entry complete (role+lens, both defined). A
-  roster with ≥2 specialist seats additionally surfaces the P2-REVIEWER-001
-  per-class-quorum fixture prerequisite as a documented gate.
-- **Model preflight (hard refusal).** Every ACTIVE leaf needs a non-empty
-  `.local/config/agent-model/<leaf>` file (operator-local, gitignored). The
-  orchestrator hard-refuses dispatch when one is missing or zero bytes —
-  seed the model file before activating a seat. In the LIVE path that
-  refusal is the orchestrator prompt's own preflight (step 3 of
+  the registered pool (the fixed `a..e` pool on the legacy path; the
+  compiled roster's own `roster.seats[]` when one is active); ≥2 active
+  generalist seats; ≤5 active seats; every present `panel.leaf_roles` entry
+  complete (role+lens, both defined). A roster with ≥2 specialist seats
+  additionally surfaces the P2-REVIEWER-001 per-class-quorum fixture
+  prerequisite as a documented gate.
+- **Attribution.** Leaf results and merge summaries are keyed by the seat's
+  FULL agent ID (`tier{N}_{<full agent id>}`, e.g.
+  `tier1_commit-reviewer-sec-audit`), never by its last hyphen segment, so
+  two active seats may share one (`commit-reviewer-sec-audit` and
+  `commit-reviewer-perf-audit`). The lightweight review is the exception: its
+  single result keeps the `lightweight` key, with the selected seat's full
+  agent ID in its `leaf` field.
+- **Model preflight (hard refusal unless the session-model fallback covers
+  the seat).** Every ACTIVE leaf needs a non-empty
+  `.local/config/agent-model/<leaf>` file (operator-local, gitignored), and
+  the orchestrator hard-refuses dispatch when one is missing or zero bytes —
+  seed the model file before activating a seat. Two exceptions exist only
+  under an active compiled roster: a seat bound to a literal `model`, and a
+  seat left unresolved under `core/review-session-model-fallback`, which
+  inherits the calling session's model and must be disclosed by seat (see
+  "Review roster compiler" below). In the LIVE path that refusal is the
+  orchestrator prompt's own preflight (step 3 of
   `.opencode/agents/commit-reviewer.md`), so it rests on orchestrator
   prompt conformance. The reference loader (`preflight_models`, called by
   `run_cascade` in `.opencode/sys-scripts/tier_cascade.py`) raises the
@@ -309,8 +328,8 @@ registered but held out via the disabled premium tier.
   `tier_cascade` today, so it is not a mechanical backstop for the live
   dispatch.
 - **Lightweight reviews** select the first ACTIVE GENERALIST (`b` under the
-  default roster), not the specialist that happens to be the first
-  configured leaf.
+  default roster; a declared seat is eligible too), not the specialist that
+  happens to be the first configured leaf.
 
 **Roster recipes (shipped examples).** The example file doubles as a recipe
 book — print it with
@@ -325,23 +344,40 @@ per-dispatch.
 
 #### Review roster compiler (opt-in `core/review-roster`)
 
-**Status: compilation and registration only.** Selecting `core/review-roster`
-enables a Go resolver that merges sparse, layered declarations into ONE
-effective reviewer roster, writes it to a generated artifact, and registers
-project-named reviewer seats as real agents. The live commit-reviewer
-orchestrator does NOT read the compiled roster yet: it still loads the managed
-base plus the legacy `.opencode/repo-configs/review-tiers.json` override, and
-its model preflight is still file-based (so selecting the session-model
-fallback changes no binding and has no live effect in this release — see
-"Model resolution" below). A declared seat gets a
-normal agent block and delegate edge, but no live review picks it until that
-consumer change lands, and dispatching to one by its id has not been exercised
-in a live opencode session yet.
+**Status: the orchestrator prompt now INSTRUCTS the live review to read the compiled roster; whether a live session absorbs that instruction is unverified — runtime acceptance still pending.**
+Selecting `core/review-roster` enables a Go resolver that merges sparse,
+layered declarations into ONE effective reviewer roster, writes it to a
+generated artifact, and registers project-named reviewer seats as real agents.
+While a compiled roster is on disk (`roster.compiled: true` in
+`.opencode/config/effective-review-roster.json`), the commit-reviewer
+orchestrator prompt INSTRUCTS the live review to read THAT FILE ALONE as the
+single source of tiers, leaves, roles, and lenses, and to key every leaf
+result on the seat's FULL agent ID (`tier1_commit-reviewer-sec-audit`); the
+reference loader (`.opencode/sys-scripts/tier_cascade.py`) reads it that way.
+Tests in this
+release cover the compile, the registration, the emitted model bindings, and
+the reference loader running a compiled roster (a same-suffix pair is
+attributed by full ID there, with simulated leaves — no live model call). What
+is NOT yet proven is the live runtime:
+dispatching declared seats by id in a real opencode session — two same-suffix
+seats in parallel with collision-free attribution, including a seat on the
+session-model fallback — is the next slice (the amended Gate G2 canary: a
+scripted model in the real runtime, mechanics only). Until that lands, treat
+live declared-seat dispatch, prompt absorption, and review quality as
+unverified.
 
 **Default-out; zero-config installs are byte-identical.** The capability is in
 no preset and not in the frozen full recipe (ledger decision `out`). When it
 is unselected the compiler is bypassed entirely: no artifact is written and
-`opencode.jsonc` is unchanged.
+`opencode.jsonc` is unchanged. An install that never opted in has no compiled
+artifact, so its live review keeps the legacy path (managed base plus the
+legacy override). Deselecting the capability later leaves no compiled roster
+behind: the next `update` replaces a stale compiled artifact with the
+uncompiled corpus placeholder (`roster.compiled: false`) through the normal
+managed-render path, and the legacy path applies again. Until that `update`
+runs nothing on disk changes: after deselecting the capability WITHOUT
+running `update`, a review keeps using the last applied roster, and `doctor`
+reports the drift.
 
 Activation (`.vh-agent-harness/vh-harness-profile.yml`):
 
@@ -357,11 +393,15 @@ review_roster:
 | --- | --- | --- |
 | `inherit` (default when the key is absent) | user-level, then repo | Later layers override earlier ones per key. |
 | `repo-only` | repo only | The user-level file is never read. |
-| `disabled` | none | Same as leaving the capability unselected. |
+| `disabled` | none | Same as leaving the capability unselected: the compiler is off, and a previously compiled artifact is reset to the uncompiled placeholder on the next `update`. |
 
 `mode: disabled` while `core/review-roster` is selected, or `mode: inherit` /
 `repo-only` while it is not, is a hard error (`update` refuses and writes
-nothing). The presence of a declaration file alone never activates anything.
+nothing). A malformed `review_roster` block — a `mode` outside the enum, a
+missing or non-string `mode`, an unknown key — also fails `update`, as does a
+profile that cannot be read or parsed; the diagnostic names the profile path
+and the offending value, and the roster mode is never silently treated as
+unset. The presence of a declaration file alone never activates anything.
 
 Inputs (later wins per key; omit a key to inherit it):
 
@@ -412,12 +452,17 @@ share one schema:
   still dispatched in parallel.
 - **Gates** (fail closed; the diagnostic names the file and the key): 2–5
   active seats, at least 2 generalists (`r1_redundant` /
-  `r1_backup_secondary`), unique ids, a unique LAST hyphen segment across the
-  ACTIVE seats (`commit-reviewer-sec-audit` and `commit-reviewer-perf-audit`
-  cannot both be active: review consumers key a leaf on that segment until
-  full-id attribution lands), every `role` and `lens` admitted by the panel.
-  Both declaration files and the shipped base must be JSON objects: a file
-  holding only `null` is an error, not an empty layer.
+  `r1_backup_secondary`), unique ids, every `role` and `lens` admitted by the
+  panel. Both declaration files and the shipped base must be JSON objects: a
+  file holding only `null` is an error, not an empty layer. Two ACTIVE seats
+  MAY share a last hyphen segment (`commit-reviewer-sec-audit` and
+  `commit-reviewer-perf-audit` can both be active): review consumers key a
+  leaf on its FULL agent id, so they cannot collide. The lightweight review is
+  the exception: its single result keeps the `lightweight` key, with the
+  selected seat's full agent ID in its `leaf` field.
+- **Removal is managed.** Deleting a declared seat from the declaration file
+  and re-running `update` removes its agent block and delegate edge again;
+  the harness never deletes an operator file.
 
 Model resolution, first match wins: a `model` in the repo file → a non-empty
 legacy selector `.local/config/agent-model/<id>` → a `model` in the user file
@@ -427,18 +472,34 @@ absent. Only a MISSING or BLANK selector counts as unset: a selector that
 cannot be read (a directory or a permission error at the path) is a hard
 error. Unresolved is a state, not an error.
 
-**In this release an unresolved seat keeps today's
-`{file:./.local/config/agent-model/<id>}` binding whether or not
-`core/review-session-model-fallback` is selected.** Selecting that capability
-records intent only: it changes no binding in `opencode.jsonc`, and it has no
-live effect. `update` seeds the selector file empty when it is absent, for a
-declared seat exactly as for the shipped seats, so the reference is never
-dangling. The orchestrator's file-based preflight (step 3 of the
-`commit-reviewer` prompt) therefore still refuses the whole dispatch while an
-active seat's selector is missing or empty — with or without the capability,
-no seat runs on the calling session's model. Session-model inheritance for
-unresolved seats, with its mandatory disclosure in the review log and merge
-summary, arrives when the orchestrator reads the compiled roster (handoff H2).
+**What an unresolved seat emits depends on `core/review-session-model-fallback`**
+(it acts only inside a compiled roster, and the compiled roster records it as
+`roster.session_model_fallback`):
+
+- **Fallback NOT selected** (every preset and every install that has not
+  added the capability): an unresolved seat keeps its
+  `{file:./.local/config/agent-model/<id>}` binding. `update` seeds the
+  selector file empty when it is absent, for a declared seat exactly as for
+  the shipped seats, so the reference is never dangling, and the
+  orchestrator's model preflight (step 3 of the `commit-reviewer` prompt)
+  refuses the whole dispatch while an active seat's selector is missing or
+  empty — no seat runs on the calling session's model.
+- **Fallback selected:** an unresolved seat's agent block carries NO `model`
+  key, so the seat inherits the calling session's model. The orchestrator's
+  model preflight lets that seat dispatch, and the review output MUST
+  disclose it by seat: `session_model_seats` in the result, the seat's name in
+  `validation_notes` and in the human-readable summary, and
+  `inherits_session_model: true` on its `leaf_results` entry. Those seats are
+  same-model, independently-prompted reviews: never present or weigh them as
+  multi-model corroboration (Decision 7.2), and when every dispatched seat
+  inherits the session model say so — the panel has no model diversity.
+  `update --dry-run` states, per seat, that it will inherit the session
+  model.
+
+A seat bound to a literal `model` or to a non-empty legacy selector is
+unaffected by the fallback in either state. The fallback is therefore a
+disclosed change in what a review IS, not a way to keep a multi-model panel
+with empty selectors: to get distinct models, configure them.
 
 Outputs (both `platform_managed`; `update` overwrites them):
 
@@ -447,8 +508,11 @@ Outputs (both `platform_managed`; `update` overwrites them):
   `escalation` sub-keys are dropped, and a tier with no active seat is
   omitted rather than emitted with an empty `leaves` array) plus a `roster`
   section recording the mode, whether `core/review-session-model-fallback`
-  is selected (a record of intent only in this release), the files that were
-  read, and the contribution source of every value for every seat.
+  is selected (the live switch for unresolved seats, above), the files that
+  were read, and the contribution source of every value for every seat.
+  While `roster.compiled` is true this file is the live review's single
+  roster source; `roster.seats[].model.binding` is what the orchestrator's
+  model preflight reads.
 - `opencode.jsonc` — one agent block per declared seat with the shipped
   leaves' read-only permissions and deny-all `task`, plus a
   `commit-reviewer → <id>` delegate edge. Every declared seat runs the SAME
@@ -457,30 +521,42 @@ Outputs (both `platform_managed`; `update` overwrites them):
 Apply and preview: edit a declaration file, then run `vh-agent-harness update`
 (`make update` in this repo). `update --dry-run` prints the compiled roster
 with the `[source]` of every value and, per seat, the exact `model` binding
-`update` will write (`-> {file:...}`), and writes nothing. Re-run `update` after
-any model or selector-file edit, then **restart OpenCode**: the roster itself
-is compiled, not read live, and the binding reaches OpenCode through
-`opencode.jsonc`, which it reads only at config load — a literal `model` is
-written into the agent block, and every other seat (a non-empty legacy
-selector or an unresolved one alike) is written as a
-`{file:./.local/config/agent-model/<id>}` reference that OpenCode resolves
-itself at that same load. An edit without `update` changes nothing; an
-`update` without a restart leaves the running session on the old binding.
+`update` will write (`-> {file:...}`, `-> <model string>`, or `-> (no model
+key: inherits the calling session's model)`), and writes nothing. Re-run
+`update` after any declaration, model, or selector-file edit, then **restart
+OpenCode**: the roster itself is compiled, not read live, and the binding
+reaches OpenCode through `opencode.jsonc`, which it reads only at config load
+— a literal `model` is written into the agent block, a non-empty legacy
+selector is written as a `{file:./.local/config/agent-model/<id>}` reference
+that OpenCode resolves itself at that same load, and an unresolved seat takes
+that reference when the fallback is not selected and NO `model` key when it
+is. A declaration-file edit without `update` changes nothing. A selector-file
+edit without `update` does not change the compiled roster: blank a selector
+the roster records as bound and the orchestrator's preflight refuses the
+dispatch; fill one the roster records as unresolved and the seat stays
+unresolved in the roster (under the fallback it keeps inheriting the session
+model, because its block has no `model` key). Re-run `update` after any model
+or selector-file edit; an `update` without a restart leaves the running
+session on the old binding.
 
 Known limits in this release:
 
-- The compiled roster is not consumed by the live orchestrator (above), and
-  `doctor` does not yet report the fallback selection or unresolved seats.
+- Runtime acceptance is pending (see Status above): live declared-seat
+  dispatch in a real opencode session is the next slice; live dispatch,
+  prompt absorption, and review quality are unverified here.
 - A legacy `.opencode/repo-configs/review-tiers.json` beside an active
-  compiler draws a warning; the compiler never reads or writes it. Until the
-  orchestrator reads the compiled roster it **remains the live review input**
-  alongside the managed base — keep it in place: the declarations in
-  `review-roster.json` do not reach a live review yet.
-- Selecting `core/review-session-model-fallback` has no live effect in this
-  release: it changes no model binding, and no seat inherits the calling
-  session's model. Empty `.local/config/agent-model/<id>` selector files are
-  seeded, never deleted and never overwritten, and they stay referenced by
-  `opencode.jsonc`.
+  compiler draws a warning; the compiler never reads or writes it. Once a
+  compiled roster is on disk, a live review no longer reads it, so it no
+  longer changes the seats, roles, or tiers of a live review: port any intent
+  it still carries into `.opencode/repo-configs/review-roster.json` and run
+  `update`. The file is yours to keep or remove; the harness never writes it.
+- Empty `.local/config/agent-model/<id>` selector files are seeded, never
+  deleted and never overwritten. Under the fallback an unresolved seat
+  references no selector at all; a selector seeded before the fallback was
+  selected simply stays unreferenced.
+- `doctor` does not yet report the fallback selection or unresolved seats
+  beyond the `config-refs` wording for an empty selector it still finds
+  referenced.
 - A `model` string from either declaration file is compiled into
   `opencode.jsonc` and the artifact, both of which are normally committed.
   User-layer values are compiled the same way, so two operators with
@@ -505,10 +581,13 @@ writes the chosen model id into the file:
 
 While empty, `doctor` reports a WARN (`config-refs` check) — a general agent
 (such as `media-perception`) falls back to OpenCode's default model until a
-real id is set. ACTIVE commit-reviewer leaves are the exception: they never
-run on a fallback model, because the commit-reviewer orchestrator refuses the
-whole dispatch while any active leaf's model file is empty (see
-"Commit-reviewer panel: bounded-B roster" above).
+real id is set. ACTIVE commit-reviewer leaves are the exception by default:
+the commit-reviewer orchestrator refuses the whole dispatch while any active
+leaf's model file is empty (see "Commit-reviewer panel: bounded-B roster"
+above). The one exception to that exception is the opt-in roster compiler
+with `core/review-session-model-fallback` selected: a seat that binds no
+model then inherits the calling session's model, and the review must disclose
+that by seat (see "Review roster compiler" above).
 
 #### Media-perception: missing-tool vs broken-model-reference
 
@@ -733,9 +812,9 @@ Properties (load-bearing):
   flags; a default-full replay is pinned to `--full`.
 - **Default-out capabilities stay out.** A capability recorded `out` in the
   ledger (today: `core/review-roster`) is deliberately absent from the recipe.
-  The recipe does seed `core/review-session-model-fallback`, but in this
-  release that capability only records intent (it changes no model binding),
-  so a `--full` install is unchanged either way.
+  The recipe does seed `core/review-session-model-fallback`, but that
+  capability acts only inside a compiled roster, so a `--full` install (no
+  compiled roster) is unchanged either way.
 
 **Future-inventory policy (maintainers):** every overlay pack or core
 capability shipped in the binary requires an explicit **default-in /

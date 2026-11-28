@@ -23,6 +23,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/permconfig"
+	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
 	"github.com/vhqtvn/vh-agent-harness/internal/schema"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
@@ -2181,12 +2182,14 @@ var configRefRe = regexp.MustCompile(`\{file:([^}]+)\}`)
 // are empty (operator has not chosen a model yet). A missing referenced file
 // breaks OpenCode's config load (FAIL); an empty agent-model file is a WARN
 // whose consequence differs by agent, and the detail states it accurately for
-// today: a GENERAL agent falls back to OpenCode's default model until a model
-// id is set, but a commit-reviewer leaf never runs on that fallback — the
-// commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE
-// reviewer leaf's model file is empty (prompt-level preflight; a
-// registered-but-inactive seat is exempt). No session-model fallback exists.
-// The literal `<name>` example in the file's header comment is skipped.
+// the install's actual state: a GENERAL agent falls back to OpenCode's default
+// model until a model id is set. A commit-reviewer leaf depends on the roster:
+// under an ACTIVE compiled roster with the session-model fallback selected, a
+// seat that binds no model inherits the calling session's model (the review
+// must disclose that by seat); in every other state the orchestrator refuses
+// the whole dispatch while an ACTIVE reviewer leaf's model file is empty
+// (prompt-level preflight; a registered-but-inactive seat is exempt). The
+// literal `<name>` example in the file's header comment is skipped.
 func checkConfigRefs(target string) checkResult {
 	const name = "config-refs"
 	data, err := os.ReadFile(filepath.Join(target, "opencode.jsonc"))
@@ -2220,24 +2223,87 @@ func checkConfigRefs(target string) checkResult {
 		// selectors are empty. The general-only sentence is the historical
 		// text and stays true there. When a commit-reviewer leaf selector is
 		// among the empty files, the blanket "agents fall back" claim is
-		// false for that leaf (the orchestrator refuses the dispatch before
-		// any leaf is invoked), so the detail names that refusal instead.
-		// No session-model fallback is described because none is implemented.
+		// false for that leaf, so the detail says what the roster will do:
+		// refuse the dispatch (no fallback covers the seat), or inherit the
+		// calling session's model (an active compiled roster with the
+		// session-model fallback does).
 		detail := fmt.Sprintf(
 			"%d agent-model file(s) empty (e.g. %s) — set a model id; agents fall back to OpenCode's default until then",
 			len(emptyModels), emptyModels[0])
 		if seats := reviewerLeafSelectors(emptyModels); len(seats) > 0 {
-			detail = fmt.Sprintf(
-				"%d agent-model file(s) empty (e.g. %s) — set a model id. General agents fall back to OpenCode's default until then; commit-reviewer leaves never reach that fallback: the commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE reviewer leaf's model file is empty (empty reviewer selector(s): %s; a registered-but-inactive seat is exempt)",
-				len(emptyModels), emptyModels[0], strings.Join(seats, ", "))
+			inherits := rosterFallbackCovers(target, seats)
+			var refused, inherited []string
+			for _, seat := range seats {
+				if inherits[seat] {
+					inherited = append(inherited, seat)
+				} else {
+					refused = append(refused, seat)
+				}
+			}
+			var reviewer []string
+			if len(refused) > 0 {
+				reviewer = append(reviewer, fmt.Sprintf(
+					"commit-reviewer leaves never reach that fallback: the commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE reviewer leaf's model file is empty (empty reviewer selector(s): %s; a registered-but-inactive seat is exempt)",
+					strings.Join(refused, ", ")))
+			}
+			if len(inherited) > 0 {
+				reviewer = append(reviewer, fmt.Sprintf(
+					"reviewer seat(s) %s bind no model in the compiled roster and the session-model fallback is selected, so they inherit the calling session's model (the review must disclose that by seat; it is NOT a multi-model review) — run `vh-agent-harness update` so opencode.jsonc stops referencing their empty selector(s)",
+					strings.Join(inherited, ", ")))
+			}
+			detail = fmt.Sprintf("%d agent-model file(s) empty (e.g. %s) — set a model id. General agents fall back to OpenCode's default until then; %s",
+				len(emptyModels), emptyModels[0], strings.Join(reviewer, "; "))
 		}
 		return checkResult{name: name, tier: tierWarn, detail: detail}
 	}
 	return checkResult{name: name, tier: tierPass, detail: fmt.Sprintf("%d {file:} ref(s) resolve", len(seen))}
 }
 
-// reviewerLeafModelPrefix is the repo-relative selector path shared by every
-// commit-reviewer LEAF model file (the registered pool commit-reviewer-a..e).
+// rosterFallbackCovers reports, per seat ID, whether an ACTIVE compiled roster
+// covers the seat with the session-model fallback: the compiled artifact
+// exists, it was compiled with core/review-session-model-fallback selected
+// (roster.session_model_fallback), and the seat is registered ACTIVE with an
+// `unresolved` model binding — the one state in which `update` emits NO
+// `model` key for the seat and a review runs it on the calling session's
+// model. Every other state (no compiled roster, fallback not selected, seat
+// inactive, seat bound to a literal or a selector, artifact unreadable) is
+// NOT covered: an inactive seat never dispatches, so there is no inheritance
+// to disclose, and in every other case an empty selector means the
+// orchestrator refuses the dispatch.
+func rosterFallbackCovers(target string, seats []string) map[string]bool {
+	covers := make(map[string]bool, len(seats))
+	raw, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(resolver.RosterArtifactRelPath)))
+	if err != nil {
+		return covers
+	}
+	var doc struct {
+		Roster struct {
+			Compiled             bool `json:"compiled"`
+			SessionModelFallback bool `json:"session_model_fallback"`
+			Seats                []struct {
+				ID     string `json:"id"`
+				Active bool   `json:"active"`
+				Model  struct {
+					Binding string `json:"binding"`
+				} `json:"model"`
+			} `json:"seats"`
+		} `json:"roster"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || !doc.Roster.Compiled || !doc.Roster.SessionModelFallback {
+		return covers
+	}
+	for _, seat := range doc.Roster.Seats {
+		if seat.Active && seat.Model.Binding == resolver.ModelUnresolved {
+			covers[seat.ID] = true
+		}
+	}
+	return covers
+}
+
+// reviewerLeafModelPrefix is the repo-relative selector path PREFIX shared by
+// every commit-reviewer LEAF model file. It is matched by prefix, so it
+// covers the five shipped seats (commit-reviewer-a..e) AND every declared
+// project-named seat (commit-reviewer-<slot>), however many are registered.
 // The orchestrator's own selector, if one is ever added, carries no seat
 // suffix and therefore does not match.
 const reviewerLeafModelPrefix = ".local/config/agent-model/commit-reviewer-"

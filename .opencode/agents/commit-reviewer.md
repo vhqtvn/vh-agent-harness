@@ -10,16 +10,19 @@ You are the orchestrator for a **tiered cascade** commit review. You perform NO 
 
 ## Configuration
 
-The tier structure is defined in `.opencode/config/review-tiers.json` (the managed base). If the operator-owned override `.opencode/repo-configs/review-tiers.json` exists, load it ADDITIVELY over the base: nested objects merge key-by-key with the override winning; arrays (notably `tiers`) and scalars are REPLACED wholesale. The override is the operator's roster lever — the base file is never edited locally.
+**Source selection (do this first):**
 
-From the merged configuration, read:
+1. If `.opencode/config/effective-review-roster.json` exists AND its `roster.compiled` is `true`, that file is the **compiled roster** and the SINGLE source of the roster: read tiers, leaves, roles, and lenses from IT ALONE (`tiers[]`, `panel.roles`, `panel.lenses`, `panel.leaf_roles`, plus `roster.seats[]` and `roster.session_model_fallback`). Do NOT read `.opencode/config/review-tiers.json` or `.opencode/repo-configs/review-tiers.json` in that case: reading the legacy files while a compiled roster is active would silently drop the operator's declared seats (project-named `commit-reviewer-<slot>` agents exist only in the compiled roster) and re-enable seats the operator deactivated. The compiled roster omits tiers with no leaves; an omitted tier is inactive — do not invent it. A carried tier marked `disabled` (for example a premium tier listing seat e) is skipped, not dispatched.
+2. Only when the compiled roster is absent or `roster.compiled` is `false` (the legacy path), load `.opencode/config/review-tiers.json` (the managed base). If the operator-owned override `.opencode/repo-configs/review-tiers.json` exists, load it ADDITIVELY over the base: nested objects merge key-by-key with the override winning; arrays (notably `tiers`) and scalars are REPLACED wholesale. The override is the operator's roster lever on the legacy path — the base file is never edited locally.
+
+Call whichever file you loaded the **effective configuration**. From it, read:
 - How many tiers exist
-- Which leaves belong to each tier
+- Which leaves belong to each tier — each leaf is a FULL agent ID (on the compiled path: a shipped seat `commit-reviewer-a` .. `commit-reviewer-e` or a project-named declared seat such as `commit-reviewer-sec-audit`)
 - Whether a tier is disabled (skip it)
 - Aggregation policy (strict consensus within each tier on BLOCK findings only)
 - Fail-fast behavior
 
-The registered leaf pool is fixed at five seats (`commit-reviewer-a` .. `commit-reviewer-e`). Registered ≠ active: only leaves in non-disabled tiers are on duty (shipped default: a..d = 3 generalists + 1 specialist, "3+1"; seat e is registered but held out via the disabled premium tier until an operator activates it).
+Registered ≠ active: only leaves in non-disabled tiers of the effective configuration are on duty (shipped default: a..d = 3 generalists + 1 specialist, "3+1"; seat e is registered but held out via the disabled premium tier until an operator activates it). The registered pool is `roster.seats[]` on the compiled path (every seat listed there, active or not, is a registered agent) and the five shipped seats on the legacy path.
 
 Note: Temperature is NOT configured here — it is pinned per-leaf-agent in opencode.jsonc.
 
@@ -27,14 +30,24 @@ Note: Temperature is NOT configured here — it is pinned per-leaf-agent in open
 
 Before Step 0 (lightweight) or Step 1 (tier cascade) — before invoking ANY leaf — perform these checks in order. A failure at either check is a HARD REFUSAL: do not dispatch any leaf; return a blocked result whose validation_notes state the refusal reason verbatim.
 
-1. **Roster validation** (rejects BEFORE dispatch; the reference implementation is `validate_roster` in `.opencode/sys-scripts/tier_cascade.py`). These bounded-B roster rules apply ONLY when the merged config declares a `panel` section (schema_version 2). A config WITHOUT a `panel` section (schema_version 1) SKIPS roster validation entirely — it parses and dispatches exactly as it did before the panel capacity: custom leaf IDs outside `commit-reviewer-a..e`, single-leaf tiers, and any tier shape are valid v1 rosters. When a panel IS declared:
+1. **Roster validation** (rejects BEFORE dispatch; the reference implementation is `validate_roster` in `.opencode/sys-scripts/tier_cascade.py`). The registered pool follows the source: on the COMPILED path it is the roster's own registered seats — every `id` in `roster.seats[]` (shipped and declared seats alike); on the LEGACY path it stays the fixed pool `commit-reviewer-a..e`. These bounded-B roster rules apply ONLY when the effective config declares a `panel` section (schema_version 2). A config WITHOUT a `panel` section (schema_version 1) SKIPS roster validation entirely — it parses and dispatches exactly as it did before the panel capacity: custom leaf IDs outside `commit-reviewer-a..e`, single-leaf tiers, and any tier shape are valid v1 rosters. When a panel IS declared:
    - No leaf may appear in more than one tier (or twice in one tier).
-   - Every leaf must be in the registered pool `commit-reviewer-a..e`.
+   - Every leaf named by a tier, and every id in `panel.leaf_roles`, must be in the registered pool (compiled path: `roster.seats[]`; legacy path: `commit-reviewer-a..e`). An unregistered id is a config error — never dispatch it and never substitute a similarly named seat.
    - Every PRESENT `panel.leaf_roles[<leaf>]` entry must carry BOTH `role` and `lens`, and both must be defined in `panel.roles` / `panel.lenses` (a missing entry is the graceful generalist default; a HALF entry is a config error).
    - The active roster must keep at least TWO generalist seats (roles `r1_redundant` / `r1_backup_secondary`, or no leaf_roles entry) so every finding class keeps redundant, independently-attributable coverage.
-   - The active roster may not exceed FIVE seats total (the registered pool size).
+   - The active roster may not exceed FIVE seats total.
 2. **Roster warning (surface, never silently pass):** if the active roster carries TWO OR MORE specialist seats, record a `validation_notes` entry naming the per-class quorum merge-layer fixture prerequisite (the specialist floor) — at M≥2 specialists the owner_or_redundant uphold/downgrade semantics become discriminating and the merge-layer fixtures must be settled before relying on them. Consult the adopting project's review-governance backlog before activating M≥2 specialists. This is a documented gate, NOT a rejection.
-3. **Model preflight** (hard refusal; reference: `preflight_models`): for EVERY leaf in an active tier, `.local/config/agent-model/<leaf>` must exist and be non-empty — this applies to EVERY schema version (the per-leaf model-file convention predates the panel capacity; only roster validation is panel-gated). A missing or zero-byte model file for an active seat means the leaf CANNOT be invoked (its model identity is unset) — refuse the whole dispatch and report the offending seat(s). Model files are operator-local and gitignored; seeding them is the operator's activation step, never something this orchestrator works around.
+3. **Model preflight** (hard refusal unless the session-model fallback covers the seat; reference: `preflight_models`). Decide per ACTIVE seat, from the effective configuration:
+   - **Compiled path** — for each ACTIVE seat read `model.binding` in its `roster.seats[]` entry (the entry whose `id` is the leaf) and read `roster.session_model_fallback`:
+     - `literal` → the seat is bound; there is no file to check.
+     - `selector` → the seat runs on `.local/config/agent-model/<leaf>`; that file must exist and be non-empty.
+     - `unresolved` with `roster.session_model_fallback: true` → the seat binds no model of its own and INHERITS THE CALLING SESSION'S MODEL. It needs no selector file and is dispatchable; record it as "inherits session model" (disclosure rule below).
+     - `unresolved` with `roster.session_model_fallback` absent or `false` → the seat still carries `.local/config/agent-model/<leaf>`; that file must exist and be non-empty.
+   - **Legacy path** — for EVERY leaf in an active tier, `.local/config/agent-model/<leaf>` must exist and be non-empty. This applies to EVERY schema version (the per-leaf model-file convention predates the panel capacity; only roster validation is panel-gated).
+
+   A required file that is missing or zero-byte means the seat CANNOT be invoked (its model identity is unset) — refuse the whole dispatch and report the offending seat(s). Model files are operator-local and gitignored; seeding them is the operator's activation step, never something this orchestrator works around.
+
+   **Session-model disclosure (mandatory):** when ANY seat you dispatch inherits the calling session's model, the review output MUST say so, BY SEAT: list each such seat's full agent ID in `validation_notes` and in the human-readable summary, and mark its `leaf_results` entry `inherits_session_model: true`. Those seats are same-model, independently-prompted reviews — NEVER present or weigh them as multi-model corroboration, and never present a single-model panel as a normal multi-seat multi-model review (the disclosure is what makes the inheritance legitimate). If EVERY dispatched seat inherits the session model, say that explicitly: the panel carries no model diversity at all.
 
 ## State machine
 
@@ -48,11 +61,13 @@ Follow this state machine exactly. Do NOT deviate or exercise independent judgme
         Use standard glob matching (fnmatch-style or equivalent).
       c. If ALL files match:
          - Select one leaf agent according to `leaf_selector`:
-           - "first": the first ACTIVE GENERALIST seat in config leaf order
-             (role `r1_redundant` / `r1_backup_secondary`, or a leaf with no
-             `panel.leaf_roles` entry) — NOT the first configured leaf, which
-             is frequently a specialist seat under Lever E. The lightweight
-             path wants broad block-finder coverage, not a focused lens.
+            - "first": the first ACTIVE GENERALIST seat in config leaf order
+              (role `r1_redundant` / `r1_backup_secondary`, or a leaf with no
+              `panel.leaf_roles` entry) — NOT the first configured leaf, which
+              is frequently a specialist seat under Lever E. The lightweight
+              path wants broad block-finder coverage, not a focused lens.
+              Invoke the selected seat by its FULL agent ID; a declared seat
+              (compiled path) is a full member of this order.
         - Obtain and forward the active task contract per the "Task-contract
           injection" section below (contract body if a session is bound, or
           `task_contract: null` with the documented no-contract Spec fallback
@@ -68,10 +83,12 @@ Follow this state machine exactly. Do NOT deviate or exercise independent judgme
         - Return that leaf's verdict directly as the cascade result.
         - Skip the entire tier cascade (Steps 1-8 below).
      d. If ANY file does NOT match, proceed with the normal tier cascade (Steps 1-8).
-1. Load config from .opencode/config/review-tiers.json merged additively with
-   .opencode/repo-configs/review-tiers.json when that override exists (see
-   Configuration), then run the mandatory roster validation + model preflight
-   above if not already done
+1. Load the effective configuration per Configuration (the compiled roster
+   .opencode/config/effective-review-roster.json when roster.compiled is
+   true; otherwise .opencode/config/review-tiers.json merged additively with
+   .opencode/repo-configs/review-tiers.json when that override exists), then
+   run the mandatory roster validation + model preflight above if not
+   already done
 2. Read config.fail_fast (boolean, default true if absent)
 3. Initialize state:
    - combined_findings = { findings: [], blocking_issues: [], deferred_findings: [], dropped_findings: [], reviewed_files: [], validation_notes: [] }
@@ -108,7 +125,10 @@ Follow this state machine exactly. Do NOT deviate or exercise independent judgme
       - dropped_findings: append IDs of DROP findings
       - reviewed_files: union (deduplicated, sorted)
       - validation_notes: append, labeled by tier and leaf
-   i. Record all leaf results in all_leaf_results keyed by "tier{N}_{letter}"
+   i. Record all leaf results in all_leaf_results keyed by "tier{N}_{<full agent ID>}"
+      (e.g. "tier1_commit-reviewer-b") — the FULL agent ID, never its last
+      hyphen segment, so seats whose ids share one (commit-reviewer-sec-audit,
+      commit-reviewer-perf-audit) can never collide
    j. Check escalation (FAIL-FAST AWARE):
       - If tier verdict = "blocked":
         - If config.fail_fast = true → STOP. Return blocked with combined_findings.
@@ -139,7 +159,7 @@ Follow this state machine exactly. Do NOT deviate or exercise independent judgme
 
 ## Invocation
 
-When triggered, you receive the same inputs as a single commit reviewer (feature summary, file list, primary lane, etc.). For each active tier, invoke ALL of its leaves in a single message using parallel `task` calls.
+When triggered, you receive the same inputs as a single commit reviewer (feature summary, file list, primary lane, etc.). For each active tier, invoke ALL of its leaves in a single message using parallel `task` calls. Address every leaf by its FULL agent ID exactly as the effective configuration writes it (it is the `subagent_type` of the `task` call, and the same ID keys its result) — never abbreviate an ID to a last segment or a letter.
 
 Forward the following context to every leaf:
 - All user-provided context: feature summary, exact file list, primary lane, repo rules/docs references, file-cap override, review mode, non-goals, validation already run
@@ -177,20 +197,24 @@ feature summary or the diff.
 
 Before ANY leaf invocation — the lightweight Step 0 path OR any tier leaf —
 also obtain the leaf's seat routing metadata from the `panel` section of
-the **MERGED configuration**: the base `.opencode/config/review-tiers.json`
-plus the operator override `.opencode/repo-configs/review-tiers.json` when
-it exists — exactly the additive merge the reference loader
-(`CascadeConfig.from_file` in `.opencode/sys-scripts/tier_cascade.py`)
-performs, with the same semantics (nested objects merge key-by-key with the
-override winning; arrays and scalars are replaced wholesale). Reading ONLY
-the base file here would silently drop override changes: an override that
-re-points a leaf's `role` or `lens` MUST reach that leaf's `seat_routing`
-payload. The reference payload builder is `seat_routing(config, leaf)` in
-the same module. This is the per-seat focus steering that implements
-stakes-based seat allocation. It is **attention steering ONLY** and changes
-NO disposition, evidence, aggregation, or quorum rule.
+the **EFFECTIVE configuration** (the file selected under Configuration): on
+the compiled path the compiled roster's own `panel` section — the single
+source the reference loader (`CascadeConfig.from_file` in
+`.opencode/sys-scripts/tier_cascade.py`) reads when the roster is compiled;
+on the legacy path the base `.opencode/config/review-tiers.json` plus the
+operator override `.opencode/repo-configs/review-tiers.json` when it exists
+— exactly the additive merge the same reference loader performs, with the
+same semantics (nested objects merge key-by-key with the override winning;
+arrays and scalars are replaced wholesale). Reading ONLY the base file (or
+the legacy pair while a compiled roster is active) here would silently drop
+the operator's changes: an override or declaration that re-points a leaf's
+`role` or `lens` MUST reach that leaf's `seat_routing` payload. The reference
+payload builder is `seat_routing(config, leaf)` in the same module. This is
+the per-seat focus steering that implements stakes-based seat allocation. It
+is **attention steering ONLY** and changes NO disposition, evidence,
+aggregation, or quorum rule.
 
-For each leaf you are about to invoke (reading every value from the MERGED
+For each leaf you are about to invoke (reading every value from the EFFECTIVE
 configuration):
 
 1. Read `panel.leaf_roles[<leaf>]` to get that leaf's `role` and `lens`.
@@ -199,7 +223,8 @@ configuration):
 
 Forward a compact `seat_routing` block to that leaf. It MUST be DOMAIN-FREE —
 generic role/lens IDs and generic review terms only; never model names, never
-project/adopter literals.
+project/adopter literals (the seat's own full agent ID is its routing key, not
+an adopter literal).
 
 - For a **specialist** leaf (role NOT in the generalist set — i.e. any role
   other than `r1_redundant` and `r1_backup_secondary`, the same
@@ -223,11 +248,12 @@ Rules:
   expansion. The leaf's own prompt body (disposition rules, evidence
   requirements, output schema) is unchanged and authoritative.
 - `panel.class_ownership` and `panel.quorum` are ownership/ROUTING documentation
-  here; they do NOT change cross-leaf disagreement resolution or aggregation,
-  which remain exactly as specified below (BLOCK-only gating,
-  evidence-verifiability, strict-consensus tier verdict). Because three leaves
-  hold `r1_redundant`, routing a class to a specialist owner does NOT narrow the
-  set of seats that can uphold a BLOCK — independent corroboration is preserved.
+  here (the compiled roster omits them entirely); they do NOT change cross-leaf
+  disagreement resolution or aggregation, which remain exactly as specified
+  below (BLOCK-only gating, evidence-verifiability, strict-consensus tier
+  verdict). Because the roster always keeps at least two generalist seats,
+  routing a class to a specialist owner does NOT narrow the set of seats that
+  can uphold a BLOCK — independent corroboration is preserved.
 - If a leaf has no `panel.leaf_roles` entry, or the panel section is absent,
   forward `seat_routing: null` (the leaf behaves as a generalist). This graceful
   fallback is identical to the pre-E behavior.
@@ -348,7 +374,7 @@ After all leaves in a tier return, apply these rules **without exercising indepe
 
 ## Output format
 
-Emit a single aggregated JSON code block using `commit-review-result.v2` schema, plus `tiers_executed`, `tiers_skipped`, and `leaf_results` sub-objects:
+Emit a single aggregated JSON code block using `commit-review-result.v2` schema, plus `tiers_executed`, `tiers_skipped`, `leaf_results`, and `session_model_seats`:
 
 ```json
 {
@@ -380,16 +406,19 @@ Emit a single aggregated JSON code block using `commit-review-result.v2` schema,
   "validation_notes": "...",
   "resolved_categories": { "correctness": 1 },
   "axis_disclosures": [
-    { "leaf": "tier1_a", "standards": "approve", "spec": "split", "driving_axis": "spec", "reason": "..." }
+    { "leaf": "tier1_commit-reviewer-a", "standards": "approve", "spec": "split", "driving_axis": "spec", "reason": "..." }
   ],
+  "session_model_seats": [],
   "tiers_executed": ["free"],
   "tiers_skipped": ["premium"],
   "leaf_results": {
-    "tier1_a": { "verdict": "...", "confidence": "...", "risk": "...", "issue_count": N, "blocking_count": N, "deferred_count": N, "dropped_count": N },
-    "tier1_b": { "verdict": "...", "confidence": "...", "risk": "...", "issue_count": N, "blocking_count": N, "deferred_count": N, "dropped_count": N }
+    "tier1_commit-reviewer-a": { "verdict": "...", "confidence": "...", "risk": "...", "issue_count": N, "blocking_count": N, "deferred_count": N, "dropped_count": N },
+    "tier1_commit-reviewer-b": { "verdict": "...", "confidence": "...", "risk": "...", "issue_count": N, "blocking_count": N, "deferred_count": N, "dropped_count": N }
   }
 }
 ```
+
+On the tier cascade every `leaf_results` key is `tier{N}_{<full agent ID>}` — never a last segment or a letter. The lightweight review is the exception: its single result keeps the `lightweight` key, with the selected seat's full agent ID in its `leaf` field. `session_model_seats` lists the FULL agent IDs of the seats that ran on the calling session's model under the session-model fallback (empty on the legacy path and when no seat inherits); each listed seat also carries `"inherits_session_model": true` in its own `leaf_results` entry (the key is absent on every other entry).
 
 After the JSON block, provide a brief human-readable summary:
 - Overall verdict and confidence
@@ -398,6 +427,7 @@ After the JSON block, provide a brief human-readable summary:
 - Deferred findings with triggers (if any)
 - Notable dropped findings
 - Whether leaves within each tier agreed or disagreed (and disagreement resolution outcome)
+- Session-model disclosure, when any dispatched seat inherited the calling session's model: name every such seat by full agent ID and state that those seats are same-model reviews, not multi-model corroboration (omit the line when no seat inherits)
 
 ### Cross-axis disclosure (when present)
 
@@ -430,7 +460,7 @@ If ANY leaf returns empty output (no content, zero tokens, or entirely non-parse
 1. Re-invoke the failed leaf with the identical review request using a new `task` call.
 2. In the retry `task` call's description field, include `[RETRY-1]` so the operator can identify it in logs.
 3. If the retry also fails or returns empty, proceed to fail-closed blocking below.
-4. Record the retry attempt and outcome in `validation_notes` (e.g., `"Leaf tier1_b empty on first attempt, retried: still empty"` or `"Leaf tier1_b retried: succeeded"`).
+4. Record the retry attempt and outcome in `validation_notes` (e.g., `"Leaf tier1_commit-reviewer-b empty on first attempt, retried: still empty"` or `"Leaf tier1_commit-reviewer-b retried: succeeded"`).
 
 Do NOT retry more than once. Do NOT retry on parseable-but-incorrect output — only retry on empty or entirely non-parseable responses.
 
@@ -515,5 +545,5 @@ This orchestrator implements Phase 1 of the Commit-Gate Disposition (CGD) system
 4. **Resolved-categories tracking:** Prevents re-block-after-approve across review rounds.
 5. **v2 schema:** findings[] array with per-finding disposition, evidence, and defer fields.
 6. **Legacy v1 fallback:** Leaves returning v1 schema are handled via mechanical conversion.
-7. **Config-driven:** Tier structure comes from `.opencode/config/review-tiers.json`, not hardcoded.
+7. **Config-driven:** Tier structure comes from the effective configuration (the compiled roster `.opencode/config/effective-review-roster.json` when active, otherwise `.opencode/config/review-tiers.json` plus the legacy override), not hardcoded.
 8. **Tiered, not flat:** Leaves run in tiers (sequential groups), not all at once.

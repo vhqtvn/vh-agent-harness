@@ -2422,3 +2422,186 @@ func TestReviewerLeafSelectorsFiltersToSeats(t *testing.T) {
 		t.Errorf("reviewerLeafSelectors(nil) = %q, want nil", got)
 	}
 }
+
+// writeRosterArtifactFixture writes a compiled-roster projection under
+// <dir>/.opencode/config/effective-review-roster.json: roster.compiled is
+// always true, roster.session_model_fallback is fallback, and seats maps each
+// seat ID to its model binding (literal | selector | unresolved). Every seat
+// is active unless its ID is named in inactive (registered but held off every
+// tier, as the compiler records a deactivated seat).
+func writeRosterArtifactFixture(t *testing.T, dir string, fallback bool, seats map[string]string, inactive ...string) {
+	t.Helper()
+	type seatDoc struct {
+		ID     string `json:"id"`
+		Active bool   `json:"active"`
+		Model  struct {
+			Binding string `json:"binding"`
+		} `json:"model"`
+	}
+	var roster struct {
+		Compiled             bool      `json:"compiled"`
+		SessionModelFallback bool      `json:"session_model_fallback"`
+		Seats                []seatDoc `json:"seats"`
+	}
+	roster.Compiled, roster.SessionModelFallback = true, fallback
+	held := make(map[string]bool, len(inactive))
+	for _, id := range inactive {
+		held[id] = true
+	}
+	for _, id := range []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-c", "commit-reviewer-d", "commit-reviewer-e", "commit-reviewer-sec-audit"} {
+		binding, ok := seats[id]
+		if !ok {
+			continue
+		}
+		s := seatDoc{ID: id, Active: !held[id]}
+		s.Model.Binding = binding
+		roster.Seats = append(roster.Seats, s)
+	}
+	raw, err := json.Marshal(map[string]any{"schema_version": 2, "roster": roster})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, ".opencode", "config", "effective-review-roster.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRosterFallbackCoversOnlyUnresolvedSeatsUnderAnActiveFallback covers the
+// helper directly: a seat is covered ONLY when the compiled artifact exists,
+// is compiled with the fallback selected, and registers the seat with an
+// `unresolved` binding — the one state in which update emits no `model` key.
+func TestRosterFallbackCoversOnlyUnresolvedSeatsUnderAnActiveFallback(t *testing.T) {
+	dir := t.TempDir()
+	seats := []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-sec-audit", "commit-reviewer-d"}
+	bindings := map[string]string{
+		"commit-reviewer-a":         "unresolved",
+		"commit-reviewer-b":         "selector",
+		"commit-reviewer-sec-audit": "unresolved",
+	}
+	// No artifact at all: nothing is covered.
+	if got := rosterFallbackCovers(dir, seats); len(got) != 0 {
+		t.Fatalf("without a compiled roster nothing may be covered: %v", got)
+	}
+	writeRosterArtifactFixture(t, dir, false, bindings)
+	if got := rosterFallbackCovers(dir, seats); len(got) != 0 {
+		t.Fatalf("a compiled roster WITHOUT the fallback covers nothing: %v", got)
+	}
+	writeRosterArtifactFixture(t, dir, true, bindings)
+	got := rosterFallbackCovers(dir, seats)
+	for seat, want := range map[string]bool{
+		"commit-reviewer-a":         true,
+		"commit-reviewer-sec-audit": true,
+		"commit-reviewer-b":         false, // bound to its selector
+		"commit-reviewer-d":         false, // not registered in the roster
+	} {
+		if got[seat] != want {
+			t.Errorf("covers[%s] = %v, want %v", seat, got[seat], want)
+		}
+	}
+	// A registered but INACTIVE unresolved seat is not covered: it never
+	// dispatches, so nothing it would inherit is ever disclosed.
+	writeRosterArtifactFixture(t, dir, true, bindings, "commit-reviewer-sec-audit")
+	got = rosterFallbackCovers(dir, seats)
+	for seat, want := range map[string]bool{
+		"commit-reviewer-a":         true,
+		"commit-reviewer-sec-audit": false, // inactive
+		"commit-reviewer-b":         false, // bound to its selector
+		"commit-reviewer-d":         false, // not registered in the roster
+	} {
+		if got[seat] != want {
+			t.Errorf("with an inactive seat, covers[%s] = %v, want %v", seat, got[seat], want)
+		}
+	}
+	// An uncompiled placeholder is not an active roster, whatever the flag.
+	p := filepath.Join(dir, ".opencode", "config", "effective-review-roster.json")
+	if err := os.WriteFile(p, []byte(`{"roster":{"compiled":false,"session_model_fallback":true}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := rosterFallbackCovers(dir, seats); len(got) != 0 {
+		t.Fatalf("an uncompiled artifact covers nothing: %v", got)
+	}
+}
+
+// TestConfigRefs_EmptyReviewerSelectorUnderFallbackNamesInheritance pins the
+// truth-in-diagnostics split under an ACTIVE compiled roster with the
+// session-model fallback: an empty reviewer selector whose seat binds no model
+// in the roster is reported as inheriting the calling session's model (never
+// as "refuses the dispatch"), while a seat that is NOT covered keeps the
+// refusal wording. The WARN tier is unchanged.
+func TestConfigRefs_EmptyReviewerSelectorUnderFallbackNamesInheritance(t *testing.T) {
+	dir := writeEmptyModelFixture(t, "commit-reviewer-a", "commit-reviewer-b", "build")
+	writeRosterArtifactFixture(t, dir, true, map[string]string{
+		"commit-reviewer-a": "unresolved",
+		"commit-reviewer-b": "selector", // bound: not covered, keeps the refusal
+	})
+	r := checkConfigRefs(dir)
+	if r.tier != tierWarn {
+		t.Fatalf("tier = %q, want %q; detail: %s", r.tier, tierWarn, r.detail)
+	}
+	for _, want := range []string{
+		"set a model id. General agents fall back to OpenCode's default until then",
+		"reviewer seat(s) commit-reviewer-a bind no model in the compiled roster and the session-model fallback is selected, so they inherit the calling session's model",
+		"the review must disclose that by seat; it is NOT a multi-model review",
+		"run `vh-agent-harness update` so opencode.jsonc stops referencing their empty selector(s)",
+		"refuses the whole dispatch",
+		"empty reviewer selector(s): commit-reviewer-b",
+	} {
+		if !strings.Contains(r.detail, want) {
+			t.Errorf("detail must contain %q; detail: %s", want, r.detail)
+		}
+	}
+	// The refusal clause names ONLY the uncovered seat; the inheritance clause
+	// ONLY the covered one.
+	if strings.Contains(r.detail, "empty reviewer selector(s): commit-reviewer-a") {
+		t.Errorf("a seat covered by the fallback must not be listed as refused; detail: %s", r.detail)
+	}
+	if strings.Contains(r.detail, "reviewer seat(s) commit-reviewer-b bind no model") {
+		t.Errorf("a selector-bound seat must not be reported as inheriting the session model; detail: %s", r.detail)
+	}
+}
+
+// TestConfigRefs_CompiledRosterWithoutFallbackKeepsRefusal is the control: a
+// compiled roster that did NOT select the session-model fallback leaves the
+// refusal wording intact, naming the seat and never describing inheritance.
+func TestConfigRefs_CompiledRosterWithoutFallbackKeepsRefusal(t *testing.T) {
+	for name, artifact := range map[string]string{
+		"compiled without the fallback": "",
+		"uncompiled placeholder":        `{"roster":{"compiled":false,"session_model_fallback":true}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeEmptyModelFixture(t, "commit-reviewer-a", "build")
+			if artifact == "" {
+				writeRosterArtifactFixture(t, dir, false, map[string]string{"commit-reviewer-a": "unresolved"})
+			} else {
+				p := filepath.Join(dir, ".opencode", "config", "effective-review-roster.json")
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(artifact), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r := checkConfigRefs(dir)
+			if r.tier != tierWarn {
+				t.Fatalf("tier = %q, want %q; detail: %s", r.tier, tierWarn, r.detail)
+			}
+			for _, want := range []string{
+				"commit-reviewer orchestrator refuses the whole dispatch",
+				"empty reviewer selector(s): commit-reviewer-a",
+			} {
+				if !strings.Contains(r.detail, want) {
+					t.Errorf("detail must contain %q; detail: %s", want, r.detail)
+				}
+			}
+			for _, banned := range []string{"inherit", "session-model", "session model"} {
+				if strings.Contains(r.detail, banned) {
+					t.Errorf("detail must not contain %q without an active fallback; detail: %s", banned, r.detail)
+				}
+			}
+		})
+	}
+}

@@ -1,6 +1,6 @@
 package cli
 
-// Reviewer-roster seam wiring (Handoff H1b).
+// Reviewer-roster seam wiring (Handoff H1b, consumers H2).
 //
 // This file is the ONLY place the pure roster compiler
 // (internal/resolver.CompileRoster) meets the repository: it reads the inputs
@@ -10,12 +10,22 @@ package cli
 // standard staging render, so `update`, `update --dry-run`, `install` and
 // `doctor` all compile the same roster from the same inputs. Nothing here
 // writes an operator-owned file.
+//
+// Both review consumers — the orchestrator prompt
+// (.opencode/agents/commit-reviewer.md) and the reference loader
+// (.opencode/sys-scripts/tier_cascade.py) — read ONLY the compiled artifact
+// when it says `roster.compiled: true`, and the legacy two-file merge
+// otherwise. A compiled artifact that outlives its capability would therefore
+// keep a deselected roster live; staleCompiledRoster detects it so the render
+// restores the uncompiled placeholder.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -37,33 +47,86 @@ func printRosterPreview(out io.Writer, preview string) {
 // readReviewRosterModeWithBootstrap resolves the per-repo activation mode
 // (review_roster.mode in vh-harness-profile.yml). A present live profile wins;
 // while it is absent the bootstrap bytes are projected; otherwise the key is
-// unset, which an adopting profile treats as `inherit`. A malformed profile
-// reports "unset": the capability reader degrades the same way, so the
-// compiler is not selected and the mode is never consulted.
-func readReviewRosterModeWithBootstrap(target string, bootstrap []byte) (resolver.RosterMode, bool) {
+// unset, which an adopting profile treats as `inherit`. A profile with no
+// review_roster block reports "mode unset" and no error.
+//
+// Every OTHER failure to establish the mode is a hard error naming the
+// profile: a profile that exists but cannot be read, a document that cannot
+// be parsed, or a review_roster.mode outside the enum. The compiler must never
+// be bypassed — nor a roster compiled — on a mode nobody could read: a
+// misspelt `mode` used to degrade the whole selection to baseline and skip
+// the roster silently. Other profile problems stay with the documented
+// malformed-profile convention of the capability reader (selection degrades
+// to baseline, doctor reports the schema error); only the roster's own key is
+// claimed here.
+//
+// The first two failures are whole-profile failures — no reader of the
+// profile could proceed — so they carry the neutral `harness profile:`
+// prefix. Only the roster's OWN key errors (an invalid review_roster block or
+// mode) carry the `review roster:` prefix.
+func readReviewRosterModeWithBootstrap(target string, bootstrap []byte) (resolver.RosterMode, bool, error) {
+	raw, source := bootstrap, "the bootstrap install recipe (no live profile at "+harnessProfileName+")"
 	live, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err != nil {
+	switch {
+	case err == nil:
+		raw, source = live, harnessProfileName
+	case os.IsNotExist(err):
 		if len(bootstrap) == 0 {
-			return "", false
+			return "", false, nil
 		}
-		live = bootstrap
+	default:
+		return "", false, fmt.Errorf("harness profile: %s exists but cannot be read: %w", harnessProfileName, err)
 	}
-	if errs := (schema.HarnessProfile{}).Validate(live); len(errs) > 0 {
-		return "", false
+	// The review_roster block is checked by the SAME schema doctor runs, so
+	// `update` and doctor can never disagree on what the block admits (one
+	// enum, one message per defect: a missing or non-string mode, an unknown
+	// key, a value outside the enum). Only the roster's OWN errors are
+	// claimed here; every other field keeps the malformed-profile convention.
+	var rosterErrs []schema.FieldError
+	for _, e := range (schema.HarnessProfile{}).Validate(raw) {
+		if strings.HasPrefix(e.Field, "review_roster") {
+			rosterErrs = append(rosterErrs, e)
+		}
+	}
+	if len(rosterErrs) > 0 {
+		return "", false, fmt.Errorf("review roster: the harness profile %s is invalid: %s — fix the value or remove the review_roster block", source, fieldErrs(rosterErrs))
 	}
 	var d struct {
 		ReviewRoster *struct {
 			Mode string `yaml:"mode"`
 		} `yaml:"review_roster"`
 	}
-	if err := yaml.Unmarshal(live, &d); err != nil || d.ReviewRoster == nil {
-		return "", false
+	if err := yaml.Unmarshal(raw, &d); err != nil {
+		return "", false, fmt.Errorf("harness profile: %s cannot be parsed: %w", source, err)
+	}
+	if d.ReviewRoster == nil {
+		return "", false, nil
 	}
 	mode, err := resolver.ParseRosterMode(d.ReviewRoster.Mode)
 	if err != nil {
-		return "", false
+		return "", false, fmt.Errorf("review roster: the harness profile %s is invalid: %w — fix the value or remove the review_roster block", source, err)
 	}
-	return mode, true
+	return mode, true, nil
+}
+
+// staleCompiledRoster reports whether the LIVE tree still carries a COMPILED
+// effective roster while the roster compiler is not part of this render.
+// Such an artifact is stale: both review consumers read it whenever it says
+// `roster.compiled: true`, so a live review would keep dispatching the seats
+// of a roster the operator has deselected. Only a file that PROVABLY says so
+// counts — an absent, uncompiled, or unparseable file is left exactly as the
+// capability machinery treats it today (inactive residue, never written).
+func staleCompiledRoster(target string) bool {
+	raw, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(resolver.RosterArtifactRelPath)))
+	if err != nil {
+		return false
+	}
+	var d struct {
+		Roster struct {
+			Compiled bool `json:"compiled"`
+		} `json:"roster"`
+	}
+	return json.Unmarshal(raw, &d) == nil && d.Roster.Compiled
 }
 
 // rosterCompile is the outcome of one compile: the effective roster, its
@@ -80,14 +143,20 @@ type rosterCompile struct {
 // The compiler is ACTIVE only when capability core/review-roster is selected.
 // When it is not, this returns (nil, nil) before touching any input: the
 // staged placeholder is excluded from the render by the capability machinery,
-// so the whole pipeline is byte-identical to a build without the roster.
+// so the whole pipeline is byte-identical to a build without the roster. The
+// one exception is a STALE compiled artifact on disk, which
+// renderSeamStagingWithRoster resets to the placeholder before this runs.
 //
 // Every input error is hard (the render fails with an actionable message):
-// an unreadable or invalid declaration file must never degrade into a
-// silently-shipped roster.
+// an unreadable or invalid declaration file — or a review_roster.mode that
+// cannot be read from the profile — must never degrade into a silently-shipped
+// roster.
 func compileSeamRoster(staging, target string, capSelected *resolver.CapabilitySet, capCatalog *resolver.Catalog, bootstrap []byte) (*rosterCompile, error) {
 	selected := capSelected != nil && capSelected.Has(resolver.CapabilityReviewRoster)
-	mode, modeSet := readReviewRosterModeWithBootstrap(target, bootstrap)
+	mode, modeSet, err := readReviewRosterModeWithBootstrap(target, bootstrap)
+	if err != nil {
+		return nil, err
+	}
 	active, err := resolver.ResolveRosterActivation(selected, modeSet, mode)
 	if err != nil {
 		return nil, err

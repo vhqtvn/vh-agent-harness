@@ -128,6 +128,10 @@ type seamStaging struct {
 	// roster compiler is bypassed (capability core/review-roster unselected).
 	// The compiled artifact is already written into staging.
 	roster *rosterCompile
+	// rosterStaleReset reports that the compiler was bypassed while the live
+	// tree still held a compiled roster, so THIS render re-included the
+	// corpus placeholder to overwrite it (see staleCompiledRoster).
+	rosterStaleReset bool
 }
 
 // prepareSeamStaging renders the embedded core corpus + active overlay packs
@@ -219,6 +223,9 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 		skillRecords:   skillRecords,
 		inactiveLive:   inactiveLive,
 		roster:         roster,
+		// Same predicate renderSeamStagingWithRoster used to re-include the
+		// placeholder: bypassed compiler + a provably compiled live artifact.
+		rosterStaleReset: roster == nil && staleCompiledRoster(target),
 	}
 	return ps, cleanup, nil
 }
@@ -305,23 +312,33 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 
 	// Reviewer roster (H1b): hand the compiled roster's preview to the caller
 	// and flag a legacy override. The legacy file is NOT an input of the
-	// compiler, so a repo carrying both has two roster authorities. This is a
-	// WARNING in H1 — the compiled artifact is not yet read by the live review
-	// orchestrator, which still loads the base roster plus this override —
-	// printed for dry-run and live alike, mirroring the warnings above.
+	// compiler, so a repo carrying both has two roster files — but only one
+	// authority: since H2 both review consumers (the orchestrator prompt and
+	// the reference loader) read the COMPILED roster alone when it is active,
+	// so the legacy override no longer reaches a live review. This is a
+	// WARNING, printed for dry-run and live alike, mirroring the warnings
+	// above.
 	//
-	// The warning states that the legacy override REMAINS the live review
-	// input until H2. It must never advise removing it: until the orchestrator
-	// reads the compiled roster, deleting the override silently changes the
-	// live roster (the declarations in review-roster.json are not consumed by
-	// a live review yet).
+	// The warning must say the override is no longer a live input (an
+	// operator who believes it still steers the roster is being misled) and
+	// must keep the file's ownership honest: the harness never writes it, so
+	// whether to remove it stays the operator's decision.
 	if ps.roster != nil {
 		if opts.RosterPreview != nil {
 			*opts.RosterPreview = ps.roster.roster.Preview()
 		}
 		if ps.roster.legacyOverride {
-			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and the compiled roster is not consumed by a live review yet — until the orchestrator reads the compiled roster (handoff H2) the legacy override REMAINS the live review input alongside the managed base, so keep it in place\n", resolver.LegacyOverrideRelPath)
+			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and a live review now reads the COMPILED roster only — the legacy override no longer changes the seats, roles, or tiers of a live review. Port any intent it still carries into the declaration file (%s) and run `vh-agent-harness update`; the override file is yours to keep or remove, the harness never writes it\n", resolver.LegacyOverrideRelPath, resolver.RepoRosterDeclRelPath)
 		}
+	}
+
+	// Stale compiled roster (H2): the compiler is bypassed (capability
+	// unselected, or the mode disables it) but the live tree still holds a
+	// compiled roster, which both review consumers would keep dispatching.
+	// The render re-included the corpus placeholder so the managed path
+	// overwrites the stale artifact; say so for dry-run and live alike.
+	if ps.rosterStaleReset {
+		fmt.Fprintf(os.Stderr, "seam: notice: %s holds a compiled roster but the review roster compiler is not selected for this render — replacing the stale artifact with the uncompiled placeholder (a live review would otherwise keep dispatching the deselected roster)\n", resolver.RosterArtifactRelPath)
 	}
 
 	// Pre-write cohort-link check (O4 Slice 2). Two-phase by design: a
@@ -941,7 +958,9 @@ func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswer
 // renderSeamStagingWithRoster is renderSeamStaging plus the compiled reviewer
 // roster. The fifth return value is nil when the roster compiler is bypassed
 // (capability core/review-roster unselected); otherwise it carries the
-// effective roster whose artifact was written into staging.
+// effective roster whose artifact was written into staging. The third return
+// value is the capability-residue set (corePlan.InactiveLivePaths) minus the
+// artifact path when a stale compiled roster is being reset this render.
 func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, renderAnswers map[string]string, target string, bootstrap []byte) ([]string, []renderstate.Record, map[string]bool, *rosterCompile, error) {
 	// Fold in the project.config.json-sourced tokens (mission/architecture/db).
 	// project.config.json is project_owned and read LIVE from the target so the
@@ -973,6 +992,23 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// render path filters like-for-like: install/update, doctor's managed-drift
 	// re-render, and inventory all skip the same inactive source files.
 	corePlan := resolver.CompileCoreSelectionPlan(capCatalog, capSelected)
+	// Stale compiled roster (H2): the artifact path is in the inactive set
+	// exactly when core/review-roster is unselected. If the live tree then
+	// still holds a COMPILED roster, re-include the corpus placeholder in this
+	// render so the normal managed path overwrites it: both review consumers
+	// dispatch whatever the artifact names while it says compiled:true, and a
+	// deselected roster must stop being live. An install that never opted in
+	// has no compiled artifact, so its render and its inactive set are
+	// untouched (byte-identical to a build without the roster).
+	inactive := corePlan.InactiveLivePaths
+	if inactive[resolver.RosterArtifactRelPath] && staleCompiledRoster(target) {
+		inactive = make(map[string]bool, len(inactive))
+		for p := range corePlan.InactiveLivePaths {
+			if p != resolver.RosterArtifactRelPath {
+				inactive[p] = true
+			}
+		}
+	}
 	// Declared-source existence (the runtime half of the CoreOutputs contract):
 	// every LIVE path declared by ANY capability in the MERGED catalog (core
 	// seeds PLUS overlay-pack contributions) must correspond to a real source
@@ -993,7 +1029,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	if err := renderer.Render(staging, substrate.RenderSpec{
 		TemplateSource:   corpus.CoreDir,
 		Answers:          renderAnswers,
-		ExcludeLivePaths: corePlan.InactiveLivePaths,
+		ExcludeLivePaths: inactive,
 	}); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("seam: render into staging: %w", err)
 	}
@@ -1220,7 +1256,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	if err := os.WriteFile(filepath.Join(acDir, "allowed-commands.js"), permconfig.GenerateAllowedCommandsJS(), 0o644); err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("seam: write generated allowed-commands.js: %w", err)
 	}
-	return overlayFiles, skillRecords, corePlan.InactiveLivePaths, roster, nil
+	return overlayFiles, skillRecords, inactive, roster, nil
 }
 
 // validateCoreOutputsSourceExistence is the runtime half of the CoreOutputs
@@ -1356,9 +1392,10 @@ var regeneratedPlatformPaths = map[string]bool{
 	allowedCommandsRel: true,
 	opencodeJSONCRel:   true,
 	// The compiled reviewer roster is overwritten by the roster compiler on
-	// every apply where capability core/review-roster is selected (H1b). It is
-	// never gated by the origin store: it is always either absent (capability
-	// unselected) or regenerated.
+	// every apply where capability core/review-roster is selected (H1b), and
+	// by the corpus placeholder when a compiled artifact outlives the
+	// capability (H2). It is never gated by the origin store: it is always
+	// absent, the placeholder, or regenerated.
 	resolver.RosterArtifactRelPath: true,
 }
 

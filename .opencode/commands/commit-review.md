@@ -36,13 +36,15 @@ If primary lane is omitted, infer the most likely lane from the file list and
 state that assumption in the review output.
 
 > **Lightweight review**: If all changed files match the `lightweight_review`
-> globs in `review-tiers.json`, the cascade automatically reduces to a single
-> free-tier leaf. No special flag is needed.
+> globs in the effective review configuration, the cascade automatically
+> reduces to a single free-tier leaf. No special flag is needed.
 
 ## Orchestrator contract
 
 The `commit-reviewer` agent is a tiered cascade commit reviewer. It will:
-1. Load tier configuration from the managed base
+1. Load the effective review configuration: the compiled roster
+   `.opencode/config/effective-review-roster.json` when it exists with
+   `roster.compiled: true`, otherwise the managed base
    `.opencode/config/review-tiers.json`, merged with the operator override
    `.opencode/repo-configs/review-tiers.json` when that file exists (nested
    objects merge key-by-key with the override winning; arrays and scalars are
@@ -64,8 +66,11 @@ The orchestrator does NOT perform independent review. It only invokes leaves
 and aggregates. Leaves within a tier receive the same review target, context,
 and review rules; on top of that shared payload each leaf also receives its own
 per-seat `seat_routing` block (role and lens, read from `panel.leaf_roles` in
-the merged configuration), so leaf payloads differ only in that routing
-metadata.
+the effective review configuration), so leaf payloads differ only in that
+routing metadata. Each leaf is addressed by its full agent ID. When the
+session-model fallback lets a seat inherit the calling session's model, the
+orchestrator discloses that by seat in `validation_notes`, `session_model_seats`,
+and the summary.
 
 ## Inspection scaffold (for orchestrator reference only)
 
@@ -115,8 +120,9 @@ Review for:
 ## Output contract
 
 The orchestrator will emit a single aggregated JSON code block using
-`commit-review-result.v2` schema with `tiers_executed`, `tiers_skipped`, and
-`leaf_results` sub-object (keyed by tier+leaf letter, e.g. `tier1_b`), followed by a
+`commit-review-result.v2` schema with `tiers_executed`, `tiers_skipped`,
+`session_model_seats`, and `leaf_results` sub-object (keyed by tier + full
+agent ID, e.g. `tier1_commit-reviewer-b`), followed by a
 brief human-readable summary covering:
 - Overall verdict and confidence
 - Tiers executed and their individual verdicts

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -74,6 +75,36 @@ const userRosterDisplay = "$XDG_CONFIG_HOME/" + resolver.UserHarnessConfigDir + 
 // selectorPath is the absolute legacy selector path of one seat in a root.
 func selectorPath(root, id string) string {
 	return filepath.Join(root, filepath.FromSlash(resolver.LegacySelectorDir), id)
+}
+
+// agentModelRefs returns every {file:./.local/config/agent-model/<x>} path
+// the rendered opencode.jsonc of root references, in file order. It uses the
+// SAME matcher as seedAgentModelDefaults, so what it lists is exactly what
+// the seeder seeds.
+func agentModelRefs(t *testing.T, root string) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "opencode.jsonc"))
+	if err != nil {
+		t.Fatalf("read opencode.jsonc: %v", err)
+	}
+	var out []string
+	for _, m := range agentModelRefRe.FindAllSubmatch(raw, -1) {
+		out = append(out, string(m[1]))
+	}
+	return out
+}
+
+// assertAgentModelRefsResolve fails the test when any {file:...} model
+// reference in the rendered opencode.jsonc of root has no file behind it: a
+// dangling reference fails the WHOLE OpenCode config load (probe E0), so
+// every reference the seam emits must name a target the seeder creates.
+func assertAgentModelRefsResolve(t *testing.T, root string) {
+	t.Helper()
+	for _, rel := range agentModelRefs(t, root) {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("dangling {file:...} reference %s (update must seed it; a missing target fails the whole config load): %v", rel, err)
+		}
+	}
 }
 
 // rosterDoc is the test projection of the generated artifact.
@@ -285,9 +316,10 @@ func TestSeamRoster_DryRunPreviewsWithoutWriting(t *testing.T) {
 // to end: a user-level model plus a repo `model: "@reset"` must land on the
 // SHIPPED model state (unresolved, or the seat's own legacy selector) and
 // never on the user model. The two shipped states are told apart in the
-// ARTIFACT (binding unresolved vs selector). The fallback capability is
-// selected throughout, which also proves it changes nothing in H1: in both
-// states opencode.jsonc carries the same {file:...} selector form. The
+// ARTIFACT (binding unresolved vs selector) and in opencode.jsonc (no
+// `model` key vs the {file:...} selector form). The fallback capability is
+// selected throughout: an unresolved seat therefore inherits the calling
+// session's model — disclosed — and must never land on the user model. The
 // control run drops the reset and proves the user layer is really wired, so
 // the main assertions cannot pass vacuously.
 func TestSeamRoster_RepoModelResetSuppressesUserModel(t *testing.T) {
@@ -302,15 +334,17 @@ func TestSeamRoster_RepoModelResetSuppressesUserModel(t *testing.T) {
 	writeRepoRoster(t, root, resetDecl)
 	out := adoptRoster(t, root, fallbackCaps, "")
 
-	// Shipped state 1: the selector is empty -> unresolved. In H1 that still
-	// emits today's selector reference (the fallback changes no binding).
+	// Shipped state 1: the selector is empty -> unresolved. Under the
+	// fallback that emits NO model key (session-model inheritance), never
+	// the user model.
 	seat := rosterSeat(t, readRosterArtifact(t, root), "commit-reviewer-a")
 	if seat.Model.Binding != "unresolved" || seat.Sources["model"] != resolver.SourceRepo+resolver.SourceResetSuffix {
 		t.Errorf("a repo reset with an empty selector must resolve to the shipped (unresolved) state: %+v", seat)
 	}
-	if got := string(mustBlock(t, readAgentBlocks(t, root), "commit-reviewer-a").Model); got != selectorRef {
-		t.Errorf("fallback selected + reset + empty selector: seat a must keep today's selector binding in H1; got %s", got)
+	if got := string(mustBlock(t, readAgentBlocks(t, root), "commit-reviewer-a").Model); got != "" {
+		t.Errorf("fallback selected + reset + empty selector: seat a is unresolved and must carry no model key; got %s", got)
 	}
+	assertAgentModelRefsResolve(t, root)
 	if strings.Contains(out, "user/model-a") {
 		t.Errorf("the user-layer model must not be consulted behind a repo reset:\n%s", out)
 	}
@@ -329,6 +363,7 @@ func TestSeamRoster_RepoModelResetSuppressesUserModel(t *testing.T) {
 	if got := string(mustBlock(t, readAgentBlocks(t, root), "commit-reviewer-a").Model); got != selectorRef {
 		t.Errorf("a non-empty selector behind a repo reset must bind the {file:...} form; got %s", got)
 	}
+	assertAgentModelRefsResolve(t, root)
 
 	// Control: without the reset the user-layer model binds.
 	plain := t.TempDir()
@@ -496,9 +531,13 @@ func TestSeamRoster_UnreadableLegacySelectorFailsClosed(t *testing.T) {
 // byte-for-byte. The declaration file is NOT the legacy override: it draws no
 // warning.
 //
-// The warning's WORDING is part of the contract (S2): until the orchestrator
-// reads the compiled roster, the legacy override REMAINS the live review
-// input, so the warning must say so and must never advise removing it.
+// The warning's WORDING is part of the contract (S2): since H2 both review
+// consumers read the compiled roster alone when it is active, so the legacy
+// override is no longer a live review input. The warning must say so (an
+// operator who believes it still steers the roster is being misled), must
+// point at the declaration file, and must stay honest about ownership: the
+// harness never writes the override, so it neither orders its removal nor
+// calls it a live input.
 func TestSeamRoster_LegacyOverrideWarnsAndIsNeverWritten(t *testing.T) {
 	root := t.TempDir()
 	isolateUserRoster(t)
@@ -527,19 +566,24 @@ func TestSeamRoster_LegacyOverrideWarnsAndIsNeverWritten(t *testing.T) {
 	if !strings.Contains(stderr, warning) {
 		t.Errorf("a live update must warn about the legacy override; stderr:\n%s", stderr)
 	}
-	// S2: the warning states the truth and gives no harmful advice.
+	// S2: the warning states the truth and points at the declaration file.
 	for _, want := range []string{
 		"the compiler never reads and never writes that legacy override",
-		"the compiled roster is not consumed by a live review yet",
-		"REMAINS the live review input alongside the managed base",
-		"keep it in place",
+		"a live review now reads the COMPILED roster only",
+		"the legacy override no longer changes the seats, roles, or tiers of a live review",
+		resolver.RepoRosterDeclRelPath,
+		"the harness never writes it",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("the legacy-override warning must state %q; stderr:\n%s", want, stderr)
 		}
 	}
-	if strings.Contains(stderr, "remove the legacy override") {
-		t.Errorf("until H2 the legacy override is the live review input: the warning must not advise removing it; stderr:\n%s", stderr)
+	// The H1 claim is now false and must be gone: the override is NOT the
+	// live review input any more.
+	for _, stale := range []string{"REMAINS the live review input", "keep it in place", "not consumed by a live review"} {
+		if strings.Contains(stderr, stale) {
+			t.Errorf("the warning must no longer carry the H1 claim %q; stderr:\n%s", stale, stderr)
+		}
 	}
 	if got, _ := os.ReadFile(legacy); string(got) != legacyBody {
 		t.Errorf("update must never write the legacy override; got %q", got)
@@ -610,27 +654,419 @@ func TestSeamRoster_InstallPreviewsRoster(t *testing.T) {
 	}
 }
 
-// TestSeamRoster_InvalidModeDegradesToBypass (N9) pins the one mode path no
-// test covered. A misspelt review_roster.mode fails PROFILE validation, so
-// the capability reader degrades the selection to baseline (the documented
-// malformed-profile convention) and the compiler is bypassed: it is neither
-// activated nor asked to resolve a mode it cannot parse, and no artifact or
-// preview is produced. `update` does not hard-fail on it; the error is not
-// lost — doctor reports it against the armed-schema check.
-func TestSeamRoster_InvalidModeDegradesToBypass(t *testing.T) {
+// TestSeamRoster_InvalidModeFailsClosed (H2, N9) pins the one mode path that
+// used to be a silent bypass. A misspelt review_roster.mode fails PROFILE
+// validation, and the capability reader degrades the selection to baseline
+// (the documented malformed-profile convention) — which used to leave the
+// compiler bypassed and `update` silently green on a roster the operator
+// believes is configured. The roster seam now claims its own key: `update`
+// hard-fails naming the profile path and the offending value, writes no
+// artifact, and compiles again once the value is fixed.
+func TestSeamRoster_InvalidModeFailsClosed(t *testing.T) {
 	root := t.TempDir()
 	isolateUserRoster(t)
 	seamInstallInto(t, root)
 	writeProfile(t, root, "profile: supervised\ncapabilities:\n  - core/review-roster\nreview_roster:\n  mode: somtimes\n")
 	out, err := seamUpdateOut(t, root)
-	if err != nil {
-		t.Fatalf("update must not hard-fail on an invalid mode (the profile degrades to baseline):\n%s", out)
+	if err == nil {
+		t.Fatalf("update must hard-fail on an invalid review_roster.mode (it used to degrade to baseline and skip the roster):\n%s", out)
 	}
-	if strings.Contains(out, "review roster") || rosterArtifactExists(root) {
-		t.Fatalf("the compiler must be bypassed when the mode fails profile validation:\n%s", out)
+	for _, want := range []string{harnessProfileName, `review_roster.mode "somtimes"`, "disabled | inherit | repo-only"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error must name %q; got: %v", want, err)
+		}
 	}
+	if strings.Contains(out, "review roster: compiled") || rosterArtifactExists(root) {
+		t.Fatalf("a refused render must neither preview nor write the roster:\n%s", out)
+	}
+	// doctor reports the same problem against the armed-schema check.
 	section := doctorSection(seamDoctorOut(t, root), "armed-schema")
 	if !strings.Contains(section, "review_roster.mode") || !strings.Contains(section, "somtimes") {
 		t.Errorf("doctor must report the invalid mode; armed-schema section:\n%s", section)
 	}
+	// Control: a valid mode compiles.
+	writeProfile(t, root, "profile: supervised\ncapabilities:\n  - core/review-roster\nreview_roster:\n  mode: repo-only\n")
+	if out, err := seamUpdateOut(t, root); err != nil || !rosterArtifactExists(root) {
+		t.Fatalf("control: a valid mode must compile: %v\n%s", err, out)
+	}
+	if d := readRosterArtifact(t, root); !d.Roster.Compiled || d.Roster.Mode != "repo-only" {
+		t.Errorf("control: the artifact must be compiled in repo-only mode: %+v", d.Roster)
+	}
+}
+
+// TestSeamRoster_DeregistersRemovedDeclaredSeat (H2) pins managed
+// de-registration (Decision 2): when a declared slot leaves the declaration
+// file, the next `update` removes its managed agent registration — the agent
+// block, the orchestrator's delegate edge, and the artifact seat — while the
+// seats that stay are untouched. It never deletes operator files: the
+// removed seat's legacy selector under the preserved .local/ tree survives
+// byte-for-byte.
+func TestSeamRoster_DeregistersRemovedDeclaredSeat(t *testing.T) {
+	root := t.TempDir()
+	isolateUserRoster(t)
+	// Seat d is held out so both declared seats fit the five-seat fence:
+	// 3 active shipped seats + 2 declared = 5.
+	const both = `{ "reviewers": { "commit-reviewer-d": { "active": false }, "commit-reviewer-sec-audit": {}, "commit-reviewer-perf-lens": {} } }` + "\n"
+	const one = `{ "reviewers": { "commit-reviewer-d": { "active": false }, "commit-reviewer-perf-lens": {} } }` + "\n"
+	writeRepoRoster(t, root, both)
+	adoptRoster(t, root, "", "")
+
+	blocks := readAgentBlocks(t, root)
+	for _, id := range []string{"commit-reviewer-sec-audit", "commit-reviewer-perf-lens"} {
+		mustBlock(t, blocks, id)
+		if mustBlock(t, blocks, "commit-reviewer").Permission.Task[id] != "allow" {
+			t.Fatalf("fixture guard: commit-reviewer must delegate to %s", id)
+		}
+	}
+	// The removed seat's selector (seeded empty because the seat is
+	// unresolved and no fallback is selected) is the operator-owned file
+	// de-registration must leave alone.
+	removedSel := selectorPath(root, "commit-reviewer-sec-audit")
+	const keptBytes = "operator-chosen\n"
+	if err := os.WriteFile(removedSel, []byte(keptBytes), 0o644); err != nil {
+		t.Fatalf("write the removed seat's selector: %v", err)
+	}
+	before := readRosterBytes(t, root)
+	if !bytes.Contains(before, []byte(`"commit-reviewer-sec-audit"`)) {
+		t.Fatalf("fixture guard: the artifact must list the seat before removal")
+	}
+
+	writeRepoRoster(t, root, one)
+	if out, err := seamUpdateOut(t, root); err != nil {
+		t.Fatalf("update after removing the seat: %v\n%s", err, out)
+	}
+
+	// The managed registration is gone, by FULL id.
+	raw, err := os.ReadFile(filepath.Join(root, "opencode.jsonc"))
+	if err != nil {
+		t.Fatalf("read opencode.jsonc: %v", err)
+	}
+	if strings.Contains(string(raw), "commit-reviewer-sec-audit") {
+		t.Errorf("the removed seat must leave the rendered config (agent block AND delegate edge):\n%s", raw)
+	}
+	blocks = readAgentBlocks(t, root)
+	if _, ok := blocks["commit-reviewer-sec-audit"]; ok {
+		t.Errorf("the removed seat must no longer be registered")
+	}
+	orchestrator := mustBlock(t, blocks, "commit-reviewer")
+	if _, ok := orchestrator.Permission.Task["commit-reviewer-sec-audit"]; ok {
+		t.Errorf("the delegate edge to the removed seat must be gone: %v", orchestrator.Permission.Task)
+	}
+	// The seat that stays is untouched.
+	kept := mustBlock(t, blocks, "commit-reviewer-perf-lens")
+	if kept.Prompt != sharedLeafPromptRef || orchestrator.Permission.Task["commit-reviewer-perf-lens"] != "allow" {
+		t.Errorf("the seat that stays must keep its registration and delegate edge: %+v / %v", kept, orchestrator.Permission.Task)
+	}
+	after := readRosterBytes(t, root)
+	if bytes.Contains(after, []byte(`"commit-reviewer-sec-audit"`)) {
+		t.Errorf("the artifact must drop the removed seat everywhere")
+	}
+	d := readRosterArtifact(t, root)
+	if d.Roster.ActiveCount != 4 {
+		t.Errorf("3 shipped + 1 remaining declared = 4 active; got %d", d.Roster.ActiveCount)
+	}
+	if s := rosterSeat(t, d, "commit-reviewer-perf-lens"); !s.Declared || !s.Active {
+		t.Errorf("the remaining declared seat must stay: %+v", s)
+	}
+	// Operator files are never deleted.
+	if got, err := os.ReadFile(removedSel); err != nil || string(got) != keptBytes {
+		t.Errorf("de-registration must never delete the removed seat's .local selector; got %q, %v", got, err)
+	}
+	// The tree is coherent afterwards: no dangling reference, no drift.
+	doc := seamDoctorOut(t, root)
+	if section := doctorSection(doc, "managed-drift"); !strings.Contains(section, "in sync") || strings.Contains(section, "FAIL") {
+		t.Errorf("doctor must be clean after de-registration; managed-drift section:\n%s", section)
+	}
+	assertAgentModelRefsResolve(t, root)
+}
+
+// TestSeamRoster_DeselectingResetsStaleCompiledArtifact (H2) pins the
+// stale-artifact handling. Both review consumers dispatch whatever the
+// artifact names while it says `roster.compiled: true`, so a compiled roster
+// that outlives its capability must not stay live: once core/review-roster is
+// deselected — or the profile disables the mode — `update` restores the
+// uncompiled corpus placeholder through the normal managed path. A dry-run
+// previews the overwrite without writing; doctor reports the drift before
+// the reset and is clean after it; a second update is a no-op.
+func TestSeamRoster_DeselectingResetsStaleCompiledArtifact(t *testing.T) {
+	placeholder, err := corpus.CoreFS.ReadFile(corpus.CoreDir + "/" + resolver.RosterArtifactRelPath)
+	if err != nil {
+		t.Fatalf("read the corpus placeholder: %v", err)
+	}
+	for _, tc := range []struct{ name, profile string }{
+		{"capability deselected", "profile: supervised\ncapabilities: [core/debate]\n"},
+		{"mode disabled with the capability unselected", "profile: supervised\ncapabilities: [core/debate]\nreview_roster:\n  mode: disabled\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			isolateUserRoster(t)
+			writeRepoRoster(t, root, `{ "reviewers": { "commit-reviewer-sec-audit": {} } }`+"\n")
+			adoptRoster(t, root, "", "")
+			compiled := readRosterBytes(t, root)
+			if !readRosterArtifact(t, root).Roster.Compiled || bytes.Equal(compiled, placeholder) {
+				t.Fatalf("fixture guard: the artifact must be a compiled roster")
+			}
+			writeProfile(t, root, tc.profile)
+
+			// doctor sees the stale artifact as drift BEFORE any update.
+			if section := doctorSection(seamDoctorOut(t, root), "managed-drift"); !strings.Contains(section, "FAIL") || !strings.Contains(section, resolver.RosterArtifactRelPath) {
+				t.Errorf("doctor must FAIL managed-drift on the stale compiled artifact and name it; section:\n%s", section)
+			}
+
+			// Dry-run: the overwrite is previewed, nothing is written.
+			withDryRun(t, true)
+			var err error
+			var dry string
+			stderr := captureStderr(t, func() { dry, err = seamUpdateOut(t, root) })
+			withDryRun(t, false)
+			if err != nil {
+				t.Fatalf("dry-run: %v\n%s", err, dry)
+			}
+			if !strings.Contains(dry, resolver.RosterArtifactRelPath) {
+				t.Errorf("the dry-run plan must list the stale artifact as an overwrite:\n%s", dry)
+			}
+			if !strings.Contains(stderr, "holds a compiled roster") || !strings.Contains(stderr, resolver.RosterArtifactRelPath) {
+				t.Errorf("the dry-run must explain the reset; stderr:\n%s", stderr)
+			}
+			if got := readRosterBytes(t, root); !bytes.Equal(got, compiled) {
+				t.Fatalf("dry-run must not write the artifact")
+			}
+
+			// Live: the placeholder is restored byte-for-byte, and the
+			// declared seat's managed registration leaves with it.
+			stderr = captureStderr(t, func() { _, err = seamUpdateOut(t, root) })
+			if err != nil {
+				t.Fatalf("update: %v\n%s", err, stderr)
+			}
+			if got := readRosterBytes(t, root); !bytes.Equal(got, placeholder) {
+				t.Errorf("update must restore the uncompiled corpus placeholder over the stale compiled roster")
+			}
+			if d := readRosterArtifact(t, root); d.Roster.Compiled {
+				t.Errorf("the restored artifact must be uncompiled")
+			}
+			if !strings.Contains(stderr, "holds a compiled roster") {
+				t.Errorf("the live update must explain the reset; stderr:\n%s", stderr)
+			}
+			if _, ok := readAgentBlocks(t, root)["commit-reviewer-sec-audit"]; ok {
+				t.Errorf("the declared seat must be de-registered with its compiler")
+			}
+			if strings.Contains(stderr, "review roster: compiled") {
+				t.Errorf("a bypassed compiler must print no roster preview; stderr:\n%s", stderr)
+			}
+
+			// Steady state: the placeholder is inactive residue — a second
+			// update neither rewrites nor mentions it, and doctor is clean.
+			before := readRosterBytes(t, root)
+			stderr = captureStderr(t, func() { _, err = seamUpdateOut(t, root) })
+			if err != nil {
+				t.Fatalf("second update: %v\n%s", err, stderr)
+			}
+			if strings.Contains(stderr, "holds a compiled roster") {
+				t.Errorf("the reset is one-shot: an uncompiled artifact is not stale; stderr:\n%s", stderr)
+			}
+			if got := readRosterBytes(t, root); !bytes.Equal(got, before) {
+				t.Errorf("the placeholder must be left untouched once restored")
+			}
+			if section := doctorSection(seamDoctorOut(t, root), "managed-drift"); !strings.Contains(section, "in sync") || strings.Contains(section, "FAIL") {
+				t.Errorf("doctor must be clean after the reset; managed-drift section:\n%s", section)
+			}
+
+			// Re-enabling the capability recompiles over the placeholder.
+			writeProfile(t, root, "profile: supervised\ncapabilities:\n  - core/review-roster\n")
+			if out, err := seamUpdateOut(t, root); err != nil || !readRosterArtifact(t, root).Roster.Compiled {
+				t.Fatalf("re-enabling the capability must recompile: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// TestSeamRoster_NeverOptedInWritesNoArtifact is the zero-config half of the
+// stale-artifact handling: an install that never opted in has no compiled
+// artifact, so re-including the placeholder is never triggered — the artifact
+// path is neither rendered nor mentioned, on update and dry-run alike.
+func TestSeamRoster_NeverOptedInWritesNoArtifact(t *testing.T) {
+	root := t.TempDir()
+	isolateUserRoster(t)
+	seamInstallInto(t, root)
+	if rosterArtifactExists(root) {
+		t.Fatalf("fixture guard: a never-opted-in install has no artifact")
+	}
+	var err error
+	stderr := captureStderr(t, func() { _, err = seamUpdateOut(t, root) })
+	if err != nil {
+		t.Fatalf("update: %v\n%s", err, stderr)
+	}
+	if strings.Contains(stderr, "holds a compiled roster") || rosterArtifactExists(root) {
+		t.Fatalf("a never-opted-in install must stay artifact-free and unmentioned; stderr:\n%s", stderr)
+	}
+	if staleCompiledRoster(root) {
+		t.Fatalf("an absent artifact is never stale")
+	}
+	// A planted UNCOMPILED placeholder is residue, not a stale roster: it
+	// is left byte-identical and never mentioned.
+	placeholder, err := corpus.CoreFS.ReadFile(corpus.CoreDir + "/" + resolver.RosterArtifactRelPath)
+	if err != nil {
+		t.Fatalf("read the corpus placeholder: %v", err)
+	}
+	p := filepath.Join(root, filepath.FromSlash(resolver.RosterArtifactRelPath))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(p, placeholder, 0o644); err != nil {
+		t.Fatalf("plant the placeholder: %v", err)
+	}
+	if staleCompiledRoster(root) {
+		t.Fatalf("the uncompiled placeholder is not a stale compiled roster")
+	}
+	stderr = captureStderr(t, func() { _, err = seamUpdateOut(t, root) })
+	if err != nil {
+		t.Fatalf("update beside the placeholder: %v\n%s", err, stderr)
+	}
+	if strings.Contains(stderr, "holds a compiled roster") {
+		t.Errorf("an uncompiled placeholder must not trigger the reset; stderr:\n%s", stderr)
+	}
+	if got, _ := os.ReadFile(p); !bytes.Equal(got, placeholder) {
+		t.Errorf("update must leave the inactive placeholder untouched")
+	}
+	// An unparseable file at the path is not PROVABLY compiled either.
+	if err := os.WriteFile(p, []byte("{not json"), 0o644); err != nil {
+		t.Fatalf("plant a broken file: %v", err)
+	}
+	if staleCompiledRoster(root) {
+		t.Fatalf("an unparseable artifact is never treated as a stale compiled roster")
+	}
+}
+
+// TestSeamRoster_SameSuffixSeatsRegisterAndAttributeByFullID (H2, N10) is
+// the seam half of the attribution lift: two declared seats that share their
+// last id segment compile (the compile-time uniqueness gate is gone), each
+// becomes its OWN registered agent with its own delegate edge, and the
+// artifact names both by FULL id wherever a consumer reads a seat. The
+// reference loader keys its results by those same full ids
+// (tier_cascade_test.py, CompiledRosterTest).
+func TestSeamRoster_SameSuffixSeatsRegisterAndAttributeByFullID(t *testing.T) {
+	root := t.TempDir()
+	isolateUserRoster(t)
+	writeRepoRoster(t, root, `{ "reviewers": {
+		"commit-reviewer-c": { "active": false }, "commit-reviewer-d": { "active": false },
+		"commit-reviewer-sec-audit": { "model": "provider/model-sec" },
+		"commit-reviewer-perf-audit": { "model": "provider/model-perf" }
+	} }`+"\n")
+	out := adoptRoster(t, root, "", "")
+
+	blocks := readAgentBlocks(t, root)
+	sec, perf := mustBlock(t, blocks, "commit-reviewer-sec-audit"), mustBlock(t, blocks, "commit-reviewer-perf-audit")
+	leaf := mustBlock(t, blocks, "commit-reviewer-a")
+	for id, seat := range map[string]agentBlock{"commit-reviewer-sec-audit": sec, "commit-reviewer-perf-audit": perf} {
+		if seat.Prompt != sharedLeafPromptRef || seat.Mode != "subagent" || !seat.Hidden {
+			t.Errorf("seat %s must be a registered hidden subagent on the shared leaf prompt: %+v", id, seat)
+		}
+		if seat.Permission.Task["*"] != "deny" {
+			t.Errorf("seat %s must be a deny-all leaf: %+v", id, seat.Permission.Task)
+		}
+		if mustBlock(t, blocks, "commit-reviewer").Permission.Task[id] != "allow" {
+			t.Errorf("commit-reviewer must carry a delegate edge to seat %s by its FULL id", id)
+		}
+	}
+	// The two seats are distinct agents with their own bindings: identity is
+	// never derived from the shared "audit" segment.
+	if string(sec.Model) != `"provider/model-sec"` || string(perf.Model) != `"provider/model-perf"` {
+		t.Errorf("each same-suffix seat must keep its own model binding: sec=%s perf=%s", sec.Model, perf.Model)
+	}
+	if sec.Description == perf.Description || sec.Description == leaf.Description {
+		t.Errorf("each same-suffix seat must carry its own description: %q / %q", sec.Description, perf.Description)
+	}
+
+	d := readRosterArtifact(t, root)
+	if d.Roster.ActiveCount != 4 {
+		t.Errorf("4 shipped - 2 inactive + 2 declared = 4 active; got %d", d.Roster.ActiveCount)
+	}
+	// Full-ID attribution everywhere a consumer reads: the tier leaves (in
+	// rank order) and panel.leaf_roles.
+	wantLeaves := []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-perf-audit", "commit-reviewer-sec-audit"}
+	if len(d.Tiers) != 1 || strings.Join(d.Tiers[0].Leaves, ",") != strings.Join(wantLeaves, ",") {
+		t.Errorf("the free tier must list both seats by FULL id in rank order; got %+v", d.Tiers)
+	}
+	raw := readRosterBytes(t, root)
+	for _, id := range []string{"commit-reviewer-sec-audit", "commit-reviewer-perf-audit"} {
+		if !strings.Contains(string(raw), `"`+id+`": {`) {
+			t.Errorf("panel.leaf_roles must carry an entry keyed by the full id %s", id)
+		}
+	}
+	for _, want := range []string{
+		"commit-reviewer-perf-audit (active[default], tier free, declared)",
+		"commit-reviewer-sec-audit (active[default], tier free, declared)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the preview must list each seat under its full id:\n%s", out)
+		}
+	}
+	// The rendered roster loads in the reference loader keyed by full id.
+	assertLoaderKeysByFullID(t, root, wantLeaves)
+
+	// doctor is clean with the pair registered.
+	if section := doctorSection(seamDoctorOut(t, root), "managed-drift"); !strings.Contains(section, "in sync") || strings.Contains(section, "FAIL") {
+		t.Errorf("doctor must re-render the two-seat roster like-for-like; managed-drift section:\n%s", section)
+	}
+}
+
+// assertLoaderKeysByFullID runs the reference loader (the rendered
+// tier_cascade.py) over the rendered artifact and asserts that
+// run_cascade keys its per-leaf results by the FULL leaf ids, with no
+// collision between same-suffix seats. It is skipped (explicitly) when no
+// python3 is on PATH; tier_cascade_test.py pins the same contract on both
+// twins independently.
+//
+// The loader's model preflight needs a non-empty model file for every ACTIVE
+// leaf bound to a selector, so the helper seeds the still-empty ones. A
+// non-empty selector is a real compile input (the artifact then records a
+// `selector` binding instead of `unresolved`), so the fixture is rendered
+// ONCE MORE before the loader runs — otherwise the artifact would rightly
+// read as drifted against the inputs.
+func assertLoaderKeysByFullID(t *testing.T, root string, activeLeaves []string) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not on PATH — cannot drive the reference loader (tier_cascade_test.py covers the contract)")
+	}
+	for _, leaf := range activeLeaves {
+		if sel := selectorPath(root, leaf); fileExists(sel) && fileSize(sel) == 0 {
+			if err := os.WriteFile(sel, []byte("stub-model\n"), 0o644); err != nil {
+				t.Fatalf("seed the selector of %s: %v", leaf, err)
+			}
+		}
+	}
+	if out, err := seamUpdateOut(t, root); err != nil {
+		t.Fatalf("re-render after seeding the selectors: %v\n%s", err, out)
+	}
+	loader := filepath.Join(root, ".opencode", "sys-scripts", "tier_cascade.py")
+	if _, err := os.Stat(loader); err != nil {
+		t.Fatalf("the rendered reference loader must exist: %v", err)
+	}
+	prog := "import json,sys\nsys.path.insert(0,sys.argv[1])\nimport tier_cascade as tc\ncfg=tc.CascadeConfig.from_file(sys.argv[2])\nres=tc.run_cascade(cfg,{lf:tc.LeafResult(leaf_key=lf,verdict=tc.Verdict.APPROVE,confidence=tc.Confidence.HIGH,risk=tc.Risk.LOW) for lf in tc.active_leaves(cfg)},repo_root=sys.argv[3])\nprint(json.dumps(sorted(res.leaf_results)))\n"
+	// The artifact path is passed as the loader's base_path: from_file then auto-detects the compiled roster beside it (same file name).
+	cmd := exec.Command(python, "-c", prog, filepath.Dir(loader), filepath.Join(root, filepath.FromSlash(resolver.RosterArtifactRelPath)), root)
+	outBytes, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("reference loader run failed: %v\n%s", err, outBytes)
+	}
+	var keys []string
+	if err := json.Unmarshal(bytes.TrimSpace(outBytes), &keys); err != nil {
+		t.Fatalf("reference loader printed no key list: %v\n%s", err, outBytes)
+	}
+	want := make([]string, 0, len(activeLeaves))
+	for _, leaf := range activeLeaves {
+		want = append(want, "tier1_"+leaf)
+	}
+	if strings.Join(keys, ",") != strings.Join(want, ",") {
+		t.Errorf("the reference loader must key leaf_results by FULL leaf id; got %v, want %v", keys, want)
+	}
+}
+
+func fileSize(p string) int64 {
+	info, err := os.Stat(p)
+	if err != nil {
+		return -1
+	}
+	return info.Size()
 }

@@ -252,30 +252,31 @@ func TestCompiledRoster_ArtifactShape(t *testing.T) {
 }
 
 // TestCompiledRoster_PreviewNamesEverySource pins the preview wording. With
-// the fallback selected it must say the selection has no live effect and
-// must never claim an unresolved seat inherits the calling session's model;
-// the `->` suffix of every seat is the exact `model` binding update emits.
+// the fallback selected an unresolved seat is reported as inheriting the
+// calling session's model with NO model key emitted; without it the seat is
+// refused on its selector reference. The `->` suffix of every seat is the
+// exact `model` binding update emits.
 func TestCompiledRoster_PreviewNamesEverySource(t *testing.T) {
 	p := compileFixture(t, `{"reviewers":{"commit-reviewer-b":{"order":35}}}`).Preview()
 	for _, want := range []string{
 		"review roster: compiled -> " + RosterArtifactRelPath,
-		"mode: inherit | session-model fallback: selected (no live effect until H2)",
+		"mode: inherit | session-model fallback: selected (unresolved seats inherit the calling session's model)",
 		"user: " + testUserSource + " (present)",
 		"repo: " + testRepoSource + " (present)",
 		"role=r3_security[user] lens=block_finder[shipped]",
 		"order=35[repo]",
 		"commit-reviewer-e (inactive[shipped], tier premium)",
-		"model=unresolved (fallback selected, no live effect until H2: binding unchanged, refused until a model is configured) -> {file:./" + LegacySelectorDir + "/commit-reviewer-a}",
+		"model=unresolved (inherits the calling session's model under the session-model fallback; the review must disclose it) -> (no model key: inherits the calling session's model)",
 	} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("preview lacks %q:\n%s", want, p)
 		}
 	}
-	if strings.Contains(p, "inherits") {
-		t.Fatalf("the fallback has no live effect in H1: the preview must not claim session-model inheritance:\n%s", p)
+	if strings.Contains(p, "{file:./") {
+		t.Fatalf("with the fallback selected no unresolved seat emits a selector reference:\n%s", p)
 	}
-	if strings.Contains(p, "fallback: active") {
-		t.Fatalf("the preview must not label the fallback `active` (it has no live effect in H1):\n%s", p)
+	if strings.Contains(p, "refused until a model is configured") {
+		t.Fatalf("with the fallback selected no unresolved seat is refused:\n%s", p)
 	}
 	// The `active` key is a value like the others: its contribution source
 	// must be shown too (the count shorthand and explicit overrides are
@@ -321,41 +322,62 @@ func TestCompileRoster_DoesNotMutateInputs(t *testing.T) {
 }
 
 // TestCompiledRoster_EmittedModelRef pins the ONE definition of the `model`
-// value a seat's agent block carries. The unresolved form is today's selector
-// reference: in H1 an unresolved seat is bound exactly like a seat whose
-// legacy selector is configured, so it is refused by the live file-based
-// preflight until a model is set and can never run on the calling session's
-// model.
+// value a seat's agent block carries, and whether it carries one at all. A
+// literal or a legacy selector always emits its reference. An UNRESOLVED seat
+// depends on the session-model fallback: with it the block carries no `model`
+// key (the seat inherits the calling session's model, which the review
+// consumers disclose by seat); without it the block keeps today's selector
+// reference, so the file-based preflight refuses the dispatch until a model
+// is set and the seat can never silently run on the session's model.
 func TestCompiledRoster_EmittedModelRef(t *testing.T) {
 	ref := func(id string) string { return "{file:./" + LegacySelectorDir + "/" + id + "}" }
+	literal := Seat{ID: "commit-reviewer-a", Model: ModelBinding{Kind: ModelLiteral, Value: "provider/model"}}
+	selector := Seat{ID: "commit-reviewer-b", Model: ModelBinding{Kind: ModelSelector, Path: LegacySelectorDir + "/commit-reviewer-b"}}
+	unresolvedShipped := Seat{ID: "commit-reviewer-c", Model: ModelBinding{Kind: ModelUnresolved}}
+	unresolvedDeclared := Seat{ID: "commit-reviewer-sec-audit", Model: ModelBinding{Kind: ModelUnresolved}}
 	cases := []struct {
-		name string
-		seat Seat
-		want string
+		name  string
+		seat  Seat
+		fb    bool
+		want  string
+		emits bool
 	}{
-		{"literal model", Seat{ID: "commit-reviewer-a", Model: ModelBinding{Kind: ModelLiteral, Value: "provider/model"}}, "provider/model"},
-		{"non-empty legacy selector", Seat{ID: "commit-reviewer-b", Model: ModelBinding{Kind: ModelSelector, Path: LegacySelectorDir + "/commit-reviewer-b"}}, ref("commit-reviewer-b")},
-		{"unresolved shipped seat", Seat{ID: "commit-reviewer-c", Model: ModelBinding{Kind: ModelUnresolved}}, ref("commit-reviewer-c")},
-		{"unresolved declared seat", Seat{ID: "commit-reviewer-sec-audit", Model: ModelBinding{Kind: ModelUnresolved}}, ref("commit-reviewer-sec-audit")},
+		{"literal model", literal, false, "provider/model", true},
+		{"literal model, fallback", literal, true, "provider/model", true},
+		{"non-empty legacy selector", selector, false, ref("commit-reviewer-b"), true},
+		{"non-empty legacy selector, fallback", selector, true, ref("commit-reviewer-b"), true},
+		{"unresolved shipped seat", unresolvedShipped, false, ref("commit-reviewer-c"), true},
+		{"unresolved shipped seat, fallback", unresolvedShipped, true, "", false},
+		{"unresolved declared seat", unresolvedDeclared, false, ref("commit-reviewer-sec-audit"), true},
+		{"unresolved declared seat, fallback", unresolvedDeclared, true, "", false},
 	}
 	for _, c := range cases {
-		if got := EmittedModelRef(c.seat); got != c.want {
-			t.Errorf("%s: EmittedModelRef = %q, want %q", c.name, got, c.want)
+		got, emits := EmittedModelRef(c.seat, c.fb)
+		if got != c.want || emits != c.emits {
+			t.Errorf("%s: EmittedModelRef = (%q, %v), want (%q, %v)", c.name, got, emits, c.want, c.emits)
+		}
+		if emits && got == "" {
+			t.Errorf("%s: an emitted reference is never empty", c.name)
 		}
 	}
-	// An unknown binding kind must not degrade into a literal or an empty
-	// model: it falls through to the selector reference (fail closed).
-	if got := EmittedModelRef(Seat{ID: "commit-reviewer-d", Model: ModelBinding{Kind: "something-else", Value: "provider/model"}}); got != ref("commit-reviewer-d") {
-		t.Errorf("an unknown binding kind must fall back to the selector reference; got %q", got)
+	// An unknown binding kind must not degrade into a literal, an empty
+	// model, or the session model: it falls through to the selector
+	// reference (fail closed), whatever the fallback selection.
+	for _, fb := range []bool{false, true} {
+		if got, emits := EmittedModelRef(Seat{ID: "commit-reviewer-d", Model: ModelBinding{Kind: "something-else", Value: "provider/model"}}, fb); !emits || got != ref("commit-reviewer-d") {
+			t.Errorf("fallback=%v: an unknown binding kind must fall back to the selector reference; got (%q, %v)", fb, got, emits)
+		}
 	}
 }
 
-// TestCompiledRoster_FallbackIsIntentOnlyInH1 pins the H1 contract of the
-// session-model fallback at the pure level: selecting it changes NO model
-// binding. Compiled with and without the capability, every seat emits the
-// same `model` reference and the artifact bytes differ only in the
+// TestCompiledRoster_FallbackOmitsTheUnresolvedModelRef pins the live
+// contract of the session-model fallback at the pure level: selecting it
+// changes NO resolved binding (the model chain is untouched) but changes
+// what an UNRESOLVED seat emits — no `model` key instead of today's selector
+// reference — while every bound seat (literal or legacy selector) emits the
+// same reference either way. The artifact bytes differ only in the
 // session_model_fallback flag that records the selection.
-func TestCompiledRoster_FallbackIsIntentOnlyInH1(t *testing.T) {
+func TestCompiledRoster_FallbackOmitsTheUnresolvedModelRef(t *testing.T) {
 	in := RosterInput{
 		Mode: RosterModeInherit,
 		User: mustDecl(t, SourceUser, testUserSource, `{"reviewers":{"commit-reviewer-a":{"model":"user/model-a"}}}`),
@@ -377,13 +399,35 @@ func TestCompiledRoster_FallbackIsIntentOnlyInH1(t *testing.T) {
 	}
 	for _, s := range onRoster.Seats {
 		other := seatOf(t, offRoster, s.ID)
-		if s.Model != other.Model || EmittedModelRef(s) != EmittedModelRef(other) {
-			t.Errorf("seat %s: the fallback must change no binding: on %+v -> %q, off %+v -> %q", s.ID, s.Model, EmittedModelRef(s), other.Model, EmittedModelRef(other))
+		if s.Model != other.Model {
+			t.Errorf("seat %s: the fallback must change no RESOLVED binding: on %+v, off %+v", s.ID, s.Model, other.Model)
 		}
 	}
+	ref := func(id string) string { return "{file:./" + LegacySelectorDir + "/" + id + "}" }
+	// Bound seats emit the same reference with and without the fallback.
+	for id, want := range map[string]string{
+		"commit-reviewer-a":         "user/model-a",
+		"commit-reviewer-b":         ref("commit-reviewer-b"),
+		"commit-reviewer-sec-audit": "repo/model-s",
+	} {
+		for _, fb := range []bool{false, true} {
+			if got, emits := EmittedModelRef(seatOf(t, onRoster, id), fb); !emits || got != want {
+				t.Errorf("fallback=%v: bound seat %s must emit %q; got (%q, %v)", fb, id, want, got, emits)
+			}
+		}
+	}
+	// Unresolved seats: no `model` key with the fallback, today's selector
+	// reference without it.
 	for _, id := range []string{"commit-reviewer-c", "commit-reviewer-d", "commit-reviewer-e"} {
-		if s := seatOf(t, onRoster, id); s.Model != (ModelBinding{Kind: ModelUnresolved}) || EmittedModelRef(s) != "{file:./"+LegacySelectorDir+"/"+id+"}" {
-			t.Errorf("fallback selected: seat %s must stay unresolved on today's selector reference; got %+v -> %q", id, s.Model, EmittedModelRef(s))
+		s := seatOf(t, onRoster, id)
+		if s.Model != (ModelBinding{Kind: ModelUnresolved}) {
+			t.Fatalf("seat %s must stay unresolved in the resolved roster: %+v", id, s.Model)
+		}
+		if got, emits := EmittedModelRef(s, true); emits || got != "" {
+			t.Errorf("fallback selected: seat %s must carry no model key; got (%q, %v)", id, got, emits)
+		}
+		if got, emits := EmittedModelRef(s, false); !emits || got != ref(id) {
+			t.Errorf("fallback not selected: seat %s must keep today's selector reference; got (%q, %v)", id, got, emits)
 		}
 	}
 
@@ -404,7 +448,8 @@ func TestCompiledRoster_FallbackIsIntentOnlyInH1(t *testing.T) {
 	}
 	// Flip the ONE recording flag: the remaining bytes must be identical,
 	// i.e. the selection changed nothing else in the artifact (no tier, no
-	// seat, no model binding).
+	// seat, no model BINDING — the consumers derive the omitted key from
+	// binding=unresolved plus this flag).
 	if got := strings.Replace(string(onBytes), flag+"true", flag+"false", 1); got != string(offBytes) {
 		t.Fatalf("the session_model_fallback flag must be the ONLY difference between the two artifacts")
 	}

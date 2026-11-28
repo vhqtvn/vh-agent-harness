@@ -31,13 +31,16 @@ package resolver
 // # Fail-closed vs intentionally-unresolved
 //
 // Invalid syntax, unreadable input, unknown keys, null values and gate
-// violations (active count, generalist floor, undefined role/lens, a last-id
-// segment shared by two active seats) are hard
+// violations (active count, generalist floor, undefined role/lens) are hard
 // errors. A seat whose model resolves to nothing is NOT an error: it carries
-// the distinct ModelUnresolved binding. In handoff H1 that binding is emitted
-// as today's {file:...} selector reference whatever the session-model
-// fallback selection (see EmittedModelRef), so the live review keeps today's
-// refusal; session-model inheritance arrives with H2.
+// the distinct ModelUnresolved binding. That binding is refused (today's
+// {file:...} selector reference) unless the session-model fallback is
+// selected, in which case the seat carries no `model` key and inherits the
+// calling session's model (see EmittedModelRef).
+//
+// Review consumers attribute a seat by its FULL agent ID, never by a suffix of
+// it, so two active seats may share a last id segment
+// (commit-reviewer-sec-audit and commit-reviewer-perf-audit).
 
 import (
 	"errors"
@@ -275,10 +278,10 @@ type RosterInput struct {
 	// file (.local/config/agent-model/<id>) exists and is non-empty.
 	LegacySelectorNonEmpty map[string]bool
 	// SessionModelFallback reports whether capability
-	// core/review-session-model-fallback is selected for the install. In H1
-	// it is an annotation only: it never changes how a key resolves and never
-	// changes the emitted model binding (see EmittedModelRef), just how an
-	// unresolved binding is reported.
+	// core/review-session-model-fallback is selected for the install. It never
+	// changes how a key resolves; it decides how an UNRESOLVED binding is
+	// emitted (see EmittedModelRef): with the fallback the seat inherits the
+	// calling session's model, without it the seat is refused.
 	SessionModelFallback bool
 	// IsKnownAgent reports whether an agent ID is known outside the roster
 	// (baseline or capability-provided). A declared slot must not collide
@@ -511,24 +514,10 @@ func CompileRoster(in RosterInput) (*CompiledRoster, error) {
 	if generalists < MinActiveReviewers {
 		errs = append(errs, fmt.Sprintf("review roster: only %d active generalist seat(s); at least %d active seats must carry role %s or %s (active seats: %s)", generalists, MinActiveReviewers, RoleRedundant, RoleBackupSecondary, strings.Join(activeRoles, ", ")))
 	}
-	// Attribution stopgap: review consumers key a leaf on the LAST hyphen
-	// segment of its id (the reference cascade builds its per-leaf key as
-	// "tier<N>_<segment>"), so two ACTIVE seats sharing that segment collide
-	// there even though their full ids differ. Fail closed until full-ID
-	// attribution lands (H2). Inactive seats never join a tier, so only the
-	// active set is checked.
-	bySegment := map[string][]string{}
-	for _, s := range list {
-		if s.Active {
-			seg := lastIDSegment(s.ID)
-			bySegment[seg] = append(bySegment[seg], s.ID)
-		}
-	}
-	for _, seg := range sortedKeys(bySegment) {
-		if colliding := bySegment[seg]; len(colliding) > 1 {
-			errs = append(errs, fmt.Sprintf("review roster: active seats %s share the last id segment %q, which review consumers key on for attribution — give every active seat a unique last segment (rename the declared seat(s))", strings.Join(colliding, ", "), seg))
-		}
-	}
+	// Attribution is by FULL agent ID in every review consumer (the
+	// orchestrator prompt and the reference cascade), so no last-id-segment
+	// uniqueness is required: commit-reviewer-sec-audit and
+	// commit-reviewer-perf-audit may both be active.
 	if len(errs) > 0 {
 		return nil, errors.New(joinDiags(errs))
 	}
@@ -558,13 +547,6 @@ func CompileRoster(in RosterInput) (*CompiledRoster, error) {
 		out.Seats = append(out.Seats, s.Seat)
 	}
 	return out, nil
-}
-
-// lastIDSegment returns the text after the final hyphen of a reviewer agent
-// id ("commit-reviewer-sec-audit" -> "audit"). Every well-formed reviewer id
-// carries the hyphenated cluster prefix, so the result is never the whole id.
-func lastIDSegment(id string) string {
-	return id[strings.LastIndex(id, "-")+1:]
 }
 
 // resolveKey applies per-key precedence (shipped -> user -> repo) to one
