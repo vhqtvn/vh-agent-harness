@@ -6,9 +6,11 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // TestCommitReviewerSeatsByteIdentical guards the load-bearing property that
@@ -393,4 +395,312 @@ func TestEvaluateSoftCapBranches(t *testing.T) {
 			}
 		})
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Embedded-corpus hygiene (verification only).
+// ---------------------------------------------------------------------------
+
+// corpus.go embeds its trees with the `all:` prefix because the corpora carry
+// dot-directories (.opencode/, .local/) that the default embed walker skips.
+// The same prefix also sweeps underscore-prefixed paths and Python bytecode
+// caches (__pycache__/*.pyc, *.pyo) that git ignores in a working tree, so a
+// binary built from a dirty checkout would ship them as managed output.
+// `all:` has to stay, so the hazard is bounded HERE instead: the tests below
+// reject those artifact classes during verification. They consult no git-ignore
+// rule — the classifier is a closed rule set, so gitignore drift can neither
+// widen nor narrow it.
+
+// corpusHygieneRoots pairs every embedded filesystem the hygiene walker covers
+// with its declared templates/... root (the constants in corpus.go).
+//
+// ExamplesFS (templates/examples) is DELIBERATELY EXCLUDED, and that is an
+// acknowledged COVERAGE HOLE, not a claim that the examples tree is clean: at
+// the time of writing it carries the underscore-prefixed example directory
+// templates/examples/.vh-agent-harness/overlays/_pack-skeleton, which the
+// underscore rule below would reject. Covering it needs its own reviewed
+// decision (a rule change or a reviewed exact exception), not a silent edit.
+var corpusHygieneRoots = []struct {
+	name string
+	fsys fs.FS
+	root string
+}{
+	{"CoreFS", CoreFS, CoreDir},
+	{"OverlaysFS", OverlaysFS, OverlaysDir},
+	{"InstallFS", InstallFS, InstallDir},
+	{"OverlaySkeletonFS", OverlaySkeletonFS, OverlaySkeletonDir},
+	{"DocsFS", DocsFS, DocsDir},
+	{"SysPromptsFS", SysPromptsFS, SysPromptsDir},
+	{"MigrationsFS", MigrationsFS, MigrationsDir},
+}
+
+// corpusArtifactExceptions is the EXACT-PATH exception table of the hygiene
+// walker: key = one file's path exactly as walked in the embedded filesystem
+// (the root-prefixed templates/... path, e.g.
+// "templates/core/.opencode/scripts/_keep/x.pyc"), value = the reviewed reason
+// that path is legitimate.
+//
+// It is INTENTIONALLY EMPTY. An entry exempts exactly one file in one root:
+// there is no glob, prefix, basename or subtree matching, so an entry naming a
+// directory exempts nothing beneath it. Add an entry only for an evidenced
+// legitimate path that a review accepted, never to silence a scratch artifact,
+// and remove it once the path is gone: an entry no covered root hits is
+// reported as stale and fails the test.
+var corpusArtifactExceptions = map[string]string{}
+
+// corpusBytecodeSuffixes are the Python bytecode file suffixes the walker
+// rejects wherever they appear in a covered root.
+var corpusBytecodeSuffixes = []string{".pyc", ".pyo"}
+
+// corpusHygieneRemediation closes the real-root failure message with the fix
+// its owner must apply. The test itself removes nothing.
+const corpusHygieneRemediation = "remediation: move or remove the owner-confirmed scratch from the source tree, rebuild the binary, and rerun. " +
+	"Never remove the `all:` prefix from the embed directives in corpus.go (it is what embeds the dot-directories), " +
+	"and never delete another session's files from an agent session: confirm with the owner that a path is scratch first."
+
+// corpusHygieneViolation is one rejected file.
+type corpusHygieneViolation struct {
+	fsys   string // embedded filesystem name, for the diagnostic
+	path   string // exact embedded path (root-prefixed)
+	reason string // the rule(s) it violates, joined with "; "
+}
+
+// corpusHygieneScan is the result of walking one root.
+type corpusHygieneScan struct {
+	files int // files walked (guards against a vacuous pass)
+	found []corpusHygieneViolation
+	exhit []string // exception keys this root hit
+}
+
+// TestEmbeddedCorpus_NoIgnoredArtifacts rejects the artifact classes that
+// `all:` embeds but a working tree ignores: underscore-prefixed path
+// components and Python bytecode, in every root of corpusHygieneRoots.
+//
+// ACCEPTANCE (deliberately narrow — verification only): this test rejects
+// during `go test`. It does NOT filter rendering, does NOT change doctor
+// enumeration, does NOT prevent an unchecked build, and does NOT guarantee
+// that ignored artifacts cannot enter a binary. A file planted after the test
+// binary was compiled proves nothing about embed-time inclusion, which is why
+// the red control for this test runs in a scratch copy of the tree.
+//
+// The failure message lists the violating paths sorted and names the
+// remediation. On a red result, remove nothing from an agent session: report
+// the paths and let the owner confirm what is scratch.
+func TestEmbeddedCorpus_NoIgnoredArtifacts(t *testing.T) {
+	var all []corpusHygieneViolation
+	hit := map[string]bool{}
+	for _, r := range corpusHygieneRoots {
+		scan, err := scanCorpusHygiene(r.fsys, r.name, r.root, corpusArtifactExceptions)
+		if err != nil {
+			t.Fatalf("%s: walk %s: %v", r.name, r.root, err)
+		}
+		if scan.files == 0 {
+			t.Fatalf("%s: walked 0 files under %s (embed walk regression)", r.name, r.root)
+		}
+		for _, k := range scan.exhit {
+			hit[k] = true
+		}
+		t.Logf("%s: %d files under %s, %d violation(s), %d exception(s) hit", r.name, scan.files, r.root, len(scan.found), len(scan.exhit))
+		all = append(all, scan.found...)
+	}
+	for p := range corpusArtifactExceptions {
+		if !hit[p] {
+			t.Errorf("stale corpus artifact exception %q: no covered root holds that path; remove the entry", p)
+		}
+	}
+	if len(all) == 0 {
+		return
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].path != all[j].path {
+			return all[i].path < all[j].path
+		}
+		return all[i].reason < all[j].reason
+	})
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d ignored-artifact path(s) in the covered embedded filesystems (sorted):\n", len(all))
+	for _, v := range all {
+		fmt.Fprintf(&b, "  %s: %s [%s]\n", v.path, v.reason, v.fsys)
+	}
+	b.WriteString(corpusHygieneRemediation)
+	t.Error(b.String())
+}
+
+// TestCorpusHygieneClassifier is the synthetic red/green control for the
+// hygiene walker. Every case plants files in an fstest.MapFS and runs the SAME
+// checker the real roots use (scanCorpusHygiene -> corpusHygieneReasons), so
+// each rejection and acceptance rule has a committed positive control without
+// touching the embedded corpus. want maps a root-relative path to the exact
+// reason(s) it must report; wantStale lists the exception keys that must be
+// reported as stale.
+func TestCorpusHygieneClassifier(t *testing.T) {
+	const root = "templates/fixture"
+	const under = `underscore-prefixed path component "_keep"; Python bytecode suffix ".pyc"`
+	for _, tc := range []struct {
+		name      string
+		files     []string          // root-relative files to plant
+		exempt    map[string]string // exact embedded-path exceptions
+		want      map[string]string // root-relative path -> expected reason(s); nil = clean
+		wantStale []string          // exception keys that must be reported stale
+	}{
+		{"clean_plain_files",
+			[]string{"README.md", "pkg/agent.md", "pkg/scripts/run.sh"}, nil, nil, nil},
+		{"dot_components_are_legitimate",
+			[]string{".opencode/agents/build.md", ".local/state.json", ".gitkeep", "pkg/.hidden.md"}, nil, nil, nil},
+		{"underscore_inside_a_component_is_legitimate",
+			[]string{"pkg/my_file.py", "pkg/a_b/c.md", "pkg/run_py.py"}, nil, nil, nil},
+		{"root_underscore_directory",
+			[]string{"_scratch/x", "README.md"}, nil,
+			map[string]string{"_scratch/x": `underscore-prefixed path component "_scratch"`}, nil},
+		{"nested_underscore_directory",
+			[]string{"pkg/.opencode/skills/_drafts/x.md"}, nil,
+			map[string]string{"pkg/.opencode/skills/_drafts/x.md": `underscore-prefixed path component "_drafts"`}, nil},
+		{"underscore_prefixed_file_name",
+			[]string{"pkg/_notes.md"}, nil,
+			map[string]string{"pkg/_notes.md": `underscore-prefixed path component "_notes.md"`}, nil},
+		{"bytecode_pyo",
+			[]string{"pkg/mod.pyo"}, nil,
+			map[string]string{"pkg/mod.pyo": `Python bytecode suffix ".pyo"`}, nil},
+		{"bytecode_without_underscore_directory",
+			[]string{"pkg/cache/mod.cpython-312.pyc"}, nil,
+			map[string]string{"pkg/cache/mod.cpython-312.pyc": `Python bytecode suffix ".pyc"`}, nil},
+		{"pycache_reports_both_rules",
+			[]string{"pkg/__pycache__/x.pyc"}, nil,
+			map[string]string{"pkg/__pycache__/x.pyc": `underscore-prefixed path component "__pycache__"; Python bytecode suffix ".pyc"`}, nil},
+		{"suffix_must_terminate_the_name",
+			[]string{"pkg/x.pyc.md", "pkg/notes.pycache", "pkg/pyc"}, nil, nil, nil},
+		{"exact_exception_matches_one_file",
+			[]string{"pkg/_keep/x.pyc"},
+			map[string]string{root + "/pkg/_keep/x.pyc": "reviewed fixture exception"}, nil, nil},
+		{"exception_is_not_a_subtree",
+			[]string{"pkg/_keep/x.pyc", "pkg/_keep/y.pyc"},
+			map[string]string{root + "/pkg/_keep/x.pyc": "reviewed fixture exception"},
+			map[string]string{"pkg/_keep/y.pyc": under}, nil},
+		{"exception_is_not_a_basename",
+			[]string{"pkg/_keep/x.pyc", "pkg/other/x.pyc"},
+			map[string]string{root + "/pkg/_keep/x.pyc": "reviewed fixture exception"},
+			map[string]string{"pkg/other/x.pyc": `Python bytecode suffix ".pyc"`}, nil},
+		{"exception_is_not_a_glob",
+			[]string{"pkg/_keep/x.pyc"},
+			map[string]string{root + "/pkg/*/x.pyc": "glob keys never match"},
+			map[string]string{"pkg/_keep/x.pyc": under}, []string{root + "/pkg/*/x.pyc"}},
+		{"directory_exception_exempts_nothing",
+			[]string{"pkg/_keep/x.pyc"},
+			map[string]string{root + "/pkg/_keep": "a directory entry"},
+			map[string]string{"pkg/_keep/x.pyc": under}, []string{root + "/pkg/_keep"}},
+		{"stale_exception_on_a_clean_tree",
+			[]string{"README.md"},
+			map[string]string{root + "/gone/_x.pyc": "path no longer exists"},
+			nil, []string{root + "/gone/_x.pyc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := fstest.MapFS{}
+			for _, f := range tc.files {
+				m[root+"/"+f] = &fstest.MapFile{Data: []byte("x")}
+			}
+			scan, err := scanCorpusHygiene(m, "MapFS", root, tc.exempt)
+			if err != nil {
+				t.Fatalf("scan: %v", err)
+			}
+			if scan.files != len(tc.files) {
+				t.Fatalf("files = %d, want %d", scan.files, len(tc.files))
+			}
+			got := map[string]string{}
+			for _, v := range scan.found {
+				got[strings.TrimPrefix(v.path, root+"/")] = v.reason
+			}
+			for _, p := range unionKeys(got, tc.want) {
+				if got[p] != tc.want[p] {
+					t.Errorf("%s: reason = %q, want %q", p, got[p], tc.want[p])
+				}
+			}
+			var stale []string
+			hit := map[string]bool{}
+			for _, k := range scan.exhit {
+				hit[k] = true
+			}
+			for k := range tc.exempt {
+				if !hit[k] {
+					stale = append(stale, k)
+				}
+			}
+			sort.Strings(stale)
+			if !slices.Equal(stale, tc.wantStale) {
+				t.Errorf("stale exceptions = %q, want %q", stale, tc.wantStale)
+			}
+		})
+	}
+}
+
+// unionKeys returns the sorted union of the key sets of a and b.
+func unionKeys(a, b map[string]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range []map[string]string{a, b} {
+		for k := range m {
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// scanCorpusHygiene walks fsys from root and classifies every FILE with
+// corpusHygieneReasons. exempt is consulted by exact embedded path only, and
+// only for files: a directory entry is never looked up, so an exception can
+// never exempt a subtree. The walk surfaces every read error instead of
+// skipping it — a subtree that cannot be read must fail, not pass unseen.
+func scanCorpusHygiene(fsys fs.FS, name, root string, exempt map[string]string) (corpusHygieneScan, error) {
+	var scan corpusHygieneScan
+	err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		scan.files++
+		if _, ok := exempt[p]; ok {
+			scan.exhit = append(scan.exhit, p)
+			return nil
+		}
+		reasons := corpusHygieneReasons(strings.TrimPrefix(p, root+"/"))
+		if len(reasons) == 0 {
+			return nil
+		}
+		scan.found = append(scan.found, corpusHygieneViolation{fsys: name, path: p, reason: strings.Join(reasons, "; ")})
+		return nil
+	})
+	return scan, err
+}
+
+// corpusHygieneReasons returns every hygiene rule the root-relative FILE path
+// rel violates, or nil when it is clean. The rules are closed and
+// deterministic:
+//
+//   - any "/"-separated component that begins with "_" — scratch or cache
+//     directories such as _scratch and __pycache__, and underscore-prefixed
+//     file names alike;
+//   - a base name ending in one of corpusBytecodeSuffixes (.pyc / .pyo).
+//
+// Ordinary dot components (.opencode, .local, .gitkeep) and an underscore that
+// does not lead its component (my_file.py) are legitimate: they are the reason
+// the embed directives carry `all:` in the first place.
+func corpusHygieneReasons(rel string) []string {
+	var reasons []string
+	for _, comp := range strings.Split(rel, "/") {
+		if strings.HasPrefix(comp, "_") {
+			reasons = append(reasons, fmt.Sprintf("underscore-prefixed path component %q", comp))
+		}
+	}
+	base := path.Base(rel)
+	for _, suffix := range corpusBytecodeSuffixes {
+		if strings.HasSuffix(base, suffix) {
+			reasons = append(reasons, fmt.Sprintf("Python bytecode suffix %q", suffix))
+		}
+	}
+	return reasons
 }
