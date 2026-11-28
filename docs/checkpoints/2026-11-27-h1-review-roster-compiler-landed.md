@@ -79,7 +79,7 @@ Handoff H1 implements the core review-roster compiler and resolver under `intern
    - `core/review-session-model-fallback` recorded as **default-in** in `internal/cli/bootstrap_inventory_test.go` and added to the frozen full recipe `templates/install/full-harness-profile.yml`.
 5. **Per-Repo Activation Mode:** Governed by `review_roster.mode` in `.vh-agent-harness/vh-harness-profile.yml` (`inherit`, `repo-only`, `disabled`).
 6. **Dry-Run Preview:** Emits transparent per-key provenance sources (`[shipped]`, `[user]`, `[repo]`, `[default]`) in `vh-agent-harness update --dry-run`.
-7. **Fail-Closed Validation:** Strict validation rejecting malformed documents, root `null` documents, unknown keys, unreadable files, or invalid enum modes.
+7. **Fail-Closed Validation:** [Partially superseded / corrected on 2026-11-28; see Addendum §11.1] Strict validation rejecting malformed documents, root `null` documents, unknown keys, unreadable files, or invalid enum modes. *(Correction: at H1 this claim was broader than the truth; a typo'd `review_roster.mode` and a profile read error degraded silently at `update`. Fixed in H2 core `9dfe70f`.)*
 8. **Fallback Capability Intent-Only in H1:** Selecting `core/review-session-model-fallback` records selection intent in the artifact and documentation, but introduces **zero binding changes and zero live effect in H1**. Every unresolved seat retains `{file:./.local/config/agent-model/<id>}`.
 9. **Consumers Unchanged:** The live orchestrator prompt (`templates/core/.opencode/agents/commit-reviewer.md`) and the reference test cascade (`templates/core/.opencode/sys-scripts/tier_cascade.py`) are strictly out of scope and unchanged in H1; consumer migration takes place in H2.
 
@@ -281,3 +281,49 @@ Durable nuances between current code and future targets:
 | Doctor reports HEALTHY on clean repo | `vh-agent-harness doctor` → 0 problems, 1 warning (cohort-links), HEALTHY | yes | `[reported]` (receipt) |
 | Opt-in fixtures compile and retain model references | `fixture-c` and `fixture-d` inspection → all seats retain `{file:...}`, declared selector seeded | yes | `[reported]` (receipt) |
 | Protected directories had zero writes | `find .opencode/repo-configs .local "$HOME/.config" -newer ref` → empty | yes | `[reported]` (receipt) |
+
+---
+
+## 11. Addendum (2026-11-28)
+
+- **Date:** 2026-11-28
+- **Session:** `config-minimal` · **Workstream:** `config-layering`
+- **Context:** Post-landing of Handoff H2 Core (`9dfe70f366d3d637a7bda55887521e7292c9fe82`)
+- **Status:** Record amendments and obligation reconciliation
+
+### 11.1 Correction to H1 Validation Scope (Section 2.7)
+Section 2.7 claimed fail-closed validation rejecting invalid enum modes and unreadable files. At H1 that statement was broader than the truth:
+- A typo'd `review_roster.mode` (e.g. `mode: somtimes`) degraded silently to compiler bypass during `vh-agent-harness update` rather than failing closed.
+- A profile read or parse error similarly degraded silently to baseline defaults rather than halting `update`.
+- **Correction:** Both failure modes were tightened and fixed in Handoff H2 Core (`9dfe70f`), which introduces explicit fail-closed diagnostics naming the profile path and invalid values.
+
+### 11.2 Reconciliation of H1 Open Obligations (§6)
+Following the landing of Handoff H2 Core (`9dfe70f`), the status of the 12 open obligations from Section 6 is updated:
+
+- **Closed by H2 Core (`9dfe70f`):**
+  1. *Consumer Migration & Reference Loader Pool Expansion (§6.3, §2.9):* Both `templates/core/.opencode/sys-scripts/tier_cascade.py` and `.opencode/agents/commit-reviewer.md` consume `.opencode/config/effective-review-roster.json` and admit declared reviewer seats beyond `commit-reviewer-a..e`.
+  2. *N10 Last-Segment Suffix Gate & Full-ID Attribution (§6.2):* The last-segment uniqueness gate was removed; attribution is strictly by full agent ID in validation notes, merge summaries, and leaf result keys.
+  3. *Stale Artifact on Deselection (§6.4):* Deselecting `core/review-roster` resets a stale `compiled: true` artifact in `.opencode/config/effective-review-roster.json` to an uncompiled seed on the next `update`.
+  4. *Update Error Handling (§6.9):* Silent degradation on invalid `review_roster.mode` and unreadable/malformed profiles is resolved; `update` fails closed with explicit error messages.
+
+- **Remaining Open Post-H2 Core:**
+  1. *Gate G2 Named-ID Canary (§6.1):* Live execution of two same-suffix declared seats under OpenCode 1.19.6 remains pending in the H2 Canary slice.
+  2. *Diagnostics Work (§6.10):* In flight; updating `doctor` (seat/model provenance and drift classification), `guide` instructions, examples, and README nits.
+  3. *Preview Header Wording (§6.6):* Clarification of preview header notes and inactive seat labeling.
+  4. *Decision 8.3 Stages (§6.7):* User-level selectors (`~/.config/vh-agent-harness/agent-model/<id>`) and user defaults remain unimplemented.
+  5. *Record Wording Alignment (§6.11):* Addressed in parallel by the 2026-11-28 amendments to `researches/decisions/2026-11-27-operator-configuration-layering-and-reviewer-roster.md`.
+
+### 11.3 H1 Receipt Digest Matching & Reachability Confirmation
+- **Digest Matching:** All 27 file receipt digests recorded in Section 4.2 were matched to the staged blobs by the commit gate before commit admission of `b9c23b0` `[reported]`.
+- **Commit Reachability:** Commit `b9c23b03a5c9477ee97eda7a843467fff6100afc` is verified as a direct ancestor of `main` via `git merge-base --is-ancestor b9c23b03a5c9477ee97eda7a843467fff6100afc main` (exit 0) `[re-derived]`.
+- **H2 Core Reachability:** Subsequent commit `9dfe70f366d3d637a7bda55887521e7292c9fe82` (H2 core) is likewise verified reachable on `main` via `git merge-base --is-ancestor 9dfe70f366d3d637a7bda55887521e7292c9fe82 main` (exit 0) `[re-derived]`.
+
+### 11.4 Verification Table
+
+| Claim | Verifying command/output | Verified | Evidence Tier |
+|---|---|---|---|
+| Commit `b9c23b0` (H1) is reachable from `main` | `git merge-base --is-ancestor b9c23b03a5c9477ee97eda7a843467fff6100afc main` → exit 0 | yes | `[re-derived]` |
+| Commit `9dfe70f` (H2 core) is reachable from `main` | `git merge-base --is-ancestor 9dfe70f366d3d637a7bda55887521e7292c9fe82 main` → exit 0 | yes | `[re-derived]` |
+| Section 2.7 fail-closed validation statement corrected | Text amended in Section 2.7 and detailed in Section 11.1 | yes | `[re-derived]` |
+| Closed H1 obligations verified against H2 core commit | `git show --stat 9dfe70f` confirms changes to `commit-reviewer.md`, `tier_cascade.py`, `roster_config.go`, and tests | yes | `[re-derived]` |
+| H1 receipt digests matched staged blobs | Commit gate verification run for `b9c23b0` | yes | `[reported]` (gate receipt) |

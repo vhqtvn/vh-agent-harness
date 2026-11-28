@@ -55,7 +55,7 @@ Every code anchor cited in this record has been verified against the current rep
    - Base configuration header: `templates/core/.opencode/config/review-tiers.json:4` ("the override is unmanaged and entirely the operator's")
    - Example recipe header: `templates/examples/.opencode/repo-configs/review-tiers.json:3` ("The harness never writes or reconciles this file; it is entirely the operator's.")
    - Reference loader docstring: `templates/core/.opencode/sys-scripts/tier_cascade.py:273` ("The harness never writes or reconciles this file; it is entirely the operator's.")
-   - Agent documentation: `README.agent.md:278` ("The harness never writes or reconciles this file")
+   - Agent documentation: `README.agent.md` section "Commit-reviewer panel: bounded-B roster (5 shipped seats)" ("The harness never writes the override; it is entirely the operator's.")
 5. **Ownership Lattice and Dry-Run Boundaries:**
    The harness enforces six ownership classes (`internal/ownership/class.go:13-48` and `core_manifest.go:161-224`): `platform_managed`, `platform_armed`, `overlay_extension`, `project_owned`, `external_generated`, and `local_only`. The Go codebase possesses no comment-preserving JSONC or YAML mutation writer. Furthermore, post-apply seeds (`internal/substrate/apply.go:281-285`) execute outside the ownership plan and are intentionally absent from `--dry-run` output.
 6. **Runtime Probe E0 Baseline (OpenCode 1.19.6):**
@@ -84,7 +84,7 @@ Every code anchor cited in this record has been verified against the current rep
 ## 4. Decision 2: Slot Identity & Dynamic Pool Registration
 
 1. **Dynamic Declared Pool:** Reviewer seats are not restricted to aliases over the historical `commit-reviewer-a..e` seats. Projects may declare project-named slots (e.g., `sec-audit`, `perf-lens`).
-2. **Genuine Registered Agents:** Each declared slot is compiled into a genuine registered OpenCode agent with its own distinct agent declaration (e.g., `.opencode/agents/commit-reviewer-<slot>.md`) and unique identifier.
+2. **Genuine Registered Agents:** [Superseded on 2026-11-28; see Section 19.3] Each declared slot is compiled into a genuine registered OpenCode agent with its own distinct agent declaration (e.g., `.opencode/agents/commit-reviewer-<slot>.md`) and unique identifier.
 3. **Panel Capacity Fences:**
    - At most **5 active reviewer seats** may be active concurrently in any review cascade.
    - At least **2 generalist seats** (`r1_redundant` or `r1_backup_secondary`) must remain active in any roster to ensure independent cross-finding coverage.
@@ -115,11 +115,11 @@ Overrides at both user and repository levels utilize a sparse exception vocabula
 1. **Per-Key Granular Precedence:** Precedence resolves strictly per key, evaluating from lowest to highest:
    $$\text{Shipped Core Defaults} \longrightarrow \text{User Layer} \longrightarrow \text{Repository Override}$$
 2. **Inheritance by Omission:** Omitting a key in a higher layer inherits the value resolved by the immediate lower layer.
-3. **Explicit Typed Reset Marker:** To override a user-level setting and revert a key back to the platform shipped default, the repository layer must supply an explicit typed reset marker:
+3. **Explicit Typed Reset Marker:** [Partially superseded on 2026-11-28; see Section 19.4] To override a user-level setting and revert a key back to the platform shipped default, the repository layer must supply an explicit typed reset marker:
    ```yaml
    model: "@reset" # or explicit sentinel { "$reset": "shipped" }
    ```
-   `null` is **not overloaded** as a reset marker (in YAML/JSON, `null` indicates omission or unset).
+   `null` is **not overloaded** as a reset marker (in YAML/JSON, `null` indicates omission or unset). *(Note: on 2026-11-28 `null` was made fail-closed at value and root levels; see Section 19.4).*
 4. **Strict Custom-Slot Validation:** Applying a reset marker to a custom project-declared slot that has no shipped platform default is a configuration error and fails validation.
 5. **Supersession of Whole-Roster Precedence:** This per-key resolution model explicitly supersedes all earlier proposals requiring wholesale layer replacement.
 
@@ -166,12 +166,12 @@ Overrides at both user and repository levels utilize a sparse exception vocabula
 
 ## 10. Decision 8: User-Level Layer Activation & Resolution
 
-1. **Per-Repository Activation Modes:** Repositories declare their relationship to the user-level layer via an explicit setting in `.vh-agent-harness/vh-harness-profile.yml`:
+1. **Per-Repository Activation Modes:** [Amended on 2026-11-28; see Section 19.5] Repositories declare their relationship to the user-level layer via an explicit setting in `.vh-agent-harness/vh-harness-profile.yml`:
    - `disabled`: Ignore user-level configuration entirely.
    - `inherit` (default for adopting profiles): Inherit user-level reviewer preferences.
    - `repo-only`: Enforce that all reviewer configuration originates locally within the repo.
 2. **No Implicit Enrollment:** The mere presence of a user-level configuration file on disk never enrolls a repository that has set mode `disabled`.
-3. **Model Resolution Precedence Chain:**
+3. **Model Resolution Precedence Chain:** [Amended on 2026-11-28; see Section 19.6]
    $$\text{Repo Agent Override} \longrightarrow \text{Repo Legacy Selector} \longrightarrow \text{User Agent Config} \longrightarrow \text{User Selector} \longrightarrow \text{User Default} \longrightarrow \text{Session Fallback / Refusal}$$
 4. **State Triad:** Engine diagnostics and `doctor` must distinguish between:
    - **Desired State** (declared in configuration sources),
@@ -272,7 +272,7 @@ Phase Overview:
 1. **Gate G1 (H1 Entry $\to$ Completion):**
    - H1 may split into **H1a** (isolated resolver, schema tests, bootstrap inventory ledger in `bootstrap_inventory_test.go`) and **H1b** (seam wiring, agent markdown rendering, `--dry-run` plan emission).
    - *Requirement:* All Go tests (`go test ./...`), `gofmt`, and `make test-js` pass clean.
-2. **Gate G2 (H2 Runtime Canary Acceptance):**
+2. **Gate G2 (H2 Runtime Canary Acceptance):** [Superseded on 2026-11-28; see Section 19.1]
    - H2 must implement the **named-ID runtime canary**: dispatching two project-named reviewer agents sharing a common suffix under OpenCode 1.19.6.
    - *Requirement:* The canary must demonstrate successful parallel dispatch, correct prompt absorption, and independent finding attribution without collision.
 3. **Gate G3 (Fleet Delivery Handoff):**
@@ -280,7 +280,7 @@ Phase Overview:
      1. Gate G2 (named-ID runtime canary) is proven and accepted.
      2. The handoff engineering budget is reconciled.
    - If either condition fails, fleet delivery is **deferred**.
-4. **Budget Integrity Rule:** Engineering handoff budgets must be met by **reducing functional scope**, never by re-labeling or relabeling uncompleted work.
+4. **Budget Integrity Rule:** [Superseded on 2026-11-28; see Section 19.2] Engineering handoff budgets must be met by **reducing functional scope**, never by re-labeling or relabeling uncompleted work.
 
 ---
 
@@ -331,3 +331,102 @@ The following items are identified for remediation in Phase H2 or the next docum
    Lines 137–139 describe `--dry-run` printing the full plan (including "seed") without qualifying that post-apply seeds sit outside the ownership lattice and are omitted from dry-run output (as properly documented in `README.agent.md`).
 6. **Prefix-Only Selector Filtering (`internal/cli/doctor.go:2250-2258`):**
    `reviewerLeafSelectors` filters files using `strings.CutPrefix(rel, reviewerLeafModelPrefix)`. It should be tightened to validate against the declared active roster rather than relying on path prefix heuristics alone.
+
+---
+
+## 19. Amendments (2026-11-28)
+
+This section gathers the amendments ratified following the landing of Handoff H1 (`b9c23b0`), the operator rulings on 2026-11-28, and the landing of Handoff H2 Core (`9dfe70f`). In accordance with preservation rules, original wording in earlier sections is kept and marked superseded; no `lean` architectural statuses are upgraded prematurely (Decision 7's runtime acceptance remains outstanding until the canary; Decision 9 remains `lean`).
+
+### 19.1 Gate G2: Amended Text & Operator Acceptance
+On 2026-11-28, the operator accepted the amended Gate G2 formulation proposed by the architectural debate ("just do it", recorded in checkpoint `2026-11-28T14-10-10-operator-rulings-h2.md`).
+
+- **Original Gate G2 Text (Section 16.2, superseded on 2026-11-28):**
+  > "H2 must implement the named-ID runtime canary: dispatching two project-named reviewer agents sharing a common suffix under OpenCode 1.19.6. Requirement: The canary must demonstrate successful parallel dispatch, correct prompt absorption, and independent finding attribution without collision."
+- **Amended Gate G2 Text (Accepted Verbatim):**
+  > "On verified OpenCode v1.19.6, a rendered fixture using a scripted model must complete two same-suffix named-seat tasks, with overlapping execution and collision-free full-ID attribution. Cross-check prompt markers and actual seat models, including parent-model fallback, against runtime exports and mock requests; reject an unregistered seat. Retain revision-bound receipts labelled \"scripted model, real runtime\". Semantic prompt absorption, autonomous orchestration and review quality remain unproven."
+- **Limits of Scripted-Model Verification:**
+  Under the scripted-model container canary, the following properties remain explicitly **not-demonstrable**:
+  1. *Review quality* (scripted mocks emit deterministic canned responses, not genuine evaluations).
+  2. *Real-model orchestration* (real LLM token absorption and reasoning dynamics remain unexercised).
+  3. *TUI parity* (headless `opencode run` does not prove terminal UI interaction).
+  4. *Fleet behavior* (single fixture run does not demonstrate multi-repository fleet properties).
+  5. *Installed-binary identity* (unless an explicit installed-binary verification run is retained).
+
+### 19.2 Handoff Budget & Slice Sequence
+On 2026-11-28, the operator waived the three-handoff count constraint ("there is auto gate, just do it"). The earlier budget statement in Section 16 ("Gate G3 requires the handoff engineering budget is reconciled") and the strict 3-handoff limit are **superseded**.
+
+The actual delivery sequence proceeds across five discrete slices:
+1. **H1 (Core Engine):** Landed in `b9c23b03a5c9477ee97eda7a843467fff6100afc` (`b9c23b0`) on 2026-11-27 `[re-derived]`. Implemented the core resolver, ownership classes, dynamic registration, and bootstrap ledger.
+2. **H2 Core (Consumers & Attribution):** Landed in `9dfe70f366d3d637a7bda55887521e7292c9fe82` (`9dfe70f`) on 2026-11-28 `[re-derived]`. Realigned orchestrator prompt and reference cascade loader, removed suffix-uniqueness gate, activated full-ID attribution, enabled live fallback with by-seat disclosure, and updated result-key formats.
+3. **H2 Diagnostics and Docs:** In flight `[reported]`. Updates `doctor` (provenance and drift classification), `guide`, examples, README, core documentation, decision record amendments, and checkpoint addenda.
+4. **H2 Canary:** Pending `[reported]`. Pinned OpenCode v1.19.6 container running scripted mock model to satisfy amended Gate G2.
+5. **H3 Thin Fleet Runner:** Pending `[reported]`. Bounded allowlisted existing-update runner, gated on single-repo named-ID runtime acceptance under Gate G2.
+
+### 19.3 Decision 2.2: Shared Leaf Prompt via Injected Agent Blocks
+Original Decision 2.2 stated that each declared seat compiles into a distinct agent declaration file (e.g., `.opencode/agents/commit-reviewer-<slot>.md`). That formulation is **superseded**:
+- Declared project-named reviewer seats share the managed leaf prompt (`.opencode/agents/commit-reviewer-a.md`).
+- Registration occurs via an injected agent block in `opencode.jsonc` per declared seat, specifying its name, description, model, and pointer to `commit-reviewer-a.md`.
+- No per-slot agent markdown files are emitted on disk.
+
+### 19.4 Decision 4.3: Fail-Closed `null` Rejection & Narrower Reset Target
+Original Decision 4.3 stated that "`null` indicates omission or unset" and that `@reset` reverts a key back to the "platform shipped default". That formulation is **partially superseded**:
+1. **Fail-Closed `null` Rejection:** `null` is rejected at the value level and at document root during configuration parsing. It is never treated as omission, unset, or a reset marker.
+2. **Narrower Model Reset Target:** Specifying `@reset` (or `{"$reset": "shipped"}`) for `model` evaluates to the seat's legacy selector file (`.local/config/agent-model/<id>`) when that file is present and non-empty; otherwise it evaluates to unresolved. This target is narrower than the generic "platform shipped default" and exactly matches the pre-compiler shipped binding.
+3. **Layer Discard on Reset:** An explicit reset declaration at one configuration layer completely discards every lower layer's declaration of that key.
+
+### 19.5 Decision 8.1: Hard Errors on Mode / Capability Mismatches
+Original Decision 8.1 described repository activation modes. The enforcement rules are clarified as follows:
+- `review_roster.mode: disabled` means the review-roster compiler is completely off.
+- Specifying `mode: inherit` or `mode: repo-only` without selecting capability `core/review-roster` in `.vh-agent-harness/vh-harness-profile.yml` is a **hard validation error** (fail-closed).
+- Specifying `mode: disabled` while `core/review-roster` is selected is likewise a **hard validation error**.
+- Neither case is silently bypassed or ignored.
+
+### 19.6 Decision 8.3: Implemented Model Resolution Chain
+The theoretical 6-stage chain in original Decision 8.3 is amended to reflect the actual implementation:
+- **Implemented Precedence Chain:**
+  $$\text{Repo Value} \longrightarrow \text{Repo Reset} \longrightarrow \text{Legacy Selector} \longrightarrow \text{User Value} \longrightarrow \text{User Reset} \longrightarrow \text{Unresolved}$$
+- **Unimplemented Stages:** The "user selector" (`~/.config/vh-agent-harness/agent-model/<id>`) and "user default" stages are **not implemented** in the Go resolver.
+
+### 19.7 User-Layer Literals in Committed Outputs (Debate B1 / B5 Resolution)
+Following the debate's B1 and B5 resolutions:
+- Model strings declared in the operator's workstation configuration (`~/.config/vh-agent-harness/review-roster.json`) compile verbatim into two committed repository files: `opencode.jsonc` (reviewer agent blocks) and `.opencode/config/effective-review-roster.json`.
+- When multiple operators collaborate on a repository, user-level literals can produce configuration diffs across workstations. Repositories intended for multi-operator or shared use should configure `review_roster.mode: repo-only`.
+- `doctor` inspects and explains the provenance of compiled models without suppressing real git drift (B5).
+
+### 19.8 H1 File List Correction
+The initial planning projection in Section 16 suggested H1 would touch `internal/permconfig/{emit,tables}.go` and `templates/core/opencode.jsonc.tmpl`. As verified in landed commit `b9c23b0` (27 files touched), dynamic agent registration was implemented cleanly via the seam without modifying those files.
+
+### 19.9 Anchor Clarification
+The line-number citation `README.agent.md:278` in Section 2.4 (item 4) has been replaced with the stable section heading: `README.agent.md` section "Commit-reviewer panel: bounded-B roster (5 shipped seats)" (specifically under "Roster source").
+
+### 19.10 Landed Status of H2 Core (`9dfe70f`)
+H2 Core landed on 2026-11-28 in commit `9dfe70f366d3d637a7bda55887521e7292c9fe82` (`[re-derived]`):
+- Both the live orchestrator prompt (`commit-reviewer.md`) and the reference cascade loader (`tier_cascade.py`) read from `.opencode/config/effective-review-roster.json`.
+- Finding attribution is keyed by full agent ID (`tier{N}_commit-reviewer-<slot>`).
+- The N10 last-segment suffix-uniqueness gate is removed.
+- Session-model fallback is active with explicit per-seat disclosure in review logs.
+- Result-key formatting changed for all installations: `tier1_b` became `tier1_commit-reviewer-b`; lightweight results retain the result key with the full ID recorded in the `leaf` field.
+- **Authority Note:** Decision 7's runtime acceptance remains outstanding until the Gate G2 canary executes; Decision 9 remains `lean`. Neither `lean` status is upgraded.
+
+### 19.11 Release Notes Owed & Parked Quirks
+- **Release Notes Owed (for Release Lane):**
+  1. *Fallback Capability Live:* Greenfield full installations carry `core/review-session-model-fallback`. It was inert in H1; post-H2 core, unresolved seats inherit the session model with explicit disclosure.
+  2. *Result-Key Format:* Review results now key on full agent IDs (`tier1_commit-reviewer-b` rather than `tier1_b`). Lightweight picks retain the tier key while naming the full ID in `leaf`.
+  3. *Fail-Closed Profile Errors:* Unreadable or malformed profiles fail `update` with explicit path diagnostics rather than degrading silently.
+  4. *Deselection Requirement:* Deselecting the roster compiler requires two distinct edits: removing capability `core/review-roster` and updating or removing the `review_roster:` mode block.
+- **Parked Harness Quirk:**
+  - A profile that drops seeded `features:` keys renders one generation behind during `update`, leaving `opencode.jsonc` drifted until a second `update` is executed.
+
+### 19.12 Verification Table
+
+| Claim | Verifying command/output | Verified | Evidence Tier |
+|---|---|---|---|
+| Commit `b9c23b0` (H1) is reachable from `main` | `git merge-base --is-ancestor b9c23b03a5c9477ee97eda7a843467fff6100afc main` → exit 0 | yes | `[re-derived]` |
+| Commit `9dfe70f` (H2 core) is reachable from `main` | `git merge-base --is-ancestor 9dfe70f366d3d637a7bda55887521e7292c9fe82 main` → exit 0 | yes | `[re-derived]` |
+| Operator issued "there is auto gate, just do it" | `.opencode/state/sessions/config-minimal/memory/checkpoints/2026-11-28T14-10-10-operator-rulings-h2.md:20` | yes | `[re-derived]` |
+| Amended Gate G2 text matches debate proposal | Checkpoint `2026-11-28T14-10-10-operator-rulings-h2.md:27-29` | yes | `[re-derived]` |
+| H1 touched 27 files without `permconfig` or `opencode.jsonc.tmpl` | `git show --stat b9c23b0` | yes | `[re-derived]` |
+| H2 core touched 22 files with full-ID attribution and roster consumption | `git show --stat 9dfe70f` | yes | `[re-derived]` |
+| `README.agent.md` section anchor confirmed | `README.agent.md` section "Commit-reviewer panel: bounded-B roster (5 shipped seats)" | yes | `[re-derived]` |
+| Decision 7 and 9 statuses remain `lean` | Preserved in frontmatter and Section 0 | yes | `[re-derived]` |
