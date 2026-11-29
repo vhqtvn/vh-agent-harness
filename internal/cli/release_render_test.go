@@ -963,3 +963,85 @@ func TestReleasePrepRouting_BuildAndCoordinatorDoNotOwnMCommit(t *testing.T) {
 		}
 	}
 }
+
+// assertNeedleCount fails unless needle occurs exactly want times in the
+// whitespace-squashed body flat. An exact count (not mere presence) pins the
+// intended multiplicity: a surface that silently drops to one occurrence, or
+// grows a third, is a content change worth a deliberate test update.
+func assertNeedleCount(t *testing.T, label, flat, name, needle string, want int) {
+	t.Helper()
+	if n := strings.Count(flat, squash(needle)); n != want {
+		t.Errorf("%s: %s — occurs %d times, want exactly %d; needle %q", label, name, n, want, needle)
+	}
+}
+
+// assertNeedleAbsent fails if needle occurs in the whitespace-squashed body
+// flat, compared case-insensitively so a re-capitalised variant of a stale
+// phrase cannot slip back in.
+func assertNeedleAbsent(t *testing.T, label, flat, name, needle string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(flat), strings.ToLower(squash(needle))) {
+		t.Errorf("%s: stale %s present — %q must be absent", label, name, needle)
+	}
+}
+
+// TestReleaser_SourceAndMirrorCarryJSSuiteGateAndUsageErrorClass is the
+// deterministic content contract for the ceremony-truth correction to the
+// releaser prompt. The prompt used to describe the green-tree gate as four
+// commands with no JavaScript suite, and the defer-gate outcome as TWO failure
+// classes — although the release wrapper also runs `make test-js` in G0 and
+// the evaluator exits 64 on a usage error (a third class that neither a
+// disposition change nor an override can cure). Pinned in BOTH the
+// AUTHORITATIVE embedded overlay source AND its 1:1 RENDERED MIRROR. A
+// regression that drops the JS leg or its Node floor from the G0 summary,
+// collapses the failure classes back to two, or drops the sentence scoping the
+// wrapper's stderr labels to the release-mode defer gate fails here.
+//
+// HONEST scope: a STRUCTURAL content guard. It proves prompt text and render
+// fidelity, never a hosted CI run, a real release-wrapper G0 JS run, or a live
+// ceremony.
+func TestReleaser_SourceAndMirrorCarryJSSuiteGateAndUsageErrorClass(t *testing.T) {
+	root := findModuleRoot(t)
+	relPaths := []string{
+		filepath.Join("templates", "overlays", "release", "agents", "releaser.md"),
+		filepath.Join(".opencode", "agents", "releaser.md"),
+	}
+	for _, rel := range relPaths {
+		body, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read releaser agent %s: %v", rel, err)
+		}
+		t.Run(rel, func(t *testing.T) {
+			assertReleaserJSSuiteGateAndUsageErrorClass(t, rel, string(body))
+		})
+	}
+}
+
+// assertReleaserJSSuiteGateAndUsageErrorClass pins the corrected gate and
+// failure-class wording with its expected multiplicity, and keeps the
+// pre-correction wording out. Needles are matched against whitespace-squashed
+// text so they do not depend on where the source hard-wraps a line.
+func assertReleaserJSSuiteGateAndUsageErrorClass(t *testing.T, label, got string) {
+	t.Helper()
+	flat := squash(got)
+
+	// The three failure classes appear at BOTH surfaces that report them:
+	// Step 2 (release-prep path) and Step 3.3 item 4 (handshake report).
+	assertNeedleCount(t, label, flat, "three failure classes with exit codes and remedies",
+		"Three distinct failure classes: blocker (exit 1)—resolve the finding or use the applicable operator-confirmed override; evaluator-error (exit 2)—repair the evaluation inputs, which override cannot cure; usage-error (exit 64)—invalid invocation, diagnostic on stderr, nothing evaluated. Correct the invocation; changing a disposition or applying an override does not cure usage-error.", 2)
+	assertNeedleCount(t, label, flat, "stderr labels scoped to the release-mode defer gate",
+		"The wrapper's diagnostic labels apply to the release-mode defer gate, not the historical-anchor check, which still discards stderr.", 1)
+	// The G0 summary sits inside a blockquote whose hard-wrapped line carries a
+	// ">" marker between the two halves, so it is pinned as two single-line
+	// needles rather than one wrap-spanning sentence.
+	assertNeedleCount(t, label, flat, "G0 summary names the JS suite", "G0 tests/vet/build/gofmt/`make test-js`", 1)
+	assertNeedleCount(t, label, flat, "G0 summary names the Node floor", "(Node 22.7 or later) there;", 1)
+	assertNeedleCount(t, label, flat, "handshake refuse list names usage-error",
+		"(blocker / evaluator-error / usage-error / handshake mismatch), REFUSE", 1)
+
+	// Negative contract: the pre-correction wording must stay out.
+	assertNeedleAbsent(t, label, flat, "two failure classes (Step 2 heading)", "Two distinct failure classes")
+	assertNeedleAbsent(t, label, flat, "two failure classes (Step 3.3 report)", "the two failure classes")
+	assertNeedleAbsent(t, label, flat, "wrapper surfaces both failure classes", "surfaces both")
+	assertNeedleAbsent(t, label, flat, "four-command G0 summary", "gofmt there;")
+}

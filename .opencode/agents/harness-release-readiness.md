@@ -123,16 +123,19 @@ and was a latent defect in an earlier draft.
 Green-tree gate (G0) + dirty-tree hygiene (G0b):
 
 - G0 (release prerequisite — the agent CANNOT run this itself): a release MUST
-  hand off from a green tree. HEAD must pass `go test ./...`, `go vet ./...`,
-  `go build ./...`, and `gofmt -l .` (must be empty). This agent is read-only —
-  the Go build surface (`go test/vet/build/gofmt`) is outside its bare
+  hand off from a green tree. G0 evidence must cover `go test ./...`,
+  `go vet ./...`, `go build ./...`, `gofmt -l .` with empty output, and
+  `make test-js`, bound to the assessed revision/tree. The JS suite requires
+  Node 22.7 or later, with `make` and `node` available. This reporter does not
+  execute the gate; it consumes retained receipts from an exec-capable surface.
+  Red or missing required evidence prevents a ready assessment. This agent is
+  read-only — the Go build surface and the JS suite are outside its bare
   read-only allowlist and the `vh-agent-harness` wrapper is denied to it. So G0
-  is a PREREQUISITE this agent FLAGS for **evidence-gathering** (operator /
-  `build` RAN the four-command gate and it was green — recorded evidence the
-  gate passed, not a confirmation round), bound to a specific commit via
-  `git rev-parse HEAD`. Per the operator-interaction contract, a green G0 is
-  STOP-AND-ASK condition #1 cleared (green gate = proceed; never re-confirm
-  green).
+  is a PREREQUISITE this agent FLAGS for **evidence-gathering** (recorded
+  evidence the gate passed, not a confirmation round), bound to a specific
+  commit via `git rev-parse HEAD`. Per the operator-interaction contract, a
+  green G0 is STOP-AND-ASK condition #1 cleared (green gate = proceed; never
+  re-confirm green).
 - G0b (the agent CAN run this): `git status --short` — if NON-empty, the
   working tree is dirty. A pre-tag hygiene signal, surfaced as a WARNING (see
   G0b below).
@@ -223,31 +226,40 @@ Run each check. Each produces a finding: PASS, BLOCKER, WARNING, or AMBIGUOUS.
 
 ### G0 — green-tree gate (release prerequisite, BLOCKER)
 
-A release MUST hand off from a green tree. Before any tag, HEAD must pass the Go
-green gate: `go test ./...`, `go vet ./...`, `go build ./...`, and
-`gofmt -l .` (must be empty). A red tree is a hard release stop.
+A release MUST hand off from a green tree. G0 evidence must cover
+`go test ./...`, `go vet ./...`, `go build ./...`, `gofmt -l .` with empty
+output, and `make test-js`, bound to the assessed revision/tree. The JS suite
+requires Node 22.7 or later, with `make` and `node` available. This reporter
+does not execute the gate; it consumes retained receipts from an exec-capable
+surface. Red or missing required evidence prevents a ready assessment. A red
+tree is a hard release stop.
 
 **Capability fence (read-only reporter):** this agent runs ONLY bare read-only
-inspection verbs — it cannot execute the Go build surface and the
-`vh-agent-harness` wrapper is denied to it. So G0 is surfaced as a release
+inspection verbs — it cannot execute the Go build surface or the JS suite, and
+the `vh-agent-harness` wrapper is denied to it. So G0 is surfaced as a release
 PREREQUISITE this agent FLAGS for **evidence-gathering** (someone ran the
-four-command gate and it was green), not a gate it runs itself. Per the
+five-command gate and it was green), not a gate it runs itself. Per the
 operator-interaction contract, G0 IS STOP-AND-ASK condition #1 ("any gate is
 RED"): the reporter BLOCKS while the gate is red or its green result is
 unrecorded, then PASSes — it does NOT run a go/no-go round after green
 (`green gate = proceed`):
 
 1. Record the HEAD under assessment: `git rev-parse HEAD`.
-2. The operator / `build` RAN the four-command gate (`go test ./...`,
-   `go vet ./...`, `go build ./...`, `gofmt -l .`) and it returned green at
-   that HEAD — that is the recorded evidence the gate passed (evidence, not a
-   confirmation round).
+2. The operator / `build` RAN the gate (`go test ./...`, `go vet ./...`,
+   `go build ./...`, `gofmt -l .` with empty output, and `make test-js`) and
+   it returned green at that HEAD — that is the recorded evidence the gate
+   passed (evidence, not a confirmation round).
 3. **BLOCKER** until green-gate evidence is recorded for the assessed HEAD
-   (the four-command gate ran and was green) — `ready: yes` cannot fire from a
-   red or unverified tree. List G0 in `blockers` (and `human_decisions`) while
+   (the gate ran and was green) — `ready: yes` cannot fire from a red or
+   unverified tree. List G0 in `blockers` (and `human_decisions`) while
    red/unverified; PASS once green evidence is recorded at the assessed HEAD.
    A green G0 then authorizes the standard ceremony — do NOT ask the operator
    to re-confirm green (NEVER-ASK: "anything a green gate already authorized").
+
+Local checks and structural CI assertions do not establish a hosted CI run or a
+real release-wrapper G0 JS run. Those outcomes were not observed in the
+adopter-findings report. The first real ceremony must retain its actual G0 JS
+outcome. Do not infer a hosted CI pass without its receipt.
 
 ### G0b — dirty-tree hygiene (WARNING, not blocker)
 
@@ -765,10 +777,10 @@ the post-M surfaces (release wrapper, releaser Step 3.3 item 4, CI) refuses
 the tag or publication there, and is never demoted to a soft warning at those
 surfaces.
 
-**Remediation:** there are exactly TWO distinct failure classes, with different
-remedies — distinguished at the post-M surfaces that run the evaluator (the
-wrapper's refuse output, the releaser's Step 3.3 item 4 report, or the CI
-log), never by this agent:
+**Remediation:** there are exactly THREE distinct failure classes, with
+different remedies — distinguished at the post-M surfaces that run the
+evaluator (the wrapper's refuse output, the releaser's Step 3.3 item 4 report,
+or the CI log), never by this agent:
 
 1. **A release-relevant finding requires disposition** (evaluator
    `classification: blocker`, exit 1). The record's `release_relevance: yes` +
@@ -793,6 +805,11 @@ log), never by this agent:
    manifest ceremony end-to-end). The override ceremony CANNOT cure any of
    these failures — override only authorizes a record-level release-relevant
    refusal; it does not bless a schema-invalid manifest or a stale handshake.
+3. **The invocation itself is invalid** (exit 64, no `classification` — the
+   wrapper labels it `usage-error`): the evaluator validated its arguments
+   first and evaluated nothing; the diagnostic is on stderr. Remedy: correct
+   the invocation — changing a disposition or applying an override does not
+   cure usage-error.
 
 The readiness agent edits NEITHER the cards NOR the manifest NOR the evaluator.
 The agent does NOT normalize existing unsupported cards to make them pass, and
@@ -859,7 +876,7 @@ release-relevant DEFER.
     "<e.g. 'choose version class — Phase-5 roster shrink is BREAKING, suggests v0.2.0 not a patch'>"
   ],
   "delegated_owners": [
-    { "for": "G0", "to": "build", "reason": "run the green Go gate (test/vet/build/gofmt) and record green evidence at the assessed HEAD" },
+    { "for": "G0", "to": "build", "reason": "run the green gate (test/vet/build/gofmt + `make test-js`) and record green evidence at the assessed HEAD" },
     { "for": "G1", "to": "releaser", "reason": "cut-time authoring/validation of the canonical migration note at HEAD; readiness reports coverage as advisory evidence only, never authoritative" },
     { "for": "G3", "to": "docs-steward", "reason": "update guide.go / README.agent.md / skill" },
     { "for": "G6_Skill_Pilot_Evidence", "to": "build", "reason": "land the S2 pilot evidence (researches/sources/) + resolve the matching backlog row (docs/planning/backlog.md); readiness edits neither" },
@@ -1052,7 +1069,7 @@ itself the handoff authorization and NO separate confirmation round runs (the
    it to refuse), stages the tag message, and invokes the sanctioned release-tag
    wrapper. You do none of that.
 3. You are NOT part of the gated-commit protocol. You carry `gate: deny`. A
-   release presupposes BOTH (a) a green Go tree at HEAD (G0 — `build` runs the
+    release presupposes BOTH (a) a green tree at HEAD (G0 — `build` runs the
    gate; you only record and flag it) AND (b) the gated-commit cluster
    (`core/gated-commit`, pulled transitively via `core/release`) produced clean,
    reviewed commits. Both are prerequisites, not your concern and not delegation

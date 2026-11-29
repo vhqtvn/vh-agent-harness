@@ -410,12 +410,13 @@ operator confirmation of the override flags (Invariant 7). If the operator
 declines the override, REFUSE — do not silently drop the `override_required`
 record.
 
-**Two distinct failure classes (the wrapper surfaces both explicitly):**
-- *Release-relevant finding requires disposition* (classification=blocker).
-  Remedy: resolve the finding OR supply the override ceremony
-  (`--override-release-version` + `--override-manifest-sha`).
-- *Manifest missing / malformed / stale* (classification=evaluator-error).
-  Remedy: repair the committed manifest (override is inapplicable).
+Three distinct failure classes: blocker (exit 1)—resolve the finding or use
+the applicable operator-confirmed override; evaluator-error (exit 2)—repair the
+evaluation inputs, which override cannot cure; usage-error (exit 64)—invalid
+invocation, diagnostic on stderr, nothing evaluated. Correct the invocation;
+changing a disposition or applying an override does not cure usage-error. The
+wrapper's diagnostic labels apply to the release-mode defer gate, not the
+historical-anchor check, which still discards stderr.
 
 ### Step 3 — Prepare (note authoring + manifest ceremony + tag-message staging)
 
@@ -648,13 +649,15 @@ an earlier release-prep HEAD^ and MUST be recomputed):
    (Add `--override-confirmed-version <vX.Y.Z>` ONLY when an override has been
    operator-confirmed for this release — Invariant 7.) Record `manifest_commit`
    = `git rev-parse HEAD` in the result envelope. If the evaluator refuses
-   (blocker / evaluator-error / handshake mismatch), REFUSE — do NOT proceed
-   to Execute and do NOT attempt to patch the manifest again (Invariant 1b).
-   Report `manifest_handshake_verified: false` and the evaluator's reason.
-   Distinguish the two failure classes in the report: blocker = a
-   release-relevant finding requires disposition (resolve OR override);
-   evaluator-error = manifest missing/malformed/stale (repair; override
-   cannot cure).
+   (blocker / evaluator-error / usage-error / handshake mismatch), REFUSE — do
+   NOT proceed to Execute and do NOT attempt to patch the manifest again
+   (Invariant 1b). Report `manifest_handshake_verified: false` and the
+   evaluator's reason. Three distinct failure classes: blocker (exit 1)—resolve
+   the finding or use the applicable operator-confirmed override;
+   evaluator-error (exit 2)—repair the evaluation inputs, which override cannot
+   cure; usage-error (exit 64)—invalid invocation, diagnostic on stderr,
+   nothing evaluated. Correct the invocation; changing a disposition or
+   applying an override does not cure usage-error.
 
 **Case `resumable_existing_manifest`** (a valid manifest-only commit M is
 already at HEAD with a passing handshake — e.g. a retry after Step 3.3
@@ -844,7 +847,8 @@ git.
 > wrapper is invoked while HEAD has advanced past a completed ceremony's M
 > (an operator chore or post-ceremony commit landed after M), the wrapper
 > DERIVES the eligible M from the current committed anchors, verifies it in a
-> wrapper-owned detached worktree AT M (G0 tests/vet/build/gofmt there;
+> wrapper-owned detached worktree AT M (G0 tests/vet/build/gofmt/`make test-js`
+> (Node 22.7 or later) there;
 > release-context doctor: target declarations from M, control/live checks
 > from the original checkout), re-checks the ORIGINAL checkout clean at
 > pre-isolation and the mutation boundary, cleans the worktree BEFORE

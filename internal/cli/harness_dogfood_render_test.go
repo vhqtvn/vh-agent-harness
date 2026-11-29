@@ -756,3 +756,85 @@ func TestHarnessDogfood_UniformBackstopLiveSurfaces(t *testing.T) {
 		t.Errorf("fixture harnessDogfoodAppendJSONC agent block must be parsed-equal to the real pack's agent block (mirror fidelity); the hermetic seam tests pin a fixture that drifted from %s", packRel)
 	}
 }
+
+// TestHarnessDogfood_ReleaseReadinessCarriesG0JSSuiteAndReceiptHonesty is the
+// deterministic content contract for the ceremony-truth correction to the
+// readiness prompt. Every G0 enumeration used to describe the gate as four
+// commands with no JavaScript suite, and the G7 remediation section promised
+// exactly TWO failure classes — although the evaluator also exits 64 on a
+// usage error. Pinned in BOTH the AUTHORITATIVE overlay source AND its 1:1
+// RENDERED MIRROR. A regression that drops the JS leg or its Node floor from
+// any G0 enumeration, drops the receipt-honesty paragraph (which forbids
+// inferring a hosted CI pass without its receipt), or collapses the G7
+// failure classes back to two fails here.
+//
+// HONEST scope: a STRUCTURAL content guard. It proves prompt text and render
+// fidelity, never a hosted CI run, a real release-wrapper G0 JS run, or a live
+// ceremony.
+func TestHarnessDogfood_ReleaseReadinessCarriesG0JSSuiteAndReceiptHonesty(t *testing.T) {
+	root := findModuleRoot(t)
+	relPaths := []string{
+		filepath.Join(".vh-agent-harness", "overlays", "harness-dogfood", "agents", "harness-release-readiness.md"),
+		filepath.Join(".opencode", "agents", "harness-release-readiness.md"),
+	}
+	for _, rel := range relPaths {
+		body, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("read readiness agent %s: %v", rel, err)
+		}
+		t.Run(rel, func(t *testing.T) {
+			assertG0JSSuiteAndReceiptHonestyContent(t, rel, string(body))
+		})
+	}
+}
+
+// assertG0JSSuiteAndReceiptHonestyContent pins the corrected G0 and G7 wording
+// with its expected multiplicity, and keeps the pre-correction wording out.
+// Needles are matched against whitespace-squashed text so they do not depend on
+// where the source hard-wraps a line.
+func assertG0JSSuiteAndReceiptHonestyContent(t *testing.T, label, got string) {
+	t.Helper()
+	flat := squash(got)
+
+	// The fixed G0 paragraph appears verbatim at BOTH prose enumerations: the
+	// EVIDENCE COMMANDS bullet and the CHECKLIST "### G0" opening.
+	assertNeedleCount(t, label, flat, "G0 evidence paragraph names the JS suite, Node floor and retained receipts",
+		"G0 evidence must cover `go test ./...`, `go vet ./...`, `go build ./...`, `gofmt -l .` with empty output, and `make test-js`, bound to the assessed revision/tree. The JS suite requires Node 22.7 or later, with `make` and `node` available. This reporter does not execute the gate; it consumes retained receipts from an exec-capable surface. Red or missing required evidence prevents a ready assessment.", 2)
+	assertNeedleCount(t, label, flat, "checklist step 2 enumerates the five-command gate",
+		"RAN the gate (`go test ./...`, `go vet ./...`, `go build ./...`, `gofmt -l .` with empty output, and `make test-js`) and it returned green at that HEAD", 1)
+	assertNeedleCount(t, label, flat, "delegated owner for G0 names the JS suite",
+		"run the green gate (test/vet/build/gofmt + `make test-js`) and record green evidence at the assessed HEAD", 1)
+	assertNeedleCount(t, label, flat, "receipt-honesty paragraph",
+		"Local checks and structural CI assertions do not establish a hosted CI run or a real release-wrapper G0 JS run. Those outcomes were not observed in the adopter-findings report. The first real ceremony must retain its actual G0 JS outcome. Do not infer a hosted CI pass without its receipt.", 1)
+	assertNeedleCount(t, label, flat, "G7 remediation promises three failure classes",
+		"there are exactly THREE distinct failure classes", 1)
+	assertNeedleCount(t, label, flat, "G7 remediation item 3 is the usage-error class (exit 64, wrapper label, no classification)",
+		"(exit 64, no `classification` — the wrapper labels it `usage-error`): the evaluator validated its arguments first and evaluated nothing; the diagnostic is on stderr. Remedy: correct the invocation — changing a disposition or applying an override does not cure usage-error.", 1)
+
+	// Negative contract: the pre-correction gate wording must stay out. The
+	// "green Go" stem covers both variants this prompt carried — "green Go
+	// gate" and the HANDOFF RULE's "green Go tree".
+	assertNeedleAbsent(t, label, flat, "four-command gate label", "four-command")
+	assertNeedleAbsent(t, label, flat, "four-command gate enumeration", "go test/vet/build/gofmt")
+	assertNeedleAbsent(t, label, flat, "Go-only gate label (gate or tree variant)", "green Go")
+	assertNeedleAbsent(t, label, flat, "two-failure-class G7 promise", "exactly TWO distinct failure classes")
+}
+
+// TestHarnessDogfood_CLAUDEMustPassNamesJSSuite pins the repo-facing must-pass
+// sentence in CLAUDE.md. CLAUDE.md is a project_owned root file: seeded from
+// templates/core/CLAUDE.md.template at install and preserved on every update.
+// The seed carries no must-pass sentence, so this repo's bullet is
+// project-authored text with no source/mirror pair and is pinned directly.
+// The sentence used to name only `go test ./...` + `gofmt` + `go vet`; it now
+// carries the JS suite and its Node floor. STRUCTURAL content guard only.
+func TestHarnessDogfood_CLAUDEMustPassNamesJSSuite(t *testing.T) {
+	root := findModuleRoot(t)
+	body, err := os.ReadFile(filepath.Join(root, "CLAUDE.md"))
+	if err != nil {
+		t.Fatalf("read CLAUDE.md: %v", err)
+	}
+	flat := squash(string(body))
+	assertNeedleCount(t, "CLAUDE.md", flat, "must-pass sentence names the JS suite and the Node floor",
+		"`go test ./...`, `go vet ./...`, clean `gofmt` output, and `make test-js` must pass before commit. The JS suite requires Node 22.7 or later. This is a documented obligation, not a git hook.", 1)
+	assertNeedleAbsent(t, "CLAUDE.md", flat, "Go-only must-pass sentence", "`go test ./...` + `gofmt` + `go vet` must pass before commit")
+}
