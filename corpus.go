@@ -64,17 +64,12 @@ const OverlaysDir = "templates/overlays"
 
 // OverlaysFS is the read-only embedded overlay packs tree. Callers read from
 // the OverlaysDir sub-directory. internal/overlay lists/opens packs from here.
-// Currently embeds seven shipped packs — `auto-classifier-pilot` (opt-in
-// auto-classifier safety pilot), `release` (Phase-3 capability-installer
-// reference), `repo-mail` (repo-mail egress-gate wiring overlay),
-// `frontend-ui-pilot` (frontend-UI perception/integration pilot), and three
-// skills-only overlay pilots (`contract-invariant-audit-pilot`,
-// `formal-verification-pilot`, `resolve-first-pilot`) that are strictly
-// INFORMS-only (no agent/command/permission/gate) — plus the retained .gitkeep;
-// KnownPacks() returns the sorted directory list and OpenPack(<name>) opens any
-// of them. Every pack added here requires an explicit default-in/default-out
-// decision in the bootstrap inventory ledger (see templates/install/
-// full-harness-profile.yml and internal/cli/bootstrap_inventory_test.go).
+// The pack list is deliberately not enumerated here: it drifts, and it is
+// pinned by internal/overlay TestKnownPacks_ShipsEmbeddedPacks. KnownPacks()
+// returns the sorted directory list and OpenPack(<name>) opens any of them.
+// Every pack added here requires an explicit default-in/default-out decision in
+// the bootstrap inventory ledger (see templates/install/full-harness-profile.yml
+// and internal/cli/bootstrap_inventory_test.go).
 //
 //go:embed all:templates/overlays
 var OverlaysFS embed.FS
