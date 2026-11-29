@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
 )
 
 // TestMain isolates the whole cli-package test binary from the operator's real
@@ -2424,42 +2426,86 @@ func TestReviewerLeafSelectorsFiltersToSeats(t *testing.T) {
 }
 
 // writeRosterArtifactFixture writes a compiled-roster projection under
-// <dir>/.opencode/config/effective-review-roster.json: roster.compiled is
-// always true, roster.session_model_fallback is fallback, and seats maps each
-// seat ID to its model binding (literal | selector | unresolved). Every seat
-// is active unless its ID is named in inactive (registered but held off every
-// tier, as the compiler records a deactivated seat).
+// <dir>/.opencode/config/effective-review-roster.json, built from the
+// exported resolver types so it carries the real schema keys (artifact
+// schema_version 2, roster.schema_version 1, the derived counts, the tiers
+// and the panel's leaf_roles) and satisfies the consumer contract the
+// reference loader enforces. roster.compiled is always true,
+// roster.session_model_fallback is fallback, and seats maps each seat ID to
+// its model binding (literal | selector | unresolved). Every seat is active
+// in the `free` tier unless its ID is named in inactive (registered but held
+// off every tier, as the compiler records a deactivated seat). The fixture
+// is guarded: it must parse through the strict reader, or it could silently
+// stop exercising the compiled-roster paths of the checks under test.
 func writeRosterArtifactFixture(t *testing.T, dir string, fallback bool, seats map[string]string, inactive ...string) {
 	t.Helper()
-	type seatDoc struct {
-		ID     string `json:"id"`
-		Active bool   `json:"active"`
-		Model  struct {
-			Binding string `json:"binding"`
-		} `json:"model"`
-	}
-	var roster struct {
-		Compiled             bool      `json:"compiled"`
-		SessionModelFallback bool      `json:"session_model_fallback"`
-		Seats                []seatDoc `json:"seats"`
-	}
-	roster.Compiled, roster.SessionModelFallback = true, fallback
 	held := make(map[string]bool, len(inactive))
 	for _, id := range inactive {
 		held[id] = true
 	}
+	artifact := resolver.RosterArtifact{
+		SchemaVersion:       2,
+		FailFast:            true,
+		EscalationPolicy:    "all_approve",
+		FindingsCombination: "merge_across_tiers",
+		Panel: resolver.RosterPanel{
+			Roles:     map[string]resolver.RoleDef{"r1_redundant": {Description: "generalist"}},
+			Lenses:    map[string]resolver.LensDef{"block_finder": {Description: "generalist"}},
+			LeafRoles: map[string]resolver.LeafRole{},
+		},
+		Roster: resolver.RosterSection{
+			SchemaVersion:        1,
+			Compiled:             true,
+			Mode:                 "inherit",
+			SessionModelFallback: fallback,
+		},
+	}
+	var activeLeaves []string
+	order := 0
 	for _, id := range []string{"commit-reviewer-a", "commit-reviewer-b", "commit-reviewer-c", "commit-reviewer-d", "commit-reviewer-e", "commit-reviewer-sec-audit"} {
 		binding, ok := seats[id]
 		if !ok {
 			continue
 		}
-		s := seatDoc{ID: id, Active: !held[id]}
-		s.Model.Binding = binding
-		roster.Seats = append(roster.Seats, s)
+		order += 10
+		s := resolver.RosterSeat{
+			ID: id, Active: !held[id], Tier: "free", Role: "r1_redundant", Lens: "block_finder", Order: order,
+			Sources: map[string]string{
+				resolver.KeyActive: "shipped", resolver.KeyRole: "shipped", resolver.KeyLens: "shipped",
+				resolver.KeyOrder: "shipped", resolver.KeyModel: "unresolved",
+			},
+		}
+		switch binding {
+		case resolver.ModelSelector:
+			s.Model = resolver.RosterModel{Binding: binding, Path: resolver.LegacySelectorDir + "/" + id}
+			s.Sources[resolver.KeyModel] = resolver.SourceLegacySelector
+		case resolver.ModelLiteral:
+			s.Model = resolver.RosterModel{Binding: binding, Value: "model-for-" + id}
+			s.Sources[resolver.KeyModel] = resolver.SourceUser
+		default:
+			s.Model = resolver.RosterModel{Binding: resolver.ModelUnresolved}
+		}
+		if !s.Active {
+			// A deactivated seat keeps its tier and is exempt from preflight.
+			s.Tier = "premium"
+		} else {
+			activeLeaves = append(activeLeaves, id)
+		}
+		artifact.Panel.LeafRoles[id] = resolver.LeafRole{Role: s.Role, Lens: s.Lens}
+		artifact.Roster.Seats = append(artifact.Roster.Seats, s)
 	}
-	raw, err := json.Marshal(map[string]any{"schema_version": 2, "roster": roster})
+	if len(activeLeaves) > 0 {
+		artifact.Tiers = []resolver.RosterTier{{Name: "free", Description: "active seats", Leaves: activeLeaves, WithinTierAggregation: "strict_consensus"}}
+	}
+	artifact.Roster.ActiveCount = len(activeLeaves)
+	artifact.Roster.GeneralistCount = len(activeLeaves)
+	raw, err := json.MarshalIndent(artifact, "", "    ")
 	if err != nil {
 		t.Fatal(err)
+	}
+	raw = append(raw, '\n')
+	if _, err := resolver.ParseRosterArtifact(raw); err != nil {
+		t.Fatalf("fixture guard: the roster artifact fixture must satisfy the consumer contract: %v\n%s", err, raw)
 	}
 	p := filepath.Join(dir, ".opencode", "config", "effective-review-roster.json")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -2575,7 +2621,12 @@ func TestConfigRefs_CompiledRosterWithoutFallbackKeepsRefusal(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := writeEmptyModelFixture(t, "commit-reviewer-a", "build")
 			if artifact == "" {
-				writeRosterArtifactFixture(t, dir, false, map[string]string{"commit-reviewer-a": "unresolved"})
+				// Seat b is literal-bound: the roster keeps the loader's
+				// minimum of two generalists without a second empty selector.
+				writeRosterArtifactFixture(t, dir, false, map[string]string{
+					"commit-reviewer-a": "unresolved",
+					"commit-reviewer-b": "literal",
+				})
 			} else {
 				p := filepath.Join(dir, ".opencode", "config", "effective-review-roster.json")
 				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

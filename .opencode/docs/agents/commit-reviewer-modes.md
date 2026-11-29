@@ -24,10 +24,22 @@ The `review_mode` field in `commit-review-result.v2` is a taxonomy/context label
 
 ### Lightweight review
 
-When all changed files match the `lightweight_review.doc_globs` patterns in
-`review-tiers.json`, the cascade is replaced by a single-leaf review from the
-first active tier. This is not a separate `review_mode` — it is triggered
-automatically by the file path analysis in Step 0 of the cascade.
+When all changed files match the `lightweight_review.doc_globs` patterns of
+the effective roster configuration — the compiled roster
+`.opencode/config/effective-review-roster.json` while one is active, otherwise
+`review-tiers.json` — the cascade is replaced by a single-leaf review from the
+first ACTIVE GENERALIST seat in config leaf order (role `r1_redundant`,
+`r1_backup_secondary`, or no role entry; a declared seat of a compiled roster
+is eligible like a shipped seat). This is not a separate `review_mode` — it is
+triggered automatically by the file path analysis in Step 0 of the cascade.
+
+The roster validation and the model preflight apply to the lightweight review
+exactly as to the cascade: an unreadable or inconsistent compiled roster, or an
+active seat without a usable model, refuses it before the leaf is invoked, and
+a seat that inherits the calling session's model (an `unresolved` binding under
+`roster.session_model_fallback: true`) is disclosed by its full agent ID. Its
+single result keeps the `lightweight` key, with the selected seat's full agent
+ID in its `leaf` field.
 
 ## Validation
 

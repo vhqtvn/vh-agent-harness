@@ -190,21 +190,18 @@ func nextSteps(st harnessState) []string {
 			"migrate to `profile:` + `capabilities:`. The shipped `release` pack is selectable the same "+
 			"two ways: `capabilities: [core/release]` OR `overlays: [release]` (both converge). Run "+
 			"`vh-agent-harness update` after editing.")
-		// Commit-review selector step (truth-in-guidance): install/update seed
-		// every per-agent model selector EMPTY, and the commit-reviewer
-		// orchestrator refuses EVERY dispatch while an ACTIVE reviewer leaf's
-		// model file is empty (its prompt preflight — step 3 of
-		// .opencode/agents/commit-reviewer.md). Gated on the reviewer panel
-		// actually being rendered here so a roster without commit review does
-		// not show a step it cannot act on.
-		if commitReviewRendered(st.ProjectRoot) {
-			steps = append(steps, "Commit review needs reviewer models before it will run: "+
-				"write a model id into `.local/config/agent-model/commit-reviewer-a` through "+
-				"`commit-reviewer-d` (one file per ACTIVE seat — `update` seeds them EMPTY, and the "+
-				"commit-reviewer orchestrator refuses every dispatch while one is empty), then restart "+
-				"opencode — `{file:}` model bindings are resolved at config load. The `committer` "+
-				"shares the `build` selector, so `.local/config/agent-model/build` picks the model "+
-				"that lands the approved commit.")
+		// Commit-review selector step (truth-in-guidance), derived from the real
+		// roster state (guide_roster.go): under a compiled roster a seat with no
+		// model either inherits the session model (fallback selected — no
+		// selector needed, no refusal) or is refused until its selector carries a
+		// model id; without one the orchestrator refuses every dispatch while an
+		// ACTIVE leaf's model file is empty. The step is omitted when every
+		// active seat is already covered, and gated on the reviewer panel
+		// actually being rendered here so a roster without commit review does not
+		// show a step it cannot act on. printNextStepsFooter shares this list, so
+		// the install/update footers say the same.
+		if step, needed := reviewerModelStep(st.ProjectRoot); needed {
+			steps = append(steps, step)
 		}
 		if st.RuntimeBackend == "host-shell" || st.RuntimeBackend == "" {
 			steps = append(steps, "Runtime is host-shell (commands run on the host). To run in a container or via "+

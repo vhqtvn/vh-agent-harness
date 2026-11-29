@@ -220,14 +220,19 @@ type SeatSources struct {
 type Seat struct {
 	ID       string
 	Declared bool
-	Active   bool
-	Tier     string
-	Role     string
-	Lens     string
-	Order    int
-	Alias    string
-	Model    ModelBinding
-	Sources  SeatSources
+	// DeclaredBy names the layer that declared a project-named seat ("user"
+	// or "repo"): the lowest layer that lists the ID. It is "" for a
+	// shipped seat. It exists so a difference between two compiles can be
+	// attributed when the seat is present on only one side.
+	DeclaredBy string
+	Active     bool
+	Tier       string
+	Role       string
+	Lens       string
+	Order      int
+	Alias      string
+	Model      ModelBinding
+	Sources    SeatSources
 }
 
 // CompiledTier is one cascade tier of the effective roster: only ACTIVE
@@ -358,7 +363,9 @@ func CompileRoster(in RosterInput) (*CompiledRoster, error) {
 				errs = append(errs, fmt.Sprintf("review roster: %s declarations %s: declared slot %q collides with an agent ID already known to the harness; choose another slot name", layer.Layer, layer.Source, id))
 				continue
 			}
-			seats[id] = &seatState{Seat: Seat{ID: id, Declared: true, Tier: firstTier}}
+			// layers run user before repo, and an existing seat is skipped
+			// above, so the FIRST layer that lists the ID is the lowest one.
+			seats[id] = &seatState{Seat: Seat{ID: id, Declared: true, DeclaredBy: layer.Layer, Tier: firstTier}}
 			order = append(order, id)
 		}
 	}

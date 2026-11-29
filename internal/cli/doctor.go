@@ -2,8 +2,10 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -64,6 +66,7 @@ var doctorCmd = &cobra.Command{
   capability-coherence gated-commit selection vs live wiring coherent      WARN if selected-but-unwired; INFO residue/unreadable (advisory only; NEVER FAIL)
   environment     node on PATH + shell-guard eval.js present             FAIL if missing
   config-refs     {file:...} refs resolve; empty agent-model files       FAIL if missing ref / WARN if empty
+  review-roster   compiled review roster: effective seats, per-key provenance, applied vs desired  FAIL if roster inputs invalid / artifact unreadable (or a directory at its path) or inconsistent; WARN if stale / unapplied / inputs changed since the last apply / operator-preference difference (user layer); PASS applied = desired; OMITTED (no section) when no compiled roster is on disk (and nothing unreadable sits at its path) and core/review-roster is unselected
   gitignore       harness-written dirs (.opencode/state…, __pycache__) ignored WARN if not ignored
   auto-classifier auto-classifier-pilot overlay config shapes valid      FAIL if present-but-invalid
   auto-gate-ignore never-commit auto-gate paths tracked/ignored properly  FAIL if tracked/exposed/literal-key; WARN if missing/non-portable
@@ -187,7 +190,12 @@ var doctorReleaseRouting = map[string]string{
 	// caught by the target run; the corpus's tracked refs are render outputs
 	// that move with the same commit as the config, so that shape requires a
 	// chore to delete a rendered agent and repair it after M.
-	"config-refs":           "control",
+	"config-refs": "control",
+	// review-roster is conditional (omitted until a compiled roster exists or
+	// the compiler is selected): it explains an install's own roster state on
+	// the target run, and the same explanation is owed on the control run
+	// of a source checkout that opted in.
+	"review-roster":         "both",
 	"staged-errata-content": "control",
 	"dev-stale-embed":       "control",
 	"head-progress":         "control",
@@ -361,7 +369,8 @@ func runDoctor(cmd *cobra.Command, _ []string) (err error) {
 
 	// 3. Managed-drift (re-render staging, byte-compare every managed path).
 	fmt.Fprintln(out, "  managed-drift:")
-	dr := checkManagedDrift(abs)
+	var driftRoster managedDriftRoster
+	dr := checkManagedDriftWithRoster(abs, &driftRoster)
 	// Qualify the detail when dev-stale so it never prints an unqualified
 	// "in sync" against a checkout whose templates/core differs from the
 	// binary's embedded corpus (the circular-drift-check finding). The tier is
@@ -422,9 +431,24 @@ func runDoctor(cmd *cobra.Command, _ []string) (err error) {
 	// 6. Config file-refs ({file:...} in opencode.jsonc must resolve; per-agent
 	//    model files exist-but-empty are a setup warning).
 	fmt.Fprintln(out, "  config-refs:")
-	cr := checkConfigRefs(abs)
+	cr := checkConfigRefsWithRoster(abs, driftRoster.err)
 	fmt.Fprintln(out, "    "+cr.String())
 	applyTier(cr.tier, &problems, &warns)
+
+	// 6b. Review roster (compiled-roster installs only): the effective active
+	//     seats with role, lens, model binding and per-key source layer, the
+	//     fallback selection, and applied-vs-desired classification. The whole
+	//     section is OMITTED when the compiler is not selected and nothing
+	//     broken sits at the artifact path, so an install that never opted in
+	//     — and has no stray entry there — prints no such section.
+	if rr, show := checkReviewRoster(abs, &driftRoster); show {
+		fmt.Fprintln(out, "  review-roster:")
+		fmt.Fprintln(out, "    "+rr.result.String())
+		for _, line := range rr.lines {
+			fmt.Fprintln(out, "      "+line)
+		}
+		applyTier(rr.result.tier, &problems, &warns)
+	}
 
 	// 7. Harness-written dirs must be gitignored (WARN): runtime scratch +
 	//    Python __pycache__. .gitignore is project_owned, so an adopted/edited
@@ -1530,6 +1554,18 @@ func additionalSchemaPaths() []schemaPath {
 // path keeps OriginDefault and behavior is byte-identical to the raw-class check
 // for repos without overrides.
 func checkManagedDrift(target string) checkResult {
+	return checkManagedDriftWithRoster(target, nil)
+}
+
+// checkManagedDriftWithRoster is checkManagedDrift with an optional out-parameter
+// for the review-roster state of the re-render: when rs is non-nil it receives
+// the compiled roster (nil when the compiler is not selected for this render)
+// or the render error, so the caller can classify a drifted compiled artifact
+// (doctor_roster.go). With rs == nil the result is byte-identical to
+// checkManagedDrift. The managed-drift tier never depends on rs: a drifted
+// compiled roster is real drift and FAILs the same way it always did; the
+// roster state only ADDS a provenance explanation to an existing FAIL.
+func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkResult {
 	// First render with the shared pipeline so we obtain the request-scoped
 	// inactive-live-path set (capability-owned core outputs NOT in the resolved
 	// selection). The active ownership map EXCLUDES those paths, so prior-version
@@ -1556,11 +1592,17 @@ func checkManagedDrift(target string) checkResult {
 	// whenever the install name/slug differ from the target dir basename.
 	answers := mergeRenderAnswers(installRenderAnswers(target), readProfileAnswers(target))
 	inactiveLive := map[string]bool{}
-	if _, _, il, err := renderSeamStaging(staging, r, answers, target, nil); err != nil {
+	if _, _, il, rc, err := renderSeamStagingWithRoster(staging, r, answers, target, nil); err != nil {
+		if rs != nil {
+			rs.err = err
+		}
 		return checkResult{name: "managed-drift", tier: tierFail,
 			detail: fmt.Sprintf("render staging: %v", err)}
 	} else {
 		inactiveLive = il
+		if rs != nil {
+			rs.roster = rc
+		}
 	}
 	// Active ownership defaults EXCLUDE inactive capability-owned paths. This is
 	// the set we byte-compare against: only paths that SHOULD be managed under
@@ -1804,7 +1846,7 @@ func checkManagedDrift(target string) checkResult {
 		return checkResult{name: "managed-drift", tier: tierFail,
 			detail: formatManagedDriftFail(
 				fmt.Sprintf("%d drifted-vs-render, %d missing of %d managed", drifted, missing, checked),
-				driftedPaths, missingPaths)}
+				driftedPaths, missingPaths) + rosterDriftProvenance(target, staging, driftedPaths, rs)}
 	case missing > 0:
 		return checkResult{name: "managed-drift", tier: tierFail,
 			detail: formatManagedDriftFail(
@@ -2188,15 +2230,32 @@ var configRefRe = regexp.MustCompile(`\{file:([^}]+)\}`)
 // seat that binds no model inherits the calling session's model (the review
 // must disclose that by seat); in every other state the orchestrator refuses
 // the whole dispatch while an ACTIVE reviewer leaf's model file is empty
-// (prompt-level preflight; a registered-but-inactive seat is exempt). The
-// literal `<name>` example in the file's header comment is skipped.
+// (prompt-level preflight; a registered-but-inactive seat is exempt — unless
+// the roster a live review reads cannot be dispatched at all, in which case
+// no seat is exempt and the clause names the file; see
+// rosterRegisteredInactiveSeats). A referenced path that exists but cannot
+// be read — a stat error other than not-exist (a symlink loop, a permission
+// error), or an entry that is not a regular file — is reported as such,
+// naming the path and the error: it is not absence, and `update` (the same
+// operator) cannot seed or render over it, so the advice is never a bare
+// "run `update`". The literal `<name>` example in the file's
+// header comment is skipped.
+//
+// rosterRenderErr is the roster compile error of the managed-drift re-render
+// this `doctor` run already performed (nil when the inputs compile, or the
+// compiler is not selected). It decides only how a remedy for the artifact
+// path is spoken in the compound state — see rosterCompoundRemedy.
 func checkConfigRefs(target string) checkResult {
+	return checkConfigRefsWithRoster(target, nil)
+}
+
+func checkConfigRefsWithRoster(target string, rosterRenderErr error) checkResult {
 	const name = "config-refs"
 	data, err := os.ReadFile(filepath.Join(target, "opencode.jsonc"))
 	if err != nil {
 		return checkResult{name: name, tier: tierSkip, detail: "no opencode.jsonc (not installed here)"}
 	}
-	var missing, emptyModels []string
+	var missing, unreadable, emptyModels []string
 	seen := map[string]bool{}
 	for _, m := range configRefRe.FindAllSubmatch(data, -1) {
 		rel := strings.TrimPrefix(string(m[1]), "./")
@@ -2205,8 +2264,19 @@ func checkConfigRefs(target string) checkResult {
 		}
 		seen[rel] = true
 		info, statErr := os.Stat(filepath.Join(target, filepath.FromSlash(rel)))
-		if statErr != nil {
+		switch {
+		case statErr == nil:
+		case errors.Is(statErr, fs.ErrNotExist):
 			missing = append(missing, rel)
+			continue
+		default:
+			// Present, but not a file this check (or a config load, or
+			// `update`'s seed) can get at.
+			unreadable = append(unreadable, fmt.Sprintf("%s (%v)", rel, statErr))
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			unreadable = append(unreadable, fmt.Sprintf("%s (it is %s)", rel, fileKind(info)))
 			continue
 		}
 		if info.Size() == 0 && strings.HasPrefix(rel, ".local/config/agent-model/") {
@@ -2217,6 +2287,11 @@ func checkConfigRefs(target string) checkResult {
 		return checkResult{name: name, tier: tierFail, detail: fmt.Sprintf(
 			"%d {file:} ref(s) point to missing files (e.g. %s) — OpenCode config load will fail; run `vh-agent-harness update`",
 			len(missing), missing[0])}
+	}
+	if len(unreadable) > 0 {
+		return checkResult{name: name, tier: tierFail, detail: fmt.Sprintf(
+			"%d {file:} ref(s) cannot be read (%s) — OpenCode config load will fail; `vh-agent-harness update` cannot write over such an entry — remove or repair it by hand, then run `vh-agent-harness update`",
+			len(unreadable), strings.Join(unreadable, "; "))}
 	}
 	if len(emptyModels) > 0 {
 		// Same WARN tier either way; only the wording depends on WHICH
@@ -2232,24 +2307,46 @@ func checkConfigRefs(target string) checkResult {
 			len(emptyModels), emptyModels[0])
 		if seats := reviewerLeafSelectors(emptyModels); len(seats) > 0 {
 			inherits := rosterFallbackCovers(target, seats)
-			var refused, inherited []string
+			roster := rosterRegisteredInactiveSeats(target, seats, rosterRenderErr)
+			var refused, inherited, exempt []string
 			for _, seat := range seats {
-				if inherits[seat] {
+				switch {
+				case roster.inactive[seat]:
+					exempt = append(exempt, seat)
+				case inherits[seat]:
 					inherited = append(inherited, seat)
-				} else {
+				default:
 					refused = append(refused, seat)
 				}
 			}
 			var reviewer []string
 			if len(refused) > 0 {
+				// A roster the loader refuses names no active seat at all:
+				// nothing is exempt there, and the clause must not promise
+				// that some registered-but-inactive seat would be.
+				exemptClause := "a registered-but-inactive seat is exempt"
+				if !roster.loadable() {
+					exemptClause = "the roster on disk cannot be dispatched, so no seat is exempt"
+					if roster.unclassified {
+						exemptClause = rosterUnclassifiedClause
+					}
+				}
 				reviewer = append(reviewer, fmt.Sprintf(
-					"commit-reviewer leaves never reach that fallback: the commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE reviewer leaf's model file is empty (empty reviewer selector(s): %s; a registered-but-inactive seat is exempt)",
-					strings.Join(refused, ", ")))
+					"commit-reviewer leaves never reach that fallback: the commit-reviewer orchestrator refuses the whole dispatch while an ACTIVE reviewer leaf's model file is empty (empty reviewer selector(s): %s; %s)",
+					strings.Join(refused, ", "), exemptClause))
 			}
 			if len(inherited) > 0 {
 				reviewer = append(reviewer, fmt.Sprintf(
 					"reviewer seat(s) %s bind no model in the compiled roster and the session-model fallback is selected, so they inherit the calling session's model (the review must disclose that by seat; it is NOT a multi-model review) — run `vh-agent-harness update` so opencode.jsonc stops referencing their empty selector(s)",
 					strings.Join(inherited, ", ")))
+			}
+			if roster.refusal != "" {
+				reviewer = append(reviewer, roster.refusal)
+			}
+			if len(exempt) > 0 {
+				reviewer = append(reviewer, fmt.Sprintf(
+					"registered-but-inactive seat(s) %s never dispatch under the %s, so their empty selector(s) are exempt",
+					strings.Join(exempt, ", "), roster.source))
 			}
 			detail = fmt.Sprintf("%d agent-model file(s) empty (e.g. %s) — set a model id. General agents fall back to OpenCode's default until then; %s",
 				len(emptyModels), emptyModels[0], strings.Join(reviewer, "; "))
@@ -2266,38 +2363,192 @@ func checkConfigRefs(target string) checkResult {
 // `unresolved` model binding — the one state in which `update` emits NO
 // `model` key for the seat and a review runs it on the calling session's
 // model. Every other state (no compiled roster, fallback not selected, seat
-// inactive, seat bound to a literal or a selector, artifact unreadable) is
-// NOT covered: an inactive seat never dispatches, so there is no inheritance
-// to disclose, and in every other case an empty selector means the
-// orchestrator refuses the dispatch.
+// inactive, seat bound to a literal or a selector, artifact unreadable or
+// outside the contract the reference loader enforces) is NOT covered: an
+// inactive seat never dispatches, so there is no inheritance to disclose,
+// and in every other case an empty selector means the orchestrator refuses
+// the dispatch. The artifact is read through the ONE reader
+// (resolver.ParseRosterArtifact), so an artifact no consumer can dispatch
+// covers nothing here either — a membership-inconsistent one included: the
+// loader raises on it before any seat inherits.
 func rosterFallbackCovers(target string, seats []string) map[string]bool {
 	covers := make(map[string]bool, len(seats))
-	raw, err := os.ReadFile(filepath.Join(target, filepath.FromSlash(resolver.RosterArtifactRelPath)))
-	if err != nil {
+	a := liveCompiledRoster(target)
+	if a == nil || !a.Roster.SessionModelFallback {
 		return covers
 	}
-	var doc struct {
-		Roster struct {
-			Compiled             bool `json:"compiled"`
-			SessionModelFallback bool `json:"session_model_fallback"`
-			Seats                []struct {
-				ID     string `json:"id"`
-				Active bool   `json:"active"`
-				Model  struct {
-					Binding string `json:"binding"`
-				} `json:"model"`
-			} `json:"seats"`
-		} `json:"roster"`
-	}
-	if json.Unmarshal(raw, &doc) != nil || !doc.Roster.Compiled || !doc.Roster.SessionModelFallback {
+	if onlyTiers, onlyActive := a.InconsistentMembership(); len(onlyTiers)+len(onlyActive) > 0 {
 		return covers
 	}
-	for _, seat := range doc.Roster.Seats {
+	for _, seat := range a.Roster.Seats {
 		if seat.Active && seat.Model.Binding == resolver.ModelUnresolved {
 			covers[seat.ID] = true
 		}
 	}
 	return covers
+}
+
+// rosterSeatExemptions is what the roster a live review dispatches says
+// about the empty reviewer selectors checkConfigRefs found.
+type rosterSeatExemptions struct {
+	// inactive maps each seat ID that is registered but never dispatches.
+	inactive map[string]bool
+	// source names the roster the exemptions come from, for the wording.
+	source string
+	// refusal is non-empty when the roster a live review would read cannot
+	// be loaded or is one the reference loader refuses: no seat is exempt
+	// then, and the clause names the file and the remedy.
+	refusal string
+	// unclassified reports that `doctor` could not classify the roster on
+	// disk at all — the reader refused it while the reference loader may
+	// well be dispatching it — so no seat is exempt here for that reason,
+	// not because the roster cannot be dispatched.
+	unclassified bool
+}
+
+func (r rosterSeatExemptions) loadable() bool {
+	return r.refusal == ""
+}
+
+// rosterUnclassifiedClause is the exemption clause for a roster `doctor`
+// cannot classify: it does not say the roster cannot be dispatched.
+const rosterUnclassifiedClause = "`doctor` cannot classify the roster on disk, so no seat is exempt"
+
+// rosterRegisteredInactiveSeats reports, per seat ID, whether the seat is
+// registered-but-inactive under the roster a live review dispatches, and
+// names that roster. Under a COMPILED roster — read through the ONE reader
+// (resolver.ParseRosterArtifact) and checked for the membership rule the
+// loader raises on — an inactive seat never dispatches, so its empty
+// selector blocks nothing: checkConfigRefs exempts it from the refusal
+// wording instead of claiming the orchestrator refuses. Only ids the
+// artifact registers are exempt there: an id it does not register is
+// unknown, not "inactive", and keeps the refusal wording.
+//
+// Without a compiled roster (none, the uncompiled placeholder, or a non-file
+// entry the loader skips) the legacy two-file roster decides, exactly as the
+// reference loader does: a seat outside the active tiers of the shipped base
+// merged with the legacy override never dispatches either, and an empty
+// selector of such a seat is exempt by the same reasoning. The active seats
+// come from loadLegacyRoster — the guide twin of the loader's additive
+// merge — so a tiers-only legacy override counts here as it does for a live
+// review.
+//
+// A roster the loader RAISES on is neither: a compiled artifact that is not
+// a readable roster (or whose tiers and seats disagree), and a two-file
+// roster that cannot be loaded, are refused by a live review before any seat
+// dispatches. Such a roster is reported as a refusal — every empty reviewer
+// selector keeps the refusal wording and the clause names the file — never
+// as a fall-through to the legacy roster, which is not what a review reads.
+//
+// A compiled artifact the loader ACCEPTS but this reader refuses is a third
+// state (resolver.RosterRefusalReaderOnly — README.agent.md, "Known limits in
+// this release"): a live review keeps dispatching it while `doctor` cannot
+// say which of its seats is active, so no seat is exempt and no seat inherits
+// HERE, and the refusal says that instead of claiming the roster cannot be
+// dispatched. A document this reader cannot parse at all is reported the same
+// way, claiming neither outcome. A document that breaks such a reader-only
+// rule AND the membership rule is one the loader refuses too
+// (resolver.ErrRosterMembershipInconsistent): the clause names both.
+//
+// The remedy every refusal names is derived from what the next `update`
+// does to the artifact path (rosterUpdateDispositionFor — the live profile,
+// the way a recurring render resolves it): it rewrites a readable file only
+// while it renders the path or resets a well-formed compiled artifact. In the
+// compound state (rosterRenderErr is a roster compile error) the clause is
+// spoken only as the step after the input is fixed (rosterCompoundRemedy) —
+// the same wording the review-roster section speaks.
+func rosterRegisteredInactiveSeats(target string, seats []string, rosterRenderErr error) rosterSeatExemptions {
+	out := rosterSeatExemptions{inactive: make(map[string]bool, len(seats))}
+	rel := resolver.RosterArtifactRelPath
+	remedy := func(fault rosterArtifactFault) string {
+		clause := rosterArtifactRemedy(rel, rosterUpdateDispositionFor(target), fault)
+		return rosterCompoundRemedy(clause, asRosterRenderError(rosterRenderErr))
+	}
+	raw, entry, info, readErr := readRosterArtifactEntry(target)
+	switch {
+	case info != nil:
+		// A non-file entry: the loader tests is_file() first and skips it —
+		// the legacy path. (Never opened: see readRosterArtifactEntry.)
+	case entry == rosterArtifactAbsent:
+		// No artifact at the path: the legacy two-file roster decides.
+	case readErr != nil:
+		// A regular file the review cannot open raises in the loader.
+		out.refusal = fmt.Sprintf(
+			"%s cannot be read (%v), so the review consumers refuse to dispatch on it and no seat counts as inactive — %s",
+			rel, readErr, remedy(rosterFaultUnreadable))
+		return out
+	default:
+		a, parseErr := resolver.ParseRosterArtifact(raw)
+		switch {
+		case parseErr != nil && resolver.RosterRefusalOf(parseErr) == resolver.RosterRefusalLegacyPath:
+			// An uncompiled document at a roster section version this
+			// binary does not read: the reference loader skips it like any
+			// other uncompiled one, so the legacy two-file roster decides
+			// (below).
+		case errors.Is(parseErr, resolver.ErrRosterMembershipInconsistent):
+			out.refusal = fmt.Sprintf(
+				"%s on disk is inconsistent (its active tiers and roster.seats disagree), so the review consumers refuse to dispatch it and no seat counts as inactive — this reader refuses it too (%s) — %s",
+				rel, rosterOneLine(parseErr.Error()), remedy(rosterFaultContent))
+			return out
+		case parseErr != nil && resolver.RosterRefusalOf(parseErr) == resolver.RosterRefusalReaderOnly:
+			out.refusal = fmt.Sprintf(
+				"%s on disk is a compiled roster the reference loader keeps dispatching, but `doctor` refuses to classify it (%s), so no seat counts here as inactive or as inheriting — %s",
+				rel, rosterOneLine(parseErr.Error()), remedy(rosterFaultContent))
+			out.unclassified = true
+			return out
+		case parseErr != nil && resolver.RosterRefusalOf(parseErr) != resolver.RosterRefusalConsumers:
+			out.refusal = fmt.Sprintf(
+				"%s on disk is not valid JSON for this reader (%s), so `doctor` cannot say whether a live review dispatches it and counts no seat as inactive — %s",
+				rel, rosterOneLine(parseErr.Error()), remedy(rosterFaultContent))
+			out.unclassified = true
+			return out
+		case parseErr != nil:
+			out.refusal = fmt.Sprintf(
+				"%s on disk is not a readable compiled roster (%s), so the review consumers refuse to dispatch it and no seat counts as inactive — %s",
+				rel, rosterOneLine(parseErr.Error()), remedy(rosterFaultContent))
+			return out
+		case a.Roster.Compiled:
+			if onlyTiers, onlyActive := a.InconsistentMembership(); len(onlyTiers)+len(onlyActive) > 0 {
+				out.refusal = fmt.Sprintf(
+					"%s on disk is inconsistent (its active tiers and roster.seats disagree), so the review consumers refuse to dispatch it and no seat counts as inactive — %s",
+					rel, remedy(rosterFaultContent))
+				return out
+			}
+			registered := map[string]bool{}
+			for _, seat := range a.Roster.Seats {
+				registered[seat.ID] = true
+				if !seat.Active {
+					out.inactive[seat.ID] = true
+				}
+			}
+			for _, seat := range seats {
+				if !registered[seat] {
+					delete(out.inactive, seat)
+				}
+			}
+			out.source = "compiled roster"
+			return out
+		}
+		// The uncompiled placeholder: the loader takes the legacy path.
+	}
+	st := loadLegacyRoster(target)
+	if !st.loadable() {
+		out.refusal = fmt.Sprintf(
+			"the legacy roster cannot be loaded — %s (%s) — the review consumers refuse to dispatch on it and no seat counts as inactive; %s; then restart opencode",
+			st.invalid, st.reason, st.remedy())
+		return out
+	}
+	active := map[string]bool{}
+	for _, id := range st.active {
+		active[id] = true
+	}
+	for _, seat := range seats {
+		if !active[seat] {
+			out.inactive[seat] = true
+		}
+	}
+	out.source = "legacy two-file roster"
+	return out
 }
 
 // reviewerLeafModelPrefix is the repo-relative selector path PREFIX shared by

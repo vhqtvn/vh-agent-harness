@@ -322,13 +322,18 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// The warning must say the override is no longer a live input (an
 	// operator who believes it still steers the roster is being misled) and
 	// must keep the file's ownership honest: the harness never writes it, so
-	// whether to remove it stays the operator's decision.
+	// whether to remove it stays the operator's decision. It carries the same
+	// evidence hedge as README.agent.md (the orchestrator prompt INSTRUCTS the
+	// live review to read the compiled roster; whether a live session follows
+	// that instruction is unverified until the runtime canary) and the
+	// restart caveat (a running opencode process keeps the agent blocks and
+	// model bindings it loaded at startup).
 	if ps.roster != nil {
 		if opts.RosterPreview != nil {
 			*opts.RosterPreview = ps.roster.roster.Preview()
 		}
 		if ps.roster.legacyOverride {
-			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and a live review now reads the COMPILED roster only — the legacy override no longer changes the seats, roles, or tiers of a live review. Port any intent it still carries into the declaration file (%s) and run `vh-agent-harness update`; the override file is yours to keep or remove, the harness never writes it\n", resolver.LegacyOverrideRelPath, resolver.RepoRosterDeclRelPath)
+			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and — as the orchestrator prompt instructs, though whether a live session follows that instruction is unverified until the runtime canary — a live review now reads the COMPILED roster only: the legacy override no longer changes the seats, roles, or tiers of a live review. Port any intent it still carries into the declaration file (%s) and run `vh-agent-harness update`; the override file is yours to keep or remove, the harness never writes it. Restart opencode after `update`: a running opencode process keeps the agent blocks and model bindings it loaded at startup.\n", resolver.LegacyOverrideRelPath, resolver.RepoRosterDeclRelPath)
 		}
 	}
 
@@ -336,9 +341,10 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// unselected, or the mode disables it) but the live tree still holds a
 	// compiled roster, which both review consumers would keep dispatching.
 	// The render re-included the corpus placeholder so the managed path
-	// overwrites the stale artifact; say so for dry-run and live alike.
+	// overwrites the stale artifact; say so for dry-run and live alike, with
+	// the same restart caveat as the legacy-override warning.
 	if ps.rosterStaleReset {
-		fmt.Fprintf(os.Stderr, "seam: notice: %s holds a compiled roster but the review roster compiler is not selected for this render — replacing the stale artifact with the uncompiled placeholder (a live review would otherwise keep dispatching the deselected roster)\n", resolver.RosterArtifactRelPath)
+		fmt.Fprintf(os.Stderr, "seam: notice: %s holds a compiled roster but the review roster compiler is not selected for this render — replacing the stale artifact with the uncompiled placeholder (a live review would otherwise keep dispatching the deselected roster; restart opencode after this update — a running opencode process keeps the agent blocks and model bindings it loaded at startup)\n", resolver.RosterArtifactRelPath)
 	}
 
 	// Pre-write cohort-link check (O4 Slice 2). Two-phase by design: a
@@ -1040,7 +1046,10 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// (roster == nil) unless capability core/review-roster is selected.
 	roster, err := compileSeamRoster(staging, target, capSelected, capCatalog, bootstrap)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
+		// Typed so doctor's review-roster section can report a ROSTER render
+		// failure as the roster's own, without claiming a render failure that
+		// has nothing to do with the roster. The text is unchanged.
+		return nil, nil, nil, nil, fmt.Errorf("seam: %w", &rosterRenderError{err: err})
 	}
 	// Greenfield bootstrap seeding parity: when a bootstrap recipe drives this
 	// render and the target has NO live profile, REPLACE the staged platform

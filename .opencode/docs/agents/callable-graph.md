@@ -24,7 +24,7 @@ Only these agents should fan out via `permission.task`:
 - `coordination`
 - `project-coordinator`
 - `commit-message` (to `commit-reviewer` only)
-- `commit-reviewer` (to the registered leaf pool `commit-reviewer-a` .. `commit-reviewer-e` only; which seats are ACTIVE is a review-tiers.json roster decision — the shipped default activates a..d, with e registered but held out via the disabled premium tier)
+- `commit-reviewer` (to the registered leaf pool only — the shipped seats `commit-reviewer-a` .. `commit-reviewer-e`, plus one project-named seat per declared seat of an active compiled roster; which seats are ACTIVE is a roster decision taken from the compiled roster `.opencode/config/effective-review-roster.json` when one is active and from `review-tiers.json` otherwise — the shipped default activates a..d, with e registered but held out via the disabled premium tier)
 
 All other specialists should keep `task: { "*": "deny" }` to prevent lateral drift.
 
@@ -101,14 +101,16 @@ For private helper families (implemented for debate):
 
 #### Commit-reviewer cluster
 
-`commit-reviewer` is an internal cluster: one visible orchestrator (`commit-reviewer`) dispatches to hidden leaves across tiers. Tier structure is defined in `.opencode/config/review-tiers.json` (additively overridable via the operator-owned `.opencode/repo-configs/review-tiers.json`) — currently one active tier (free: a, b, c, d) and one disabled tier (premium: e). The leaves are identical except for description frontmatter; running independent reviews across seats reduces single-model blind spots. The orchestrator performs mechanical JSON aggregation with strict consensus within each tier and fail-fast escalation across tiers — all tiers must approve for an overall approve. The delegation ownership rule (§2) applies: only the orchestrator may call the leaves via `task`.
+`commit-reviewer` is an internal cluster: one visible orchestrator (`commit-reviewer`) dispatches to hidden leaves across tiers. The review reads ONE roster, selected first: while a compiled roster is active (`.opencode/config/effective-review-roster.json` with `roster.compiled: true`, written by the opt-in review-roster compiler), that file is the SINGLE source of tiers, leaves, roles, and lenses, and the two legacy files are not read. Only when it is absent or uncompiled (the legacy path) does the review load `.opencode/config/review-tiers.json`, additively overridable via the operator-owned `.opencode/repo-configs/review-tiers.json` — there the shape is one active tier (free: a, b, c, d) and one disabled tier (premium: e). The leaves are identical except for description frontmatter; running independent reviews across seats reduces single-model blind spots. The orchestrator performs mechanical JSON aggregation with strict consensus within each tier and fail-fast escalation across tiers — all tiers must approve for an overall approve. The delegation ownership rule (§2) applies: only the orchestrator may call the leaves via `task`.
 
-The cluster is a bounded-B 5-seat registered pool: seats a..e are all registered; the active roster must keep at least 2 generalist seats and at most 5 total (validated before dispatch). The shipped default is 3+1 — a is the contract/data-integrity specialist (Lever E), b/c/d are redundant generalists, and e stays registered-but-inactive until an operator activates it via the override.
+Every leaf is a FULL agent ID. The registered pool is the five shipped seats `commit-reviewer-a` .. `commit-reviewer-e` on the legacy path, and the compiled roster's own `roster.seats[]` on the compiled path — which also lists project-named DECLARED seats (`commit-reviewer-<slot>`, e.g. a seat declared in `.opencode/repo-configs/review-roster.json`; each one is registered as a real hidden agent with its own block and a `commit-reviewer` delegate edge). The active roster must keep at least 2 generalist seats and at most 5 total; on the compiled path the leaves of the non-disabled tiers must also equal the seats marked active (a mismatch is a hard refusal before any dispatch). The shipped default is 3+1 — a is the contract/data-integrity specialist (Lever E), b/c/d are redundant generalists, and e stays registered-but-inactive until an operator activates it.
+
+Leaf results are attributed by full agent ID (`tier{N}_{<full agent id>}`, e.g. `tier1_commit-reviewer-sec-audit`), never by the last hyphen segment, so two active seats may share one. A compiled roster records `roster.session_model_fallback`: when it is `true`, a seat whose model binding is `unresolved` inherits the calling session's model — it needs no selector file, and the review must disclose it by seat (such seats are same-model reviews, never multi-model corroboration); when it is `false` such a seat is refused until a model is configured.
 
 Cluster pattern:
 - visible: `commit-reviewer` (orchestrator, in read-only specialists list)
-- hidden: `commit-reviewer-a` .. `commit-reviewer-e` (leaves, not in callable graph; all five registered — active roster per review-tiers.json)
-- task allowlist on orchestrator: `{ "*": "deny", "commit-reviewer-a": "allow", ..., "commit-reviewer-e": "allow" }`
+- hidden: `commit-reviewer-a` .. `commit-reviewer-e` (shipped leaves, not in callable graph; all five registered — the active roster is a roster decision), plus one hidden leaf per declared seat while a compiled roster is active
+- task allowlist on orchestrator: `{ "*": "deny", "commit-reviewer-a": "allow", ..., "commit-reviewer-e": "allow" }`, plus one `allow` entry per declared seat of an active compiled roster
 - leaves have `task: { "*": "deny" }` — cannot call anyone
 - review modes are documented in `commit-reviewer-modes.md`
 

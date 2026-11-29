@@ -10,10 +10,13 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	corpus "github.com/vhqtvn/vh-agent-harness"
@@ -937,6 +940,154 @@ func TestSeamRoster_NeverOptedInWritesNoArtifact(t *testing.T) {
 	}
 }
 
+// ── fourth fix pass: what `update` really does with a broken entry at the
+//    artifact path — the facts every roster remedy is worded from
+//    (rosterArtifactRemedy) ────────────────────────────────────────────────
+
+// artifactSnapshot describes the entry at the artifact path so a test can
+// prove `update` left it exactly as it was: the bytes of a readable file, or
+// the kind and mode of an entry nobody can read.
+func artifactSnapshot(t *testing.T, root string) string {
+	t.Helper()
+	raw, entry, info, err := readRosterArtifactEntry(root)
+	switch {
+	case entry == rosterArtifactAbsent:
+		return "absent"
+	case entry == rosterArtifactNotRegular:
+		return fmt.Sprintf("%s mode=%v", fileKind(info), info.Mode())
+	case err != nil:
+		var mode os.FileMode
+		if li, lerr := os.Lstat(rosterArtifactPath(root)); lerr == nil {
+			mode = li.Mode()
+		}
+		return fmt.Sprintf("unreadable mode=%v (%v)", mode, err)
+	}
+	return string(raw)
+}
+
+// With the compiler SELECTED the artifact path is rendered: a regular file
+// is rewritten, an unparseable one included. A directory and a file `update`
+// cannot open are never written over — the live write fails, update reports
+// the run incomplete, and the entry stays exactly as it was.
+func TestSeamRoster_UpdateNeverWritesOverADirectoryOrAnUnreadableFile(t *testing.T) {
+	const incomplete = "incomplete: one or more live writes failed"
+	t.Run("a directory at the path", func(t *testing.T) {
+		root := t.TempDir()
+		isolateUserRoster(t)
+		adoptRoster(t, root, "", "")
+		convergeRoster(t, root)
+		replaceArtifactWithDirectory(t, root)
+		before := artifactSnapshot(t, root)
+
+		out, err := seamUpdateOut(t, root)
+		if err != nil {
+			t.Fatalf("update: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, incomplete) {
+			t.Errorf("update must report that the write over the directory failed; output:\n%s", out)
+		}
+		if after := artifactSnapshot(t, root); after != before {
+			t.Errorf("the directory must be left in place; before %q, after %q", before, after)
+		}
+	})
+	t.Run("an unreadable file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("permission bits do not restrict root; the directory case covers the write update cannot make")
+		}
+		root := t.TempDir()
+		isolateUserRoster(t)
+		adoptRoster(t, root, "", "")
+		convergeRoster(t, root)
+		p := rosterArtifactPath(root)
+		if err := os.Chmod(p, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+		before := artifactSnapshot(t, root)
+
+		out, err := seamUpdateOut(t, root)
+		if err != nil {
+			t.Fatalf("update: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, incomplete) {
+			t.Errorf("update must report that the write over the unreadable file failed; output:\n%s", out)
+		}
+		if after := artifactSnapshot(t, root); after != before {
+			t.Errorf("the unreadable file must be left in place; before %q, after %q", before, after)
+		}
+	})
+	t.Run("control: an unparseable regular file is rewritten", func(t *testing.T) {
+		root := t.TempDir()
+		isolateUserRoster(t)
+		adoptRoster(t, root, "", "")
+		convergeRoster(t, root)
+		if err := os.WriteFile(rosterArtifactPath(root), []byte("{not json"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out, err := seamUpdateOut(t, root)
+		if err != nil {
+			t.Fatalf("update: %v\n%s", err, out)
+		}
+		if strings.Contains(out, incomplete) {
+			t.Errorf("a regular file is writable; update must not report a failed write:\n%s", out)
+		}
+		if !readRosterArtifact(t, root).Roster.Compiled {
+			t.Errorf("update must have rewritten the unparseable file with a fresh compile")
+		}
+	})
+}
+
+// With the compiler DESELECTED only a well-formed compiled artifact is reset
+// (TestSeamRoster_DeselectingResetsStaleCompiledArtifact). An unparseable
+// document, a directory and an unreadable file are inactive residue: `update`
+// leaves each untouched — it neither fails, nor reports the stale reset — so
+// no diagnostic may prescribe it as the remedy for them.
+func TestSeamRoster_DeselectedCompilerLeavesABrokenArtifactUntouched(t *testing.T) {
+	for name, plant := range map[string]func(t *testing.T, root string){
+		"an unparseable document": func(t *testing.T, root string) {
+			if err := os.WriteFile(rosterArtifactPath(root), []byte("{not json"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a directory at the path": func(t *testing.T, root string) { replaceArtifactWithDirectory(t, root) },
+		"an unreadable file": func(t *testing.T, root string) {
+			if os.Geteuid() == 0 {
+				t.Skip("permission bits do not restrict root; the directory case covers the unreadable entry")
+			}
+			p := rosterArtifactPath(root)
+			if err := os.Chmod(p, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := staleRosterRoot(t)
+			plant(t, root)
+			if staleCompiledRoster(root) {
+				t.Fatalf("fixture guard: a broken artifact is not a stale compiled roster")
+			}
+			before := artifactSnapshot(t, root)
+
+			var err error
+			var out string
+			stderr := captureStderr(t, func() { out, err = seamUpdateOut(t, root) })
+			if err != nil {
+				t.Fatalf("update beside a broken artifact: %v\n%s", err, out)
+			}
+			if strings.Contains(out, "incomplete: one or more live writes failed") {
+				t.Errorf("update must not try to write an inactive path:\n%s", out)
+			}
+			if strings.Contains(stderr, "holds a compiled roster") {
+				t.Errorf("update must not report a stale reset beside a broken artifact; stderr:\n%s", stderr)
+			}
+			if after := artifactSnapshot(t, root); after != before {
+				t.Errorf("update must leave the broken artifact untouched; before %q, after %q", before, after)
+			}
+		})
+	}
+}
+
 // TestSeamRoster_SameSuffixSeatsRegisterAndAttributeByFullID (H2, N10) is
 // the seam half of the attribution lift: two declared seats that share their
 // last id segment compile (the compile-time uniqueness gate is gone), each
@@ -1069,4 +1220,134 @@ func fileSize(p string) int64 {
 		return -1
 	}
 	return info.Size()
+}
+
+// TestSeamRoster_ProfileDefectOutsideRosterReportsTheRealSchemaError (H2
+// diagnostics) pins the advisory: a profile that lists core/review-roster with
+// a VALID review_roster block but is invalid ELSEWHERE degrades the whole
+// capability selection to baseline (the documented malformed-profile
+// convention), so the activation check used to report "capability
+// core/review-roster is not selected" — misleading, because the capability IS
+// listed and the operator would be told to add it. `update` and doctor must
+// report the real schema error instead, and nothing may be compiled.
+func TestSeamRoster_ProfileDefectOutsideRosterReportsTheRealSchemaError(t *testing.T) {
+	root := t.TempDir()
+	isolateUserRoster(t)
+	seamInstallInto(t, root)
+	writeProfile(t, root, "profile: bogus\ncapabilities:\n  - core/review-roster\nreview_roster:\n  mode: inherit\n")
+
+	out, err := seamUpdateOut(t, root)
+	if err == nil {
+		t.Fatalf("update must hard-fail on a profile that is invalid outside review_roster:\n%s", out)
+	}
+	for _, want := range []string{"is invalid outside review_roster", harnessProfileName, `invalid profile "bogus"`, "degrades the whole capability selection to baseline"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error must name %q; got: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "is not selected") {
+		t.Errorf("the error must not claim the listed capability is not selected; got: %v", err)
+	}
+	if rosterArtifactExists(root) {
+		t.Errorf("a refused render must write no artifact")
+	}
+
+	// doctor reports the same defect as the roster's own (the section FAILs
+	// with the schema error, never with the misleading activation message).
+	section := doctorSection(seamDoctorOut(t, root), "review-roster")
+	for _, want := range []string{"FAIL", "cannot be compiled on this machine", "is invalid outside review_roster", `invalid profile "bogus"`} {
+		if !strings.Contains(section, want) {
+			t.Errorf("doctor's review-roster section must contain %q; section:\n%s", want, section)
+		}
+	}
+	if strings.Contains(section, "is not selected") {
+		t.Errorf("doctor must not claim the listed capability is not selected; section:\n%s", section)
+	}
+
+	// Control: the same profile with the defect fixed compiles.
+	writeProfile(t, root, "profile: supervised\ncapabilities:\n  - core/review-roster\nreview_roster:\n  mode: inherit\n")
+	if out, err := seamUpdateOut(t, root); err != nil || !rosterArtifactExists(root) {
+		t.Fatalf("control: a valid profile must compile: %v\n%s", err, out)
+	}
+}
+
+// The artifact reader classifies a symbolic link at the artifact path the way
+// the reference loader's Path.is_file() does: only ENOENT is absence.
+//
+//   - a loop: os.Stat fails with ELOOP — one of the errnos is_file() ignores —
+//     so the entry is the non-regular class (a live review skips it) and the
+//     stat error travels with it: never "absent, no error";
+//   - a dangling link: ENOENT — absent, no error (nothing is there);
+//   - a link to a regular file: read as that file (control);
+//   - a link whose target cannot be stat'ed for any other reason (EACCES):
+//     the file class carrying the stat error — the unreadable-file path doctor
+//     and guide already take.
+func TestRosterReaders_SymlinkAtTheArtifactPath(t *testing.T) {
+	root := t.TempDir()
+	isolateUserRoster(t)
+	adoptRoster(t, root, "", "")
+	p := rosterArtifactPath(root)
+	compiled := readRosterBytes(t, root)
+
+	t.Run("a loop", func(t *testing.T) {
+		// A link whose target is its own name is a loop. (The target is
+		// resolved relative to the link's directory, so it must be the bare
+		// name, never the repo-relative path.)
+		replaceArtifactWithSymlink(t, root, filepath.Base(resolver.RosterArtifactRelPath))
+		raw, entry, info, err := readRosterArtifactEntry(root)
+		if raw != nil || entry != rosterArtifactNotRegular || !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("readRosterArtifactEntry = (%d bytes, %v, %v, %v), want (0, %v, the link, ELOOP)", len(raw), entry, fileKind(info), err, rosterArtifactNotRegular)
+		}
+		if info == nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("info must describe the link itself, got %v", info)
+		}
+		if staleCompiledRoster(root) {
+			t.Errorf("a loop is never a stale compiled roster")
+		}
+	})
+	t.Run("a dangling link", func(t *testing.T) {
+		replaceArtifactWithSymlink(t, root, "no-such-roster.json")
+		raw, entry, info, err := readRosterArtifactEntry(root)
+		if raw != nil || entry != rosterArtifactAbsent || info != nil || err != nil {
+			t.Errorf("readRosterArtifactEntry = (%d bytes, %v, %v, %v), want absent, nothing read, no error", len(raw), entry, info, err)
+		}
+	})
+	t.Run("a link to the compiled roster (control)", func(t *testing.T) {
+		// The compiled roster is put back, moved beside its path, and linked
+		// back: the reader follows the link and reads the compiled roster.
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, compiled, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		moved := p + ".moved"
+		if err := os.Rename(p, moved); err != nil {
+			t.Fatal(err)
+		}
+		symlinkAt(t, p, moved)
+		raw, entry, info, err := readRosterArtifactEntry(root)
+		if err != nil || entry != rosterArtifactFile || info != nil || !bytes.Equal(raw, compiled) {
+			t.Errorf("readRosterArtifactEntry = (%d bytes, %v, %v, %v), want the compiled roster through the link (info nil, as for any regular file)", len(raw), entry, info, err)
+		}
+	})
+	t.Run("a link to an inaccessible target", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("permission bits do not restrict root")
+		}
+		outside := t.TempDir()
+		target := filepath.Join(outside, "target.json")
+		if err := os.WriteFile(target, compiled, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		replaceArtifactWithSymlink(t, root, target)
+		if err := os.Chmod(outside, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(outside, 0o755) })
+		raw, entry, info, err := readRosterArtifactEntry(root)
+		if raw != nil || entry != rosterArtifactFile || info != nil || !errors.Is(err, syscall.EACCES) {
+			t.Errorf("readRosterArtifactEntry = (%d bytes, %v, %v, %v), want (0, %v, nil, EACCES)", len(raw), entry, info, err, rosterArtifactFile)
+		}
+	})
 }

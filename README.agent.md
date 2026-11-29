@@ -121,16 +121,17 @@ real target locations.
 | `.vh-agent-harness/overlays/<pack>/` | Project overlay: `agents/`, `commands/`, `skills/`, `opencode-append.jsonc`, `permission-pack.jsonc`, `callable-graph-snippet.md`. |
 | `.opencode/repo-configs/forbidden-patterns.project.js` | (seeded blank) Project deny-rules (import builders from `forbidden-patterns.core.js`; each rule needs a `why`). |
 | `.opencode/repo-configs/review-tiers.json` | (optional; not seeded) Commit-reviewer panel roster override on the legacy path — shipped recipe file (copy/edit to configure panel composition; see "Commit-reviewer panel" below). A live review reads it only while no compiled roster is active (see "Review roster compiler" below). |
+| `.opencode/repo-configs/review-roster.json` | (optional; not seeded) Repo-level declaration file for the opt-in review-roster compiler — shipped recipe file (copy/edit; see "Review roster compiler" below). Read only while `core/review-roster` is selected; the harness never writes it. |
 | `.vh-agent-harness/config-transform.mjs` | (seeded blank) Project permission transform (F-intent). Returns typed `permissionPatches` merged into every render. NO raw config mutation. See "Permission transform (F-intent)" below. |
 | `.vh-agent-harness/config-transform.core.mjs` | (regenerated) Harness-owned types + Decision constants + builder helpers for the transform. Import, do not edit. |
 | `.opencode/plugins/compaction-primitives.project.md` | Project compaction-recovery block (operational primitives an agent needs after context loss). |
 | `docs/coordination/LANES.yaml`, `docs/coordination/ROLES.md` | Coordination lanes/roles — define project-specific ones or keep the generic set. |
 | `.local/cleared-assumptions.yaml` | Operator-state ledger of cleared assumptions (usually operator-maintained). |
 
-Not in that table because no `example` template ships for them yet: the opt-in
-review-roster compiler's two operator declaration files —
-`.opencode/repo-configs/review-roster.json` (repo layer) and
-`~/.config/vh-agent-harness/review-roster.json` (user layer). The harness
+Not in that table because it lives outside the repo: the review-roster
+compiler's user-level declaration file
+`~/.config/vh-agent-harness/review-roster.json` (user layer). It shares the
+schema — and the shipped recipe — of the repo-level file above; the harness
 never writes or seeds either one; see "Review roster compiler" below.
 
 Do **not** edit: `lineage.yml` (binary-owned), `origin-hashes.json` (binary-
@@ -158,7 +159,7 @@ The selection fields and what they mean (implemented in
 | `capabilities:` | Explicit opt-in. A list of capability IDs (e.g. `core/release`) **unions onto** the `profile:` preset — it adds, never replaces. So `profile: minimal` + `capabilities: [core/debate]` = baseline + debate. |
 | `overlays:` | Expert-override pack selection (e.g. `overlays: [release]`). Renders the named pack(s) directly; capability IDs implied by a listed pack's manifest are also folded into the resolver selection, so the two paths converge. |
 | `modules:` | **Deprecated.** A non-empty `modules:` list emits a one-line warning on every render (update/doctor/inventory) nudging migration to `profile:` + `capabilities:`. Still parsed for backward compat (existing profiles keep working); the values carry no effect. |
-| `review_roster:` | (optional block) Mode for the opt-in review-roster compiler: `review_roster: { mode: disabled \| inherit \| repo-only }`. Absent = `inherit`. Validated on every render: `inherit` or `repo-only` while `core/review-roster` is NOT selected, or `disabled` while it IS selected, is a hard error. A malformed block — a `mode` outside the enum, a missing or non-string `mode`, an unknown key — fails `vh-agent-harness update` with a diagnostic that names the profile path and the offending value; the roster mode is never silently treated as unset. Two whole-profile problems are exceptions to that convention: a profile that exists but cannot be read, and one that cannot be parsed, fail the render (the diagnostic names the profile path). Other profile problems keep the documented degrade-to-baseline convention and are reported by `doctor`. See "Review roster compiler" below. |
+| `review_roster:` | (optional block) Mode for the opt-in review-roster compiler: `review_roster: { mode: disabled \| inherit \| repo-only }`. Absent = `inherit`. Validated on every render: `inherit` or `repo-only` while `core/review-roster` is NOT selected, or `disabled` while it IS selected, is a hard error. A malformed block — a `mode` outside the enum, a missing or non-string `mode`, an unknown key — fails `vh-agent-harness update` with a diagnostic that names the profile path and the offending value; the roster mode is never silently treated as unset. Two whole-profile problems are exceptions to that convention: a profile that exists but cannot be read, and one that cannot be parsed, fail the render (the diagnostic names the profile path). Other profile problems keep the documented degrade-to-baseline convention and are reported by `doctor`, with one roster-specific consequence: while `core/review-roster` is listed together with a valid `review_roster` block, such a defect also fails `update` with the real schema error (`... is invalid outside review_roster: ...`), because the degraded selection would otherwise be misreported as "capability not selected". See "Review roster compiler" below. |
 
 `profile:` is the normal knob. Reach for `capabilities:` when you want one extra
 cluster without switching preset; reach for `overlays:` only as an expert
@@ -179,7 +180,7 @@ compiler" below):
 | `core/debate` | `debate`, `debate-proposer`, `debate-critic`, `debate-synth`, `solution-brief` | `supervised` | The multi-model debate pipeline plus the solution-brief wrapper. |
 | `core/media-perception` | `media-perception` (agent + caller-facing skill) | none (opt-in) | A single read-only perception specialist that inspects media (image, diagram, chart, video, document/PDF, audio). For local media, callers pass BOTH `@file <path>` (bytes) and `path:` (locator); for remote media, `url:`. Parent-session attachments do NOT auto-propagate to a task child. |
 | `core/worker-read-only` | `worker-read-only` (dynamic worker leaf) | none (opt-in) | A prompt-scoped read-only worker leaf for bounded repository inspection, path tracing, evidence extraction, and state observation when the dispatch itself completely defines the scope and no durable specialist process is required. `delegateFrom` is `build`, `coordination`, `project-coordinator` (researcher deliberately excluded — it is not a perception specialist, and a researcher already holds the read-only inspection surface itself). Read-only boundary: deny `edit`/`task`/`webfetch`/`skill`, deny-all task (no outbound delegation), candidate-only return; carries NO `exec-sandbox` grant, so it is deliberately narrower than `researcher`/`repo-explorer`/`media-perception` (cannot run arbitrary code). It DOES carry `defer-triggers` — the no-arg contained wrapper that runs ONLY the canonical DEFER-trigger predicate checker (no caller-controlled exe/script/mode), which fits its trigger-currency inspection charter without promoting it to Level B. |
-| `core/review-roster` | none by itself (one agent block per DECLARED reviewer seat) | none (opt-in; ledger decision **default-out**) | Compiles sparse, layered reviewer declarations (shipped base → user-level file → repo file) into ONE effective roster at `.opencode/config/effective-review-roster.json`, and emits an agent block plus a `commit-reviewer` delegate edge for each project-named declared seat. While a compiled roster is on disk (`roster.compiled: true`), the commit-reviewer orchestrator prompt INSTRUCTS the live review to read that file ALONE as the single source of tiers, leaves, roles, and lenses, and to key every leaf result on the seat's FULL agent ID; the reference loader does read it that way. Whether a live session follows that instruction is unverified until the runtime canary lands (see "Review roster compiler" below). Unselected ⇒ the compiler is bypassed entirely and the render is unchanged, except that a stale compiled artifact left by an earlier opt-in is reset to the uncompiled placeholder on the next `update`. |
+| `core/review-roster` | none by itself (one agent block per DECLARED reviewer seat) | none (opt-in; ledger decision **default-out**) | Compiles sparse, layered reviewer declarations (shipped base → user-level file → repo file) into ONE effective roster at `.opencode/config/effective-review-roster.json`, and emits an agent block plus a `commit-reviewer` delegate edge for each project-named declared seat. While a compiled roster is on disk (`roster.compiled: true`), the commit-reviewer orchestrator prompt INSTRUCTS the live review to read that file ALONE as the single source of tiers, leaves, roles, and lenses, and to key every leaf result on the seat's FULL agent ID; the reference loader does read it that way. Whether a live session follows that instruction is unverified until the runtime canary lands (see "Review roster compiler" below). Unselected ⇒ the compiler is bypassed entirely and the render is unchanged, except that a stale compiled artifact left by an earlier opt-in is reset to the uncompiled placeholder on the next `update` (only a parseable `roster.compiled: true` document — anything else at the path is left untouched; `doctor` names the manual remedy). |
 | `core/review-session-model-fallback` | none | none (preset); **in the frozen full recipe** for new greenfield installs (ledger decision **default-in**) | Lets a reviewer seat whose model is unresolved inherit the calling session's model. It acts only inside a compiled roster (`core/review-roster` selected): there an unresolved seat's agent block carries NO `model` key and the review output MUST disclose the inheritance by seat — those seats are same-model reviews, never multi-model corroboration. Without this capability an unresolved seat keeps its `{file:./.local/config/agent-model/<id>}` reference and the orchestrator's model preflight refuses the whole dispatch while that file is missing or empty. Without a compiled roster the capability has no effect, so existing installs and every preset are unchanged. |
 
 Select `core/media-perception` by adding it to `capabilities:`:
@@ -309,7 +310,10 @@ composition.
   two active seats may share one (`commit-reviewer-sec-audit` and
   `commit-reviewer-perf-audit`). The lightweight review is the exception: its
   single result keeps the `lightweight` key, with the selected seat's full
-  agent ID in its `leaf` field.
+  agent ID in its `leaf` field. This key format changed for EVERY install,
+  the legacy path included: a result key that used to be `tier1_b` is now
+  `tier1_commit-reviewer-b`, so a consumer matching the old short keys must
+  match the full-ID form.
 - **Model preflight (hard refusal unless the session-model fallback covers
   the seat).** Every ACTIVE leaf needs a non-empty
   `.local/config/agent-model/<leaf>` file (operator-local, gitignored), and
@@ -342,6 +346,15 @@ example's live body), and the minimal 2+1 (the copyable
 opencode RESTART — the `{file:...}` binding is resolved at config load, not
 per-dispatch.
 
+The roster compiler has its own recipe file:
+`vh-agent-harness example .opencode/repo-configs/review-roster.json` prints
+the declaration recipe book — the minimal declaration (one declared seat; the
+live body), the count shorthand, a role change, the reset marker, the
+activation block, the user-level file, and the apply-and-restart step, each
+copyable body embedded as a `//_recipe_*_body` doc key. Comment keys
+(`//…`, `_…`) are ignored by the compiler, so the file is a valid declaration
+as printed; an adopter who redirects it verbatim gets the live body.
+
 #### Review roster compiler (opt-in `core/review-roster`)
 
 **Status: the orchestrator prompt now INSTRUCTS the live review to read the compiled roster; whether a live session absorbs that instruction is unverified — runtime acceptance still pending.**
@@ -371,13 +384,38 @@ no preset and not in the frozen full recipe (ledger decision `out`). When it
 is unselected the compiler is bypassed entirely: no artifact is written and
 `opencode.jsonc` is unchanged. An install that never opted in has no compiled
 artifact, so its live review keeps the legacy path (managed base plus the
-legacy override). Deselecting the capability later leaves no compiled roster
-behind: the next `update` replaces a stale compiled artifact with the
-uncompiled corpus placeholder (`roster.compiled: false`) through the normal
-managed-render path, and the legacy path applies again. Until that `update`
-runs nothing on disk changes: after deselecting the capability WITHOUT
-running `update`, a review keeps using the last applied roster, and `doctor`
-reports the drift.
+legacy override), and `doctor` prints no `review-roster` section (nothing
+broken sits at the artifact path). "Byte-identical" covers the render; the
+diagnostics are not entirely unchanged for such an install: `config-refs` —
+only while a reviewer selector is empty — exempts by name a seat the legacy
+two-file roster registers as inactive, and reports as a refusal (naming the
+file and the remedy) a legacy base or override that cannot be loaded, or a
+file at the artifact path that cannot be read or does not parse (and a
+`{file:}` reference that is present but not a readable regular file now
+FAILs `config-refs` naming the error, where it used to be called a missing
+file); `guide` and
+the `install` / `update` footers derive their reviewer-model step from the
+shipped base merged with the legacy override (the ACTIVE seats by name and
+the source they come from, no step once every one of them has a selector
+holding a model id, a cannot-run step when that roster cannot be loaded);
+and the `doctor` help lists the `review-roster` row.
+Deselecting the capability later leaves no compiled roster behind, and takes
+TWO edits: remove `core/review-roster` from `capabilities` AND remove the
+`review_roster` block — a `review_roster` mode of `inherit` or `repo-only`
+left behind without the capability is a hard error on the next `update`. The
+next `update` then replaces a stale compiled artifact with the uncompiled
+corpus placeholder (`roster.compiled: false`) through the normal managed-render
+path, and the legacy path applies again. That reset is deliberately narrow:
+`update` retires the path only when what sits there is a parseable JSON
+document saying `roster.compiled: true`. Anything else — a document that does
+not parse, a file that cannot be read, a directory or another non-file entry —
+is NOT a compiled roster the seam can vouch for, so `update` leaves it
+untouched (nothing is overwritten or removed at a managed path on the strength
+of being unparseable); remove or repair it by hand, then run `update`. Until
+that `update` runs nothing on disk changes: after deselecting the capability
+WITHOUT running `update`, a review keeps using the last applied roster, and
+`doctor` reports it — the `review-roster` section calls the artifact STALE and
+`managed-drift` FAILs on the file.
 
 Activation (`.vh-agent-harness/vh-harness-profile.yml`):
 
@@ -393,7 +431,7 @@ review_roster:
 | --- | --- | --- |
 | `inherit` (default when the key is absent) | user-level, then repo | Later layers override earlier ones per key. |
 | `repo-only` | repo only | The user-level file is never read. |
-| `disabled` | none | Same as leaving the capability unselected: the compiler is off, and a previously compiled artifact is reset to the uncompiled placeholder on the next `update`. |
+| `disabled` | none | Same as leaving the capability unselected: the compiler is off, and a previously compiled artifact (a parseable `roster.compiled: true` document — anything else at the path is left for you to remove by hand) is reset to the uncompiled placeholder on the next `update`. |
 
 `mode: disabled` while `core/review-roster` is selected, or `mode: inherit` /
 `repo-only` while it is not, is a hard error (`update` refuses and writes
@@ -402,6 +440,15 @@ missing or non-string `mode`, an unknown key — also fails `update`, as does a
 profile that cannot be read or parsed; the diagnostic names the profile path
 and the offending value, and the roster mode is never silently treated as
 unset. The presence of a declaration file alone never activates anything.
+An invalid field ELSEWHERE in the profile is not silently degraded either
+when a `review_roster` block is present: the schema failure degrades the
+whole capability selection to baseline, so `update` refuses with the real
+schema error (`... is invalid outside review_roster: ...`) instead of a
+misleading "capability not selected" error.
+
+Declaration files are never seeded: start from the shipped recipe with
+`vh-agent-harness example .opencode/repo-configs/review-roster.json`, trim it
+to the keys you declare, and save it at the path below.
 
 Inputs (later wins per key; omit a key to inherit it):
 
@@ -509,7 +556,9 @@ Outputs (both `platform_managed`; `update` overwrites them):
   omitted rather than emitted with an empty `leaves` array) plus a `roster`
   section recording the mode, whether `core/review-session-model-fallback`
   is selected (the live switch for unresolved seats, above), the files that
-  were read, and the contribution source of every value for every seat.
+  were read, and the contribution source of every value for every seat — and,
+  for a declared seat, the layer that declared it (`declared_by`; an additive
+  field that an artifact compiled before it existed simply lacks).
   While `roster.compiled` is true this file is the live review's single
   roster source; `roster.seats[].model.binding` is what the orchestrator's
   model preflight reads.
@@ -539,8 +588,297 @@ model, because its block has no `model` key). Re-run `update` after any model
 or selector-file edit; an `update` without a restart leaves the running
 session on the old binding.
 
+**What `doctor` and `guide` report.** Both commands read files, never the
+running opencode process.
+
+`doctor` prints a `review-roster` section ONLY when a compiled roster is on
+disk, something sits at its path that cannot be read (a directory, an
+unreadable file, a symbolic link that cannot be resolved) or does not parse
+as a compiled roster, the compiler is selected, or a roster input is invalid
+— an install that never opted in, with no broken entry at the artifact path,
+prints no such section (what does change for such an install is listed
+under "Default-out" above). One edge: when the compiler is selected but the
+fresh render fails BEFORE the roster step and nothing is at the artifact
+path, the section is omitted too (that failure is `managed-drift`'s to
+report, not the roster's). When the section prints, it carries:
+
+- The APPLIED state (or the DESIRED one when nothing is applied yet): the
+  mode, whether the session-model fallback is selected, the layers that were
+  read, the tiers, every ACTIVE seat with its role, lens, order and model
+  binding and the `[source]` of each value (`shipped`, `user`, `repo`,
+  `legacy-selector`, `unresolved`, with a `:reset` / `:count` suffix where
+  applicable), the registered-but-inactive seats, and — naming them — the
+  seats that inherit the session model because the fallback is selected. The
+  last line is always `running opencode process: unknown, restart required`.
+- Applied versus desired: `doctor` compiles the current declarations fresh
+  and compares the two. PASS means the applied roster equals the fresh
+  compile. Every difference is classified by its per-key provenance:
+  - **operator-preference difference** (WARN) — every difference is sourced
+    from the user layer: another workstation's user-level file compiled the
+    committed bytes, or this machine's user-level file changed since the
+    last apply. `doctor` names what differs and from which layer, states
+    that `update` rewrites it with THIS machine's user layer, and that a
+    shared repository should use `mode: repo-only` (that advice is withheld
+    when exactly one side of a model difference is bound through a legacy
+    selector, which every mode reads). A difference confined to layer
+    metadata is reported as exactly that — not an effective roster change —
+    and labelled by the layer that actually differs: user-layer metadata
+    (`layers.user.present` alone) is an operator-preference difference;
+    repo-layer metadata (`layers.repo.source`, `layers.repo.present`) is a
+    `repository-layer metadata difference`; both together are a `layer
+    metadata difference (user and repo layers …)`.
+  - **roster inputs changed since the last apply** (WARN here, FAIL in
+    `managed-drift`) — a difference NOT explained by user-layer provenance: a
+    repo-layer or shipped-layer change, an unapplied declaration edit, or an
+    edited artifact. Run `vh-agent-harness update`, then restart OpenCode.
+    Any user-layer differences found beside it are named in the same line
+    (`operator preference (user layer)`), never used to explain the rest away.
+    Tier properties (`within_tier_aggregation`, `description`, `disabled`),
+    tier order and `panel.leaf_roles` are compared whether or not any seat
+    differs: a value the compiler derives from the seats (tier leaves, a
+    seat's `leaf_roles` entry) is filed with the seat difference that accounts
+    for it, and a value that disagrees with the artifact's own seats is an
+    edit no layer explains. The top-level `schema_version` is compared the
+    same way, as the shipped-base field it is (`shipped-base field(s)
+    differ: schema_version`, real drift).
+  - **STALE compiled artifact** (WARN; `managed-drift` FAILs on the file) —
+    the artifact says `roster.compiled: true` but `core/review-roster` is no
+    longer selected; `update` replaces it with the uncompiled placeholder.
+   - FAIL — something at the artifact path that cannot be read (a directory,
+     an unreadable file: the section carries the actual read error and never
+     calls the artifact missing; a symbolic link that cannot be resolved —
+     a loop — is skipped by the loader the way a directory is, so the FAIL
+     says so and names the stat error; a dangling symbolic link is absence,
+     the path holds no file for the loader either), an artifact that is not
+     a readable compiled roster (not valid JSON for the loader either —
+     which also refuses an invalid UTF-8 byte sequence and a byte order mark
+     — or a document the loader raises on), or one whose active tiers and
+     `roster.seats` disagree.
+    The remedy the FAIL line names is the one `update` can actually carry
+    out, never a generic "run `update`": while the compiler is SELECTED,
+    `update` rewrites a readable regular file (``run `vh-agent-harness
+    update` to rewrite it, then restart opencode``); a directory or another
+    non-file entry it cannot write over, and an unreadable file it cannot
+    open, so those say to remove the path by hand (or restore its
+    readability) first; while the compiler is UNSELECTED, `update` writes
+    the artifact path only for the STALE case above, so for a document that
+    does not parse, a file that cannot be read, or a non-file entry the
+    line names the exact path and says `vh-agent-harness update` does not
+    touch it — remove or repair it by hand, then run `update`. The same
+     remedy wording is on the `managed-drift` provenance and the
+     `config-refs` clause, and in `guide` and the `update` footer (which
+     would otherwise prescribe an `update` that leaves the file in place).
+     When the roster inputs also fail to compile on this machine, that
+     advice would not work on its own — `update` aborts at the compile step
+     before it writes anything — so the FAIL line still leads with the
+     artifact refusal and speaks the `update` advice only as the step after
+     the input is fixed; the `config-refs` clause says the same.
+    The FAIL line names the class: for every shape the reference loader
+    refuses as well it says a live review cannot dispatch it; for the three
+    reader-only refusal classes (listed under "Known limits in this release"),
+    which the loader accepts and keeps dispatching, it says the reference
+    loader keeps dispatching this roster while `doctor` refuses to classify
+    it — the same class-aware wording on the `managed-drift` provenance and
+    in the `config-refs` clause — UNLESS the same document also breaks the
+    membership rule: the reader checks that rule on the raw document before
+    classifying, so a reader-only refusal beside a membership defect is
+    reported as the cannot-dispatch refusal it is, naming both (the
+    disagreeing seats and the reader-only rule), never "keeps dispatching".
+    "Not a readable compiled roster" is decided by the one Go reader
+    (`resolver.ParseRosterArtifact`) on the raw
+    JSON types, and it refuses every shape the reference loader
+    (`tier_cascade.py`) raises on: `schema_version`, `fail_fast`,
+    `escalation_policy` and `findings_combination`; per tier the `leaves`
+    array of strings, `name`, a boolean `disabled` and
+    `within_tier_aggregation`; the `lightweight_review` shape; the seat
+    contract (`roster.seats` non-empty, unique ids, a boolean `active` —
+    `null` is refused, a known binding kind with a non-empty literal value or
+    selector path, a boolean `session_model_fallback`); the `panel` object
+    (`roles`, `lenses`, `leaf_roles` as objects; every `leaf_roles` entry
+    complete and naming a registered leaf, a defined role and a defined lens);
+    and the roster-level rules (no leaf on two tiers, no unknown leaf in any
+    tier — disabled tiers included — at most 5 active-tier leaves, at least 2
+    generalist seats). The membership rule is the same check `guide` runs,
+    and `TestParseRosterArtifact_ParityWithTheReferenceLoader` drives the
+    loader itself over each of these shapes (and the shapes it accepts) and
+    requires Go and Python to agree; the Go-only refusals and the two
+    loader-only checks are listed under "Known limits in this release". The
+    typed artifact `doctor` classifies is decoded from exactly the keys that
+    were validated, at every level (artifact, tiers, seats, `model`,
+    `sources`, `panel`): a key that differs from a known one only by case is
+    read by neither consumer, so `{"compiled": true, "Compiled": false}` is
+    a compiled roster exactly as the loader reads it — never the legacy one —
+    and `"active": false` followed by `"Active": true` on a tier-listed seat
+    is the membership inconsistency it is (FAIL, and a cannot-run step in
+    `guide`). A STALE artifact is validated exactly like a comparable one
+    before it is classified; a declaration that does not compile on this
+    machine fails the section too (invalid or unreadable inputs stay
+    errors).
+- `managed-drift` keeps its byte comparison and still FAILs on any difference
+  in the artifact or `opencode.jsonc`; it now appends the same classification
+  (`operator-preference difference`, `real drift, not explained by
+  user-layer provenance`, or `STALE compiled artifact`), so a preference
+  difference is explained, never suppressed.
+- `config-refs` keeps its wording: an empty reviewer selector is reported as
+  inheriting the session model under the fallback, as refused without it,
+  and as exempt for a registered-but-inactive seat — of a compiled roster,
+  or of the legacy two-file roster when no compiled one is active (the
+  active seats there come from the shipped base merged with a
+  `.opencode/repo-configs/review-tiers.json` override, so an inactive seat's
+  empty selector blocks nothing). A roster the loader refuses is never read
+  as an absent one: a compiled artifact that is unreadable or whose tiers
+  and seats disagree, and a two-file roster whose base or override cannot be
+  loaded,   keep EVERY empty reviewer selector under the refusal wording
+   (`the roster on disk cannot be dispatched, so no seat is exempt`) and add
+   a clause naming the file and the remedy — never the legacy exemption: the
+   legacy roster is not what a live review reads there. The remedy named is
+   one the named command can carry out (see the FAIL bullet above): for the
+   artifact path it is what `update` does there — rewrite it while the
+   compiler is selected or the artifact is STALE, otherwise remove or repair
+   the named path by hand, `update` does not touch it; for the shipped base
+   it is `vh-agent-harness accept-platform
+   .opencode/config/review-tiers.json` (see the `guide` paragraph below);
+   a legacy override is never written by the harness. A compiled
+  artifact of a reader-only refusal class is dispatchable as far as the
+  loader is concerned but not classifiable here, so `config-refs` claims
+  neither dispatch nor exemption for it: every empty reviewer selector stays
+  under the refusal, with the clause "`doctor` cannot classify the roster on
+  disk, so no seat is exempt" and a line saying the loader keeps dispatching
+  the roster while `doctor` refuses to classify it — unless the document also
+  breaks the membership rule, in which case the clause says the consumers
+  refuse it AND this reader refuses it too, naming both.
+
+`guide` derives its reviewer-model step from the same state: with a compiled
+roster it names the seats that inherit the session model (no selector is
+needed for them, and no refusal is claimed) or the ACTIVE seats that still
+need a selector — declared seats included; on the legacy path the step is
+override-aware: it names the ACTIVE seats of the shipped base additively
+merged with the legacy override exactly as the reference loader derives them
+(a tiers-only `.opencode/repo-configs/review-tiers.json` override counts and
+needs no panel section), labelling a..d as the shipped default when no
+override applies and listing any other set seat by seat; and it prints no
+reviewer-model step at all only when every ACTIVE seat is covered by a
+configured selector or a declared model — under the session-model fallback it
+prints the disclosure step instead (the seats that inherit the session model
+are named, with the restart reminder), so "every seat covered" is never
+silent. Before any coverage or inheritance is computed, `guide` runs the
+checks `doctor` runs: an artifact at the roster path that is not a readable
+compiled roster is never treated as coverage, and neither is one whose active
+tiers and `roster.seats` disagree — there the step says commit review cannot
+run and names each offending seat with its tier, with the fallback selected
+or not. The step names the class the way `doctor` does: for a reader-only
+refusal class it says commit review keeps dispatching the compiled roster but
+this guide cannot classify it, so it names no seat as covered and none as
+needing a selector (a reader-only refusal beside a membership defect is
+instead the cannot-run step, naming both); for an uncompiled document of an
+unknown roster-section version it prints a NOTE saying the review consumers
+skip it and a live review dispatches the legacy two-file roster, then the
+ legacy step. A non-file entry (a directory, or a symbolic link that cannot
+ be resolved — a loop, which the loader skips the same way: the NOTE names
+ it and the stat error) is skipped the way the loader skips it, and the step
+ says the legacy roster is what dispatches; a dangling symbolic link is the
+ absent artifact; any other stat or read error is the unreadable-artifact
+ cannot-run step, carrying the error and the path. The remedy
+ each of these steps names is the one `update` can carry out — the same rule
+ as `doctor`'s FAIL line: rewrite it while the compiler is selected or the
+  artifact is STALE; otherwise the step names the exact path and says
+  `vh-agent-harness update` does not touch it — remove or repair it by hand,
+  then run `update`. `guide` does not compile the roster, so when the inputs
+  also fail to compile on this machine its step still ends with that `update`
+  advice; `update` itself then stops on the compile error before writing
+  anything (the `doctor` FAIL line says so). On the legacy path a base or
+  override that cannot be
+ loaded (not strict JSON — a comment counts — a document the loader raises
+ on, a directory or another non-file entry at the path, or a file that cannot
+ be read) is never treated as absent: the step says the legacy roster cannot
+ be loaded, names the file and the remedy, and falls back to no other source
+ and never to the shipped seats. The remedy follows the entry: an override
+ is fixed or removed by hand (the harness never writes it); the shipped base
+ `.opencode/config/review-tiers.json` is never rewritten by `update` (a
+ managed file whose bytes differ from the platform's is preserved) — restore
+ it with `vh-agent-harness accept-platform
+ .opencode/config/review-tiers.json`, first removing by hand a directory or
+ another non-file entry at that path, or restoring the readability of a file
+ the harness cannot read (`accept-platform` writes nothing over either, and
+ has nothing to accept once a restored file already is the shipped base). A
+ selector-bound seat is checked at the path the artifact records for it
+ (`model.path`, the default `.local/config/agent-model/<id>` only when none is
+ recorded) — the path the runtime preflight reads; the recorded path is folded
+ onto one line, so a path containing a line break cannot split the step.
+ A selector path that is not a readable regular file is never read as a
+ blank selector: a directory or an unresolvable link at it is a cannot-run
+ step — the reference loader reports a model file that is not a regular file
+ as missing and refuses the dispatch — saying to remove the entry by hand and
+ then write a model id into it (`update` cannot write over such an entry); a
+ regular file this harness cannot read makes the guide say it cannot tell
+ whether commit review runs — the loader's preflight checks only that the
+ file is a non-empty regular file, so it may well pass — and to restore its
+ readability, or remove it and write a model id into it.
+`guide` follows the artifact on disk — the roster a live review still
+dispatches — so a stale compiled artifact keeps the compiled-roster step until
+`update` retires it, while a broken entry at the path keeps its cannot-run or
+NOTE step until it is removed or repaired by hand (`update` does not touch it
+while the compiler is unselected).
+The `install` and `update` footers carry the same step.
+
 Known limits in this release:
 
+- The Go roster reader refuses a SUPERSET of the reference loader's refusal
+  set: every artifact `doctor` calls readable is one the loader accepts
+  too, so `doctor` never calls readable an artifact a live review refuses.
+  The reverse does not hold — the loader keeps dispatching the documents
+  below that `doctor` refuses. Three refusals are the Go reader's
+  own and stricter than the loader: `roster.schema_version` other than 1; a
+  compiled seat id outside the reviewer-agent grammar
+  (`commit-reviewer-<slot>`); and a value the typed reader cannot hold
+  although the loader accepts it (a tier `name` or `description` that is not
+  a string, a provenance field of an unexpected type such as
+  `roster.active_count: "4"`, `schema_version` written as `2.0` or `true`) —
+  reported with `the reference loader accepts the document, so a live review
+  keeps dispatching it`, by `doctor`, `guide`, the `managed-drift`
+  provenance and the `config-refs` clause alike — unless the same document
+  ALSO breaks the membership rule; the reader runs that rule on the raw
+  document before it classifies, so a reader-only refusal beside a
+  membership defect is refused as the consumers refuse it (both named:
+  `its active tiers and roster.seats disagree … this reader refuses it
+  too`), by `doctor`, `guide`, the `managed-drift` provenance and the
+  `config-refs` clause alike, and never as "keeps dispatching". Two loader
+  checks are not in the reader and run as separate checks instead: the
+  membership rule (`doctor` and `guide` both run it before any
+  classification) and the runtime `preflight_models` check of selector
+  files, which only a live review performs. Shapes the loader accepts and the
+  reader keeps
+  accepting: a `_`-prefixed documentation key in `panel.leaf_roles`, a role
+  or lens definition that is not an object, a deleted `leaf_roles` entry
+  (the seat stays a generalist), a disabled tier listing an inactive seat,
+  and a key that differs from a known one only by case (read by neither
+  consumer; the exact key wins). On the legacy path the loader keeps a
+  panel-less document valid (v1 preservation), but it opens the shipped base
+  unconditionally — `open()` raises when that file is absent — so only
+  `guide` tolerates a missing base (as the advisory a..d) and then judges an
+  override naming a leaf outside a..e on its own;
+  `TestLegacyRoster_ParityWithTheReferenceLoader` drives the loader over 20
+  refused (an invalid UTF-8 byte sequence included) and 4 accepted two-file
+  rosters. On that path `guide` reports an unloadable two-file roster on
+  every run; `doctor` surfaces it only through `config-refs`, and only when
+  a reviewer selector is empty (no `review-roster` section is printed for a
+  legacy roster).
+- Two encodings the readers disagree on, both refused by the Go side. An
+  invalid UTF-8 byte sequence inside a string makes the loader's `open()`
+  + `json.load` raise, while Go's `encoding/json` would substitute U+FFFD
+  and accept: the reader refuses such a document before decoding, as not
+  valid JSON (`doctor` FAILs and `guide` prints the cannot-run step). A
+  UTF-8 byte order mark before the object is refused by both readers (a
+  syntax error on the Go side). The parity tests drive the loader over both
+  shapes. Conversely Python's `json` accepts the `NaN`, `Infinity` and
+  `-Infinity` literals Go rejects: such a document is refused as not valid
+  JSON and reported as one whose dispatch this reader
+  cannot establish — the loader accepts it when the literal sits in a field
+  it never reads and raises when it sits in one it checks, and the Go side
+  claims neither. The loader decodes the compiled roster and the two legacy
+  files with the locale's preferred encoding (UTF-8 under the UTF-8 locales
+  and under C/POSIX coercion, which is what the parity tests and this
+  release assume).
 - Runtime acceptance is pending (see Status above): live declared-seat
   dispatch in a real opencode session is the next slice; live dispatch,
   prompt absorption, and review quality are unverified here.
@@ -554,17 +892,25 @@ Known limits in this release:
   deleted and never overwritten. Under the fallback an unresolved seat
   references no selector at all; a selector seeded before the fallback was
   selected simply stays unreferenced.
-- `doctor` does not yet report the fallback selection or unresolved seats
-  beyond the `config-refs` wording for an empty selector it still finds
-  referenced.
-- A `model` string from either declaration file is compiled into
-  `opencode.jsonc` and the artifact, both of which are normally committed.
-  User-layer values are compiled the same way, so two operators with
-  different user-level files compile different bytes from one repository and
-  `doctor` reports managed drift on the clone that did not compile last; a
+- BOTH committed outputs carry user-layer model literals: `opencode.jsonc`
+  (reviewer agent blocks) and `.opencode/config/effective-review-roster.json`.
+  A `model` string from either declaration file is compiled verbatim into
+  both, and a user-level value is compiled the same way — so another
+  workstation with a different user-level file compiles different bytes from
+  one repository, and `doctor` reports the difference on the clone that did
+  not compile last: explained as an operator-preference difference, while
+  `managed-drift` still FAILs there until `update` runs on that machine. A
   shared repository should therefore use `review_roster: { mode: repo-only }`.
-- Declaration files are JSONC (comments and trailing commas allowed) and
-  there is no writer command.
+- An artifact compiled before `declared_by` existed lacks the field; until
+  the next `update`, `doctor` reports such a seat with wording that says
+  the layer is unknown rather than guessing one: on both sides as
+  `the applied artifact records no declaring layer (it predates
+  declared_by); the compiled roster declares it by "<layer>"`, and on the
+  applied side alone as `a declared seat; the declaring layer is not
+  recorded — the artifact predates declared_by`. Both are real-drift
+  wording, deliberately conservative.
+- Declaration files are JSONC (comments and trailing commas allowed); the
+  only writer is you (start from the shipped recipe).
 
 #### Media-perception model seed
 
@@ -603,6 +949,11 @@ Two distinct absence modes have different surfaces:
   `config-refs` check (`N {file:} ref(s) point to missing files … run
   \`vh-agent-harness update\``) when the file is missing, and WARNs when it
   exists but is empty. Running `vh-agent-harness update` re-seeds the file.
+  A path that is there but is not a readable regular file (a directory, a
+  symbolic link that cannot be resolved, a permission error) is never
+  reported as missing: the FAIL names the path and the error and says
+  `update` cannot write over such an entry — remove or repair it by hand,
+  then run `update`.
 
 The agent CANNOT catch a pre-invocation config failure (OpenCode may reject
 the config before the agent runs), so the second mode is owned by the harness

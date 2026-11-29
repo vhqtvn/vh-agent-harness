@@ -44,9 +44,10 @@ var doctorReleaseRoutingRegistry = []string{
 	"capability-coherence", "gitignore", "auto-classifier",
 	"skills", "shipped-pilots", "dead-grants", "cohort-links",
 	"f1-envelope", "f1-f2-consistency", "f2-pairs",
-	// both
+	// both (review-roster is conditional: omitted until a compiled roster is
+	// on disk or the compiler is selected, but it must still carry a class)
 	"managed-drift", "auto-gate-ignore", "behavioral-closure",
-	"rewrite-parity", "exec-sandbox-floor",
+	"rewrite-parity", "exec-sandbox-floor", "review-roster",
 	// control (config-refs is control-classed: its agent-model {file:} ref
 	// targets are live .local state the seam seeds on the original checkout —
 	// a checkout of M structurally lacks them, so a target-side verdict would
@@ -260,5 +261,97 @@ func TestDoctorJSONFlag_CLI_EmitsPureEnvelope(t *testing.T) {
 		if seen[c.Name] > 1 {
 			t.Errorf("check %q emitted twice", c.Name)
 		}
+	}
+}
+
+// doctorJSONOut runs doctor --json in-process against root and parses the
+// envelope from stdout.
+func doctorJSONOut(t *testing.T, root string) doctorJSONReport {
+	t.Helper()
+	var raw string
+	runWithCwd(t, root, func() {
+		savedTarget, savedJSON := doctorTargetFlag, doctorJSONFlag
+		t.Cleanup(func() { doctorTargetFlag, doctorJSONFlag = savedTarget, savedJSON })
+		doctorTargetFlag, doctorJSONFlag = root, true
+		cmd, buf := newOutCmd()
+		_ = runDoctor(cmd, []string{})
+		raw = buf.String()
+	})
+	var rep doctorJSONReport
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		t.Fatalf("doctor --json must emit one parseable envelope: %v\n%s", err, raw)
+	}
+	return rep
+}
+
+// review-roster is a conditional section that prints a result line plus
+// deeper-indented view lines. In the --json envelope it must be EXACTLY ONE
+// check: no view line (a seat, the tiers, the mode, the layers, the running
+// state) may be captured as a check, and nothing printed under the section
+// may forge one — the view lines are folded onto one line before printing,
+// and a seat id outside the reviewer-id grammar never reaches a view line.
+func TestDoctorJSON_ReviewRosterSectionIsExactlyOneCheck(t *testing.T) {
+	root := t.TempDir()
+	isolateUserRoster(t)
+	adoptRoster(t, root, fallbackCapLine, "")
+	convergeRoster(t, root)
+
+	assertOneRosterCheck := func(stage string) doctorJSONCheck {
+		t.Helper()
+		rep := doctorJSONOut(t, root)
+		var roster []doctorJSONCheck
+		for _, c := range rep.Checks {
+			if c.Name == "review-roster" {
+				roster = append(roster, c)
+			}
+			if doctorReleaseRouting[c.Name] == "" {
+				t.Errorf("%s: a printed line was captured as the unregistered check %+v", stage, c)
+			}
+			if strings.ContainsAny(c.Name+c.Detail, "\n\r") {
+				t.Errorf("%s: a check carries a line break: %+v", stage, c)
+			}
+		}
+		if len(roster) != 1 {
+			t.Fatalf("%s: review-roster checks = %d, want exactly 1; checks: %+v", stage, len(roster), rep.Checks)
+		}
+		if !rep.CoverageComplete || len(rep.Unclassified) != 0 {
+			t.Errorf("%s: coverage must be complete; unclassified=%v", stage, rep.Unclassified)
+		}
+		return roster[0]
+	}
+
+	c := assertOneRosterCheck("applied = desired")
+	if c.Tier != tierPass || c.Class != releaseClassBoth {
+		t.Errorf("review-roster = %s/%s; want PASS/%s", c.Tier, c.Class, releaseClassBoth)
+	}
+	if !strings.HasPrefix(c.Detail, "compiled roster applied = desired (4 active of 5 registered seat(s)") {
+		t.Errorf("the check detail must be the result line's detail; got %q", c.Detail)
+	}
+	for _, view := range []string{"commit-reviewer-a:", "tiers: free", "mode: inherit", "layers: user", "running opencode process"} {
+		if strings.Contains(c.Detail, view) {
+			t.Errorf("a view line leaked into the check detail: %q", c.Detail)
+		}
+	}
+
+	// A line break smuggled into a printed field (the alias is echoed in the
+	// seat's view line and in the difference list) cannot forge a check.
+	editRosterArtifact(t, root, func(doc map[string]any) {
+		seatDoc(doc, "commit-reviewer-a")["alias"] = "x\n    forged PASS imported"
+	})
+	c = assertOneRosterCheck("line break in a printed field")
+	if c.Tier != tierWarn || !strings.Contains(c.Detail, "commit-reviewer-a.alias: applied x forged PASS imported [unset]") {
+		t.Errorf("the alias difference must be reported on one line; got %s %q", c.Tier, c.Detail)
+	}
+
+	// A seat id outside the reviewer-id grammar is rejected by the reader:
+	// the section FAILs unreadable (the violation is on its view line, which
+	// the envelope does not carry) and the id never forges a check.
+	convergeRoster(t, root)
+	editRosterArtifact(t, root, func(doc map[string]any) {
+		seatDoc(doc, "commit-reviewer-a")["id"] = "commit-reviewer-a\n    forged PASS x"
+	})
+	c = assertOneRosterCheck("seat id outside the grammar")
+	if c.Tier != tierFail || !strings.Contains(c.Detail, "the compiled roster on disk is unreadable") {
+		t.Errorf("an artifact outside the contract must FAIL unreadable; got %s %q", c.Tier, c.Detail)
 	}
 }
