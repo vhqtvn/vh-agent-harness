@@ -180,7 +180,7 @@ compiler" below):
 | `core/debate` | `debate`, `debate-proposer`, `debate-critic`, `debate-synth`, `solution-brief` | `supervised` | The multi-model debate pipeline plus the solution-brief wrapper. |
 | `core/media-perception` | `media-perception` (agent + caller-facing skill) | none (opt-in) | A single read-only perception specialist that inspects media (image, diagram, chart, video, document/PDF, audio). For local media, callers pass BOTH `@file <path>` (bytes) and `path:` (locator); for remote media, `url:`. Parent-session attachments do NOT auto-propagate to a task child. |
 | `core/worker-read-only` | `worker-read-only` (dynamic worker leaf) | none (opt-in) | A prompt-scoped read-only worker leaf for bounded repository inspection, path tracing, evidence extraction, and state observation when the dispatch itself completely defines the scope and no durable specialist process is required. `delegateFrom` is `build`, `coordination`, `project-coordinator` (researcher deliberately excluded — it is not a perception specialist, and a researcher already holds the read-only inspection surface itself). Read-only boundary: deny `edit`/`task`/`webfetch`/`skill`, deny-all task (no outbound delegation), candidate-only return; carries NO `exec-sandbox` grant, so it is deliberately narrower than `researcher`/`repo-explorer`/`media-perception` (cannot run arbitrary code). It DOES carry `defer-triggers` — the no-arg contained wrapper that runs ONLY the canonical DEFER-trigger predicate checker (no caller-controlled exe/script/mode), which fits its trigger-currency inspection charter without promoting it to Level B. |
-| `core/review-roster` | none by itself (one agent block per DECLARED reviewer seat) | none (opt-in; ledger decision **default-out**) | Compiles sparse, layered reviewer declarations (shipped base → user-level file → repo file) into ONE effective roster at `.opencode/config/effective-review-roster.json`, and emits an agent block plus a `commit-reviewer` delegate edge for each project-named declared seat. While a compiled roster is on disk (`roster.compiled: true`), the commit-reviewer orchestrator prompt INSTRUCTS the live review to read that file ALONE as the single source of tiers, leaves, roles, and lenses, and to key every leaf result on the seat's FULL agent ID; the reference loader does read it that way. Whether a live session follows that instruction is unverified until the runtime canary lands (see "Review roster compiler" below). Unselected ⇒ the compiler is bypassed entirely and the render is unchanged, except that a stale compiled artifact left by an earlier opt-in is reset to the uncompiled placeholder on the next `update` (only a parseable `roster.compiled: true` document — anything else at the path is left untouched; `doctor` names the manual remedy). |
+| `core/review-roster` | none by itself (one agent block per DECLARED reviewer seat) | none (opt-in; ledger decision **default-out**) | Compiles sparse, layered reviewer declarations (shipped base → user-level file → repo file) into ONE effective roster at `.opencode/config/effective-review-roster.json`, and emits an agent block plus a `commit-reviewer` delegate edge for each project-named declared seat. While a compiled roster is on disk (`roster.compiled: true`), the commit-reviewer orchestrator prompt INSTRUCTS the live review to read that file ALONE as the single source of tiers, leaves, roles, and lenses, and to key every leaf result on the seat's FULL agent ID; the reference loader does read it that way. Whether a live session follows that instruction is unverified; the scripted-model canary proves the dispatch mechanics only (see "Review roster compiler" below). Unselected ⇒ the compiler is bypassed entirely and the render is unchanged, except that a stale compiled artifact left by an earlier opt-in is reset to the uncompiled placeholder on the next `update` (only a parseable `roster.compiled: true` document — anything else at the path is left untouched; `doctor` names the manual remedy). |
 | `core/review-session-model-fallback` | none | none (preset); **in the frozen full recipe** for new greenfield installs (ledger decision **default-in**) | Lets a reviewer seat whose model is unresolved inherit the calling session's model. It acts only inside a compiled roster (`core/review-roster` selected): there an unresolved seat's agent block carries NO `model` key and the review output MUST disclose the inheritance by seat — those seats are same-model reviews, never multi-model corroboration. Without this capability an unresolved seat keeps its `{file:./.local/config/agent-model/<id>}` reference and the orchestrator's model preflight refuses the whole dispatch while that file is missing or empty. Without a compiled roster the capability has no effect, so existing installs and every preset are unchanged. |
 
 Select `core/media-perception` by adding it to `capabilities:`:
@@ -357,7 +357,7 @@ as printed; an adopter who redirects it verbatim gets the live body.
 
 #### Review roster compiler (opt-in `core/review-roster`)
 
-**Status: the orchestrator prompt now INSTRUCTS the live review to read the compiled roster; whether a live session absorbs that instruction is unverified — runtime acceptance still pending.**
+**Status: the live runtime MECHANICS are proven by a scripted-model canary at one pinned OpenCode tag ("Runtime acceptance canary" below); whether a live session ABSORBS the orchestrator instruction, autonomous orchestration, and review quality remain unverified.**
 Selecting `core/review-roster` enables a Go resolver that merges sparse,
 layered declarations into ONE effective reviewer roster, writes it to a
 generated artifact, and registers project-named reviewer seats as real agents.
@@ -370,14 +370,56 @@ reference loader (`.opencode/sys-scripts/tier_cascade.py`) reads it that way.
 Tests in this
 release cover the compile, the registration, the emitted model bindings, and
 the reference loader running a compiled roster (a same-suffix pair is
-attributed by full ID there, with simulated leaves — no live model call). What
-is NOT yet proven is the live runtime:
-dispatching declared seats by id in a real opencode session — two same-suffix
-seats in parallel with collision-free attribution, including a seat on the
-session-model fallback — is the next slice (the amended Gate G2 canary: a
-scripted model in the real runtime, mechanics only). Until that lands, treat
-live declared-seat dispatch, prompt absorption, and review quality as
-unverified.
+attributed by full ID there, with simulated leaves — no live model call). The
+live runtime mechanics are covered by the canary below — declared seats
+dispatched by full ID in a real opencode session, two same-suffix seats in
+parallel with collision-free attribution, a seat on the session-model fallback
+— under the evidence label "scripted model, real runtime". Treat prompt
+absorption, autonomous orchestration, and review quality as unverified.
+
+##### Runtime acceptance canary (`make test-e2e-review-roster`)
+
+`tests/e2e/review-roster-canary/` runs the REAL OpenCode runtime at one pinned
+upstream tag against a SCRIPTED model, on a fixture rendered by the harness
+built from this tree, inside a container with no network (zero real or paid
+model calls).
+Every receipt it writes carries the label **"scripted model, real runtime"**.
+
+Run it with `make test-e2e-review-roster` (needs Docker, Go, `git`, `make` and
+Node on the host; about a minute once the image exists). It exits non-zero unless
+every required check is proven — the set of required checks is fixed (the
+suite README's inventory of that set is compared against the driver on every
+run), and a failed `make build` stops the run before any fixture is rendered —
+and writes `receipt.md` under
+`tmp/agent-runs/review-roster-canary/runs/<run>/`, also when the run stops
+early (Docker unavailable, a failed build, or a rendering crash: the receipt
+then names the stage reached and the error).
+
+What it proves (mechanics only):
+
+- declared seats are dispatched by FULL agent ID, each in its own session;
+- two same-suffix seats run in parallel (an overlap barrier FAILS a sequential
+  run) with collision-free attribution — every result carries the token of the
+  seat it was requested from;
+- every seat runs on its bound model, and a seat with no binding inherits the
+  calling session's model (`core/review-session-model-fallback`). The canary
+  starts the session on a model DIFFERENT from the configured default
+  (`--model mock/session-model` vs `model: mock/default-model`), so inheriting
+  the session's model is told apart from falling back to the default — on the
+  wire, in the task metadata, in the child session's model and in the child's
+  assistant messages. A default fallback would show the default model there
+  and fail the check;
+- a seat with no registered agent block is refused — `doctor` fails and the
+  runtime errors `Unknown agent type` — and is never silently reviewed;
+- a membership-inconsistent compiled artifact is refused by the reference
+  loader, and reaches the orchestrator intact on the live path.
+
+What it does NOT prove: review quality; that a model reads or follows the seat
+or orchestrator prompt (the script mirrors the orchestrator's rules);
+autonomous orchestration (a real orchestrator choosing the same tool calls);
+that a real orchestrator discloses the fallback seat and its inherited model
+(Decision 7.2), or refuses a corrupted roster on its own; TUI parity; any
+other OpenCode version.
 
 **Default-out; zero-config installs are byte-identical.** The capability is in
 no preset and not in the frozen full recipe (ledger decision `out`). When it
@@ -541,7 +583,16 @@ error. Unresolved is a state, not an error.
   multi-model corroboration (Decision 7.2), and when every dispatched seat
   inherits the session model say so — the panel has no model diversity.
   `update --dry-run` states, per seat, that it will inherit the session
-  model.
+  model. Under the fallback `update` seeds no selector for a declared seat
+  (the seed follows the `{file:}` references in the rendered `opencode.jsonc`,
+  and an unresolved seat's block carries none), so an operator who wants a
+  specific model for a declared seat creates
+  `.local/config/agent-model/<id>` by hand — one model id on one line — and
+  re-runs `update`; a declared seat with neither a `model` nor a selector is
+  compiled `unresolved` and inherits the session model. That is not silent:
+  `update --dry-run` and `doctor` state it per seat (above); what is NOT
+  demonstrated is a disclosure in the orchestrator's own review output (see
+  "Runtime acceptance canary" — its `N3` is observation only).
 
 A seat bound to a literal `model` or to a non-empty legacy selector is
 unaffected by the fallback in either state. The fallback is therefore a
@@ -586,7 +637,14 @@ dispatch; fill one the roster records as unresolved and the seat stays
 unresolved in the roster (under the fallback it keeps inheriting the session
 model, because its block has no `model` key). Re-run `update` after any model
 or selector-file edit; an `update` without a restart leaves the running
-session on the old binding.
+session on the old binding. One more operator prerequisite the canary had to
+discover: OpenCode's default `subagent_depth` of 1 refuses the
+orchestrator → leaf hop (the leaf task fails with `Subagent depth limit
+reached`), so the OpenCode config the review runs under must allow at least 2
+(the canary uses 6); `doctor`'s `subagent-depth` check WARNs when the
+effective value is unset or below the harness-wide delegation minimum of 6
+(the deepest documented chain), so a value of 2 unblocks the review hop but
+still draws that WARN.
 
 **What `doctor` and `guide` report.** Both commands read files, never the
 running opencode process.
@@ -879,9 +937,21 @@ Known limits in this release:
   files with the locale's preferred encoding (UTF-8 under the UTF-8 locales
   and under C/POSIX coercion, which is what the parity tests and this
   release assume).
-- Runtime acceptance is pending (see Status above): live declared-seat
-  dispatch in a real opencode session is the next slice; live dispatch,
-  prompt absorption, and review quality are unverified here.
+- Runtime mechanics are proven by the scripted-model canary (evidence label
+  "scripted model, real runtime"; OpenCode v1.19.6, one pinned tag — see
+  "Runtime acceptance canary" above). Still unverified: prompt absorption,
+  autonomous orchestration, review quality, a real model's refusal of a
+  corrupted artifact, and disclosure of the inherited model.
+- Declared seats receive raw YAML frontmatter at the head of their system
+  prompt; the shipped seat receives the body only. Observed by the canary's
+  mock log, which records for every leaf request whether the system prompt
+  starts with `---`: both declared seats' requests opened with the prompt
+  file's frontmatter, while none of the shipped seat's did (the receipt's
+  "Product observations" line). The canary only REPORTS this — no check
+  fails on it, and the seat prompt is still delivered (the markers are body
+  lines). Read as a `{file:}` substitution artifact in the generated agent
+  block; the root cause is not established here. Not fixed in this release —
+  a fix is scheduled separately.
 - A legacy `.opencode/repo-configs/review-tiers.json` beside an active
   compiler draws a warning; the compiler never reads or writes it. Once a
   compiled roster is on disk, a live review no longer reads it, so it no
