@@ -2113,9 +2113,15 @@ export default function transform({ context }) {
   alias becomes the active owner, and a missing claim time is borrowed from
   `updated_at`, then `created_at`. If an owner or a claim time is still
   missing, the card becomes `ready` and `activateCoordinationTask` refuses it
-  as new dispatch. A `working`->`working` resume, or a forced takeover, of a
-  card that is still `working` after normalization (valid owner and claim
-  time) is continuation and is not gated. Deliberately NOT blocked at the
+  as new dispatch. That `ready` is a read projection only: plain saves,
+  metadata update, ready and research-contract repair refuse to persist it as
+  `ready`. Resume with `/resume-task <id>` from a bound session (pause
+  disengaged, current `f3_design_readiness` envelope, complete research
+  contract for research tasks); `/task-repair` is not recovery, and a card
+  `/resume-task` refuses needs operator recovery. A `working`->`working`
+  resume, or a forced takeover, of a card that is still `working` after
+  normalization (valid owner and claim time) is continuation and is not gated.
+  Deliberately NOT blocked at the
   command seam: ordinary chat, diagnostic tools, ordinary non-dispatch tool
   calls by a running turn, `/resume-task` (it is BOTH a new-dispatch AND a
   continuation entry point — the precise `ready`->`working` gate in

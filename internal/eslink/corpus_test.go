@@ -557,7 +557,18 @@ func corpusDigest(tree map[string][]byte) string {
 // (option recognition by the declared name set instead of a plain-object
 // lookup; counters again identical) before this pin landed. Same discipline:
 // re-derived before re-pinning, not a re-pin-to-absorb.
-const pinnedCorpusDigest = "d02f11bf16abd65e34debbcd8bbbc80ea1f13d2bad659cc846ad17fb148c6b30"
+// Re-derived again 2026-11-29 (twentieth move; content-only) for the
+// stored-working persistence guard slice: the state-lib.js locked write
+// chokepoint (applyCoordinationTaskUpdateLocked) keeps the loaded record's
+// stored_status and refuses a stored `working` card whose final normalized
+// status is `ready`, before the atomic write. Block body only — no new
+// modules, imports, exports, specifiers, or import spans; the 49-row
+// reference ledger matches unchanged; counters and the hub's 74-export
+// surface re-derived IDENTICAL against the new bytes before this pin landed
+// (every non-pin gate green). Mirrored into the rendered twin by the
+// required make update. Same discipline: re-derived before re-pinning, not
+// a re-pin-to-absorb.
+const pinnedCorpusDigest = "4b95619704a31054d071b0acb01e8b60e0ae904e294cfa0fe344e2e4e76ad537"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

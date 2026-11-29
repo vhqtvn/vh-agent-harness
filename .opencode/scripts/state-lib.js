@@ -4155,9 +4155,10 @@ function listCoordinationTaskCards() {
 // while the transaction held its lock must REFUSE (no resurrection from
 // defaults, no zombie publication), never invent a card to update.
 function applyCoordinationTaskUpdateLocked(taskID, updateFn, options = {}) {
-    const current = loadCoordinationTask(taskID, {
+    const loaded = loadCoordinationTask(taskID, {
         required: options.allowAbsent === true ? false : true,
-    }).payload;
+    });
+    const current = loaded.payload;
     const targetPath = coordinationTaskPath(taskID);
     const updated = normalizeCoordinationTaskRecord(
         updateFn({
@@ -4179,6 +4180,21 @@ function applyCoordinationTaskUpdateLocked(taskID, updateFn, options = {}) {
     updated.created_at = updated.created_at || current.created_at || isoZ();
     updated.updated_at = isoZ();
     ensureCoordinationTaskCoreFields(updated);
+    // Stored-working persistence guard (same rule as
+    // coordinationTaskStoredStatus: read resilience is never write
+    // authority). A stored `working` card with no recoverable claim projects
+    // as `ready`, and this chokepoint handed that projection to every
+    // writer, so plain save, metadata update, ready, research-contract
+    // repair and recurrence merge each persisted an ungated working ->
+    // ready. Checked on the raw stored status captured under this lock,
+    // after the final normalization, as the last step before the write.
+    if (loaded.stored_status === "working" && updated.status === "ready") {
+        throw new StateError(
+            `Refusing to persist coordination task ${taskID} as ready: the card is stored as working and only the read projection says ready. ` +
+                `Resume it with /resume-task ${taskID} from a bound session (pause disengaged, current f3_design_readiness envelope, complete research contract for research tasks). ` +
+                `If that refuses, the card needs operator recovery; /task-repair is not recovery.`,
+        );
+    }
     atomicWriteJson(targetPath, updated);
     // defer-003: any successful canonical coordinator-task WRITE (create,
     // update, ready, closeout, review, repair, activate — every public op

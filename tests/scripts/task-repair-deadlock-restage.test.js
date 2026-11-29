@@ -117,6 +117,17 @@
 //     repair (degraded, corrupted-status, research-contract) and for
 //     restage (success, idempotent refresh, and byte-identical refusals).
 //
+// Stored-working persistence guard (2026-11-29,
+// defer-plain-save-stored-working-lifecycle-projection):
+//   - a stored `working` card whose claim the read cannot recover projects
+//     `ready`; the locked write chokepoint handed that projection to every
+//     writer, so plain save, metadata update, ready, research-contract
+//     repair and the recurrence merge each persisted an ungated working ->
+//     ready. The chokepoint now refuses stored `working` -> final `ready`
+//     on the raw stored status; activation and every non-ready destination
+//     stay open. Pinned through the public plan-state dispatcher:
+//     atomic refusals, positive controls, recurrence merge, activation.
+//
 // Run:  vh-agent-harness exec node --test tests/scripts/task-repair-deadlock-restage.test.js
 //       (or: node --test tests/scripts/task-repair-deadlock-restage.test.js)
 
@@ -1429,7 +1440,8 @@ test(
 // writers the plan lists (repair, restage), from both degraded and sound
 // fixture cards. The plain save path's behaviour on a claim-less
 // stored-working card (which the read path already projects as ready) is
-// NOT asserted here.
+// asserted by the stored-working persistence guard arms at the end of this
+// file.
 
 function historySnapshot(root, id) {
     return readRawCard(root, id).history || [];
@@ -2402,3 +2414,997 @@ test("round-2 C-F7: templates/core comment blocks carry no repo-local file paths
         );
     }
 });
+
+// --- stored-working persistence guard (2026-11-29) ----------------------------
+//
+// Problem: a stored `working` card whose claim the read cannot recover is
+// projected `ready`, and the locked write chokepoint handed that projection
+// to every writer. Measured before the fix: plain save (status omitted or
+// explicit ready), metadata update, ready, research-contract repair and the
+// recurrence merge each persisted `ready` with their own event — a
+// working -> ready transition no gate applied.
+//
+// Decision: the chokepoint authorizes on the raw stored status captured
+// under the same lock and refuses stored `working` -> final `ready` after
+// the final normalization, before the atomic write. Read normalisation is
+// unchanged (resilience, not transition authority); activation
+// (/resume-task, forced takeover) and every non-ready destination stay open.
+//
+// Not reachable on a public path: `task_reclaimed`. The read recovers the
+// owner of a single-alias card and projects a zero- or multi-alias orphan
+// `ready`, so activation never meets a `working` card without an owner.
+// The alias-count arm pins both shapes; no bypass is added to reach it.
+
+const GUARD_REFUSAL = /Refusing to persist coordination task \S+ as ready/;
+const GUARD_ACTOR = "orphan-guard-actor";
+const GUARD_SANDBOX = "plan-state-guard-sandbox";
+
+const ORPHAN_DOR = {
+    rough_scope: ["stored-working persistence guard fixture"],
+    files_in_scope: ["docs/README.md"],
+    success_criteria: [
+        "a non-lifecycle writer never persists stored working as ready",
+    ],
+    validation_plan: [
+        "node --test tests/scripts/task-repair-deadlock-restage.test.js",
+    ],
+};
+
+const RESEARCH_CONTRACT_FIXTURE = {
+    research_question: "Does the guard hold?",
+    source_policy: "repo_only",
+    desired_artifact_type: "sources",
+    target_artifact_path: "researches/sources/stored-working-guard.md",
+};
+
+// A stored `working` card with no recoverable claim: non-degraded, read as
+// `ready` by the fault-tolerant projection.
+function orphanWorkingCard(extra = {}) {
+    return {
+        task_type: "implementation",
+        coordination_mode: "short",
+        primary_lane: "build",
+        status: "working",
+        active_session_alias: null,
+        claimed_at: null,
+        session_aliases: [],
+        ...ORPHAN_DOR,
+        history: seededHistory("working"),
+        ...extra,
+    };
+}
+
+// The digest the F3 validator computes for a fixture card (the design
+// fields only; the fixture body is written as-is).
+function fixtureDesignDigest(id, card) {
+    return computeTaskDesignDigest({
+        task_id: id,
+        title: `deadlock fixture ${id}`,
+        task_type: card.task_type,
+        primary_lane: card.primary_lane,
+        files_in_scope: card.files_in_scope,
+        success_criteria: card.success_criteria,
+        constraints: card.constraints || [],
+        non_goals: card.non_goals || [],
+        validation_plan: card.validation_plan,
+    });
+}
+
+async function dispatchJson(planStateTool, context, args) {
+    return JSON.parse(await planStateTool.execute(args, context));
+}
+
+// Pins the sandbox state root inside the isolated transport, so session
+// bindings and the pause sentinel never follow a host OPENCODE_STATE_ROOT.
+async function withPinnedStateRoot(root, fn) {
+    const previous = process.env.OPENCODE_STATE_ROOT;
+    process.env.OPENCODE_STATE_ROOT = path.join(root, ".opencode", "state");
+    try {
+        return await fn();
+    } finally {
+        if (previous === undefined) {
+            delete process.env.OPENCODE_STATE_ROOT;
+        } else {
+            process.env.OPENCODE_STATE_ROOT = previous;
+        }
+    }
+}
+
+// A dispatcher sandbox whose session is bound to GUARD_ACTOR (the sandbox
+// copy cannot see this process's binding).
+async function loadGuardedDispatcher(root) {
+    const { planStateTool, context } = await loadPlanStateDispatcher(
+        root,
+        GUARD_SANDBOX,
+    );
+    const bound = await dispatchJson(planStateTool, context, {
+        operation: "bind_session_name",
+        session_name: GUARD_ACTOR,
+    });
+    assert.equal(
+        bound.session_name,
+        GUARD_ACTOR,
+        "bind_session_name must succeed through the dispatcher",
+    );
+    return { planStateTool, context };
+}
+
+// Runs `dispatch`, requires a refusal matching `pattern`, and asserts it
+// was atomic: zero card bytes, zero history events, no lock left behind.
+async function expectAtomicRefusal(root, id, dispatch, pattern, label) {
+    const textBefore = cardFileText(root, id);
+    const historyBefore = historySnapshot(root, id);
+    let caught = null;
+    await assert.rejects(
+        () => dispatch(),
+        (err) => {
+            caught = err;
+            return err instanceof Error && pattern.test(err.message);
+        },
+        `${label}: expected a refusal matching ${pattern}`,
+    );
+    assert.equal(
+        cardFileText(root, id),
+        textBefore,
+        `${label}: a refusal must leave zero card bytes changed`,
+    );
+    assert.deepEqual(
+        historySnapshot(root, id),
+        historyBefore,
+        `${label}: a refusal must append no history event`,
+    );
+    assert.equal(
+        fs.existsSync(path.join(root, "tasks", `.${id}.lock`)),
+        false,
+        `${label}: a refusal must leave no lock behind`,
+    );
+    return caught;
+}
+
+const expectGuardRefusal = (root, id, dispatch, label) =>
+    expectAtomicRefusal(root, id, dispatch, GUARD_REFUSAL, label);
+
+function cardExists(root, id) {
+    return fs.existsSync(cardPath(root, id));
+}
+
+test(
+    "stored-working persistence guard: plain save, metadata update, ready and research-contract repair refuse to persist an orphan read projection as ready",
+    withIsolatedTransport((root) =>
+        withPinnedStateRoot(root, async () => {
+            const { planStateTool, context } =
+                await loadGuardedDispatcher(root);
+
+            // Premise: the fixture is stored working, not degraded, and
+            // the public read projects it ready without a claim.
+            const idPremise = "dlk-guard-premise";
+            writeCard(root, idPremise, orphanWorkingCard());
+            const projected = await dispatchJson(planStateTool, context, {
+                operation: "read_coordination_task",
+                task_id: idPremise,
+            });
+            assert.equal(
+                readRawCard(root, idPremise).status,
+                "working",
+                "premise: the fixture is stored working",
+            );
+            assert.equal(
+                projected.degraded,
+                false,
+                "premise: the fixture is not degraded",
+            );
+            assert.equal(
+                projected.task.status,
+                "ready",
+                "premise: the read projects the claim-less card as ready",
+            );
+            assert.deepEqual(
+                {
+                    active_session_alias: projected.task.active_session_alias,
+                    claimed_at: projected.task.claimed_at,
+                },
+                { active_session_alias: null, claimed_at: null },
+                "premise: the projection carries no claim",
+            );
+
+            // One fresh raw fixture per writer.
+            const plainSaveFields = { title: "guard plain save", ...ORPHAN_DOR };
+            const arms = [
+                {
+                    label:
+                        "plain save, status omitted (normalization-driven task_updated)",
+                    extra: {},
+                    args: {
+                        operation: "save_coordination_task",
+                        task_payload: JSON.stringify(plainSaveFields),
+                    },
+                },
+                {
+                    label: "plain save, explicit ready",
+                    extra: {},
+                    args: {
+                        operation: "save_coordination_task",
+                        task_payload: JSON.stringify({
+                            ...plainSaveFields,
+                            status: "ready",
+                        }),
+                    },
+                },
+                {
+                    label: "metadata update",
+                    extra: {},
+                    args: {
+                        operation: "update_coordination_task",
+                        task_payload: JSON.stringify({
+                            owner_notes: ["guard probe"],
+                        }),
+                    },
+                },
+                {
+                    label: "ready writer",
+                    extra: {},
+                    args: {
+                        operation: "ready_coordination_task",
+                        task_payload: "{}",
+                    },
+                },
+                {
+                    label: "research-contract repair (incomplete contract)",
+                    extra: {
+                        task_type: "research",
+                        primary_lane: "research",
+                        research_question: "",
+                        source_policy: null,
+                        desired_artifact_type: null,
+                        target_artifact_path: null,
+                    },
+                    args: {
+                        operation: "repair_coordination_task",
+                        task_payload: JSON.stringify(RESEARCH_CONTRACT_FIXTURE),
+                    },
+                },
+            ];
+            for (const [index, arm] of arms.entries()) {
+                const id = `dlk-guard-refuse-${index + 1}`;
+                writeCard(root, id, orphanWorkingCard(arm.extra));
+                assert.equal(
+                    readRawCard(root, id).status,
+                    "working",
+                    `${arm.label}: raw status before`,
+                );
+                await expectGuardRefusal(
+                    root,
+                    id,
+                    () =>
+                        planStateTool.execute(
+                            { task_id: id, ...arm.args },
+                            context,
+                        ),
+                    arm.label,
+                );
+                assert.equal(
+                    readRawCard(root, id).status,
+                    "working",
+                    `${arm.label}: raw status after`,
+                );
+            }
+        }),
+    ),
+);
+
+test(
+    "stored-working persistence guard: sound cards and a raw invalid enum still reach the write; the degraded-working and errata restage refusals stay their own",
+    withIsolatedTransport((root) =>
+        withPinnedStateRoot(root, async () => {
+            const { planStateTool, context } =
+                await loadGuardedDispatcher(root);
+
+            // Stored `ready`: the same writers persist ready.
+            const idReady = "dlk-guard-control-ready";
+            writeCard(
+                root,
+                idReady,
+                orphanWorkingCard({
+                    status: "ready",
+                    history: seededHistory("ready"),
+                }),
+            );
+            let before = historySnapshot(root, idReady);
+            const savedReady = await dispatchJson(planStateTool, context, {
+                operation: "save_coordination_task",
+                task_id: idReady,
+                task_payload: JSON.stringify({
+                    owner_notes: ["plain save on stored ready"],
+                }),
+            });
+            assert.equal(savedReady.created, false);
+            assert.equal(savedReady.task.status, "ready");
+            expectAppendedDestinationEvent(root, idReady, before, {
+                label: "stored ready / plain save",
+                event: "task_updated",
+                status: "ready",
+            });
+            before = historySnapshot(root, idReady);
+            await dispatchJson(planStateTool, context, {
+                operation: "update_coordination_task",
+                task_id: idReady,
+                task_payload: JSON.stringify({
+                    owner_notes: ["metadata on stored ready"],
+                }),
+            });
+            expectAppendedDestinationEvent(root, idReady, before, {
+                label: "stored ready / metadata update",
+                event: "task_metadata_updated",
+                status: "ready",
+            });
+            before = historySnapshot(root, idReady);
+            await dispatchJson(planStateTool, context, {
+                operation: "ready_coordination_task",
+                task_id: idReady,
+                task_payload: "{}",
+            });
+            expectAppendedDestinationEvent(root, idReady, before, {
+                label: "stored ready / ready writer",
+                event: "task_ready_updated",
+                status: "ready",
+            });
+
+            // Sound claimed `working` owned by the actor: non-lifecycle
+            // writes persist working.
+            const idWorking = "dlk-guard-control-working";
+            writeCard(
+                root,
+                idWorking,
+                orphanWorkingCard({
+                    active_session_alias: GUARD_ACTOR,
+                    claimed_at: "2026-11-16T00:00:00Z",
+                    session_aliases: [GUARD_ACTOR],
+                }),
+            );
+            before = historySnapshot(root, idWorking);
+            const savedWorking = await dispatchJson(
+                planStateTool,
+                context,
+                {
+                    operation: "save_coordination_task",
+                    task_id: idWorking,
+                    task_payload: JSON.stringify({
+                        owner_notes: ["plain save on claimed working"],
+                    }),
+                },
+            );
+            assert.equal(savedWorking.task.status, "working");
+            expectAppendedDestinationEvent(root, idWorking, before, {
+                label: "claimed working / plain save",
+                event: "task_updated",
+                status: "working",
+            });
+            before = historySnapshot(root, idWorking);
+            await dispatchJson(planStateTool, context, {
+                operation: "update_coordination_task",
+                task_id: idWorking,
+                task_payload: JSON.stringify({
+                    owner_notes: ["metadata on claimed working"],
+                }),
+            });
+            expectAppendedDestinationEvent(root, idWorking, before, {
+                label: "claimed working / metadata update",
+                event: "task_metadata_updated",
+                status: "working",
+            });
+
+            // Raw invalid enum on a research card: no valid stored status,
+            // so the guard is silent and the degraded-core repair lands.
+            const idDegraded = "dlk-guard-control-degraded";
+            writeCard(root, idDegraded, {
+                task_type: "research",
+                coordination_mode: "",
+                primary_lane: "",
+                status: "bogus-status",
+                ...RESEARCH_CONTRACT_FIXTURE,
+                ...ORPHAN_DOR,
+                history: seededHistory("ready"),
+            });
+            const degradedHistory = historySnapshot(root, idDegraded);
+            const repaired = await repairViaDispatcher(
+                planStateTool,
+                context,
+                idDegraded,
+                {
+                    coordination_mode: "short",
+                    primary_lane: "research",
+                    status: "ready",
+                    f3_design_readiness: {
+                        ownership_hazards: [],
+                        design_digest: fixtureDesignDigest(idDegraded, {
+                            ...ORPHAN_DOR,
+                            task_type: "research",
+                            primary_lane: "research",
+                        }),
+                    },
+                },
+            );
+            assert.equal(repaired.task.status, "ready");
+            expectAppendedDestinationEvent(root, idDegraded, degradedHistory, {
+                label: "raw invalid enum / degraded-core repair",
+                event: "task_repaired",
+                status: "ready",
+            });
+
+            // Independently refused by their own pre-existing guards: the
+            // new guard is not what stops them.
+            const idDegradedWorking = "dlk-guard-independent-degraded";
+            writeCard(root, idDegradedWorking, orphanWorkingCard({ title: "" }));
+            const degradedRefusal = await expectAtomicRefusal(
+                root,
+                idDegradedWorking,
+                () =>
+                    repairViaDispatcher(planStateTool, context, idDegradedWorking, {
+                        title: "restored title",
+                    }),
+                /is currently working \(a verdict\/execution status\); degraded-card repair never restores a pre-execution status/,
+                "independently degraded working / repair",
+            );
+            assert.doesNotMatch(degradedRefusal.message, GUARD_REFUSAL);
+
+            const idErrata = "errata-dlk-guard-independent-restage";
+            writeCard(root, idErrata, orphanWorkingCard());
+            const restageRefusal = await expectAtomicRefusal(
+                root,
+                idErrata,
+                () =>
+                    restageViaDispatcher(planStateTool, context, {
+                        task_id: idErrata,
+                        staged_path: FIXTURE_STAGED_PATH,
+                    }),
+                /is working and cannot be staged for release inject-errata/,
+                "stored working errata / restage",
+            );
+            assert.doesNotMatch(restageRefusal.message, GUARD_REFUSAL);
+            assert.equal(readRawCard(root, idErrata).status, "working");
+        }),
+    ),
+);
+
+// The recurrence merge consults the Go dedup bridge. Skip (loudly) when no
+// binary resolves, the release-wrapper tests' precedent.
+function resolveRecurrenceBridgeBinary() {
+    const fromEnv = (process.env.VH_AGENT_HARNESS_BIN || "").trim();
+    if (fromEnv) {
+        return fromEnv;
+    }
+    const built = path.join(REPO_ROOT, "bin", "vh-agent-harness");
+    try {
+        fs.accessSync(built, fs.constants.X_OK);
+        return built;
+    } catch (_err) {
+        // Not built here: fall through to PATH.
+    }
+    for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+        if (!dir) {
+            continue;
+        }
+        try {
+            fs.accessSync(path.join(dir, "vh-agent-harness"), fs.constants.X_OK);
+            return path.join(dir, "vh-agent-harness");
+        } catch (_err) {
+            // Keep searching.
+        }
+    }
+    return null;
+}
+const RECURRENCE_BRIDGE = resolveRecurrenceBridgeBinary();
+const RECURRENCE_SKIP = RECURRENCE_BRIDGE
+    ? false
+    : "no vh-agent-harness binary resolves for the recurrence dedup bridge (build it or set VH_AGENT_HARNESS_BIN)";
+
+const recurrenceBlock = (recurrenceId, count) => ({
+    recurrence_id: recurrenceId,
+    symptom_class_id: "recurrence.v1/stored-working-guard",
+    recurrence_count: count,
+    last_acknowledged_count: 0,
+});
+
+test(
+    "stored-working persistence guard: a recurrence merge into a sound canonical keeps its claim; an orphan canonical refuses after the merge was attempted",
+    { skip: RECURRENCE_SKIP },
+    withIsolatedTransport((root) =>
+        withPinnedStateRoot(root, async () => {
+            const previousBridge = process.env.VH_AGENT_HARNESS_BIN;
+            process.env.VH_AGENT_HARNESS_BIN = RECURRENCE_BRIDGE;
+            try {
+                const { planStateTool, context } =
+                    await loadGuardedDispatcher(root);
+                const claimOf = (id) => {
+                    const raw = readRawCard(root, id);
+                    return {
+                        active_session_alias: raw.active_session_alias,
+                        claimed_at: raw.claimed_at,
+                        session_aliases: raw.session_aliases,
+                    };
+                };
+
+                // Sound canonical (claimed working): the merge lands on
+                // working with the claim untouched.
+                const idSound = "dlk-guard-rec-sound";
+                const soundClaim = {
+                    active_session_alias: "owner-a",
+                    claimed_at: "2026-11-16T00:00:00Z",
+                    session_aliases: ["owner-a"],
+                };
+                writeCard(
+                    root,
+                    idSound,
+                    orphanWorkingCard({
+                        ...soundClaim,
+                        recurrence: recurrenceBlock("R-dlk-guard-sound", 1),
+                    }),
+                );
+                const soundHistory = historySnapshot(root, idSound);
+                const incomingSound = "dlk-guard-rec-incoming-sound";
+                const merged = await dispatchJson(planStateTool, context, {
+                    operation: "save_coordination_task",
+                    task_payload: JSON.stringify({
+                        task_id: incomingSound,
+                        title: "guard recurrence repeat",
+                        recurrence: recurrenceBlock("R-dlk-guard-sound", 1),
+                    }),
+                });
+                assert.equal(merged.created, false);
+                assert.equal(merged.merged_into, idSound);
+                assert.equal(merged.task.status, "working");
+                assert.equal(readRawCard(root, idSound).status, "working");
+                assert.equal(
+                    readRawCard(root, idSound).recurrence.recurrence_count,
+                    2,
+                    "the merge must bump the canonical count",
+                );
+                assert.deepEqual(claimOf(idSound), soundClaim);
+                expectAppendedDestinationEvent(root, idSound, soundHistory, {
+                    label: "sound canonical / recurrence merge",
+                    event: "recurrence_merged",
+                    status: "working",
+                });
+                assert.equal(
+                    cardExists(root, incomingSound),
+                    false,
+                    "a merge spawns no card for the incoming id",
+                );
+
+                // Orphan canonical through the dispatcher: refused atomically.
+                const idOrphan = "dlk-guard-rec-orphan";
+                writeCard(
+                    root,
+                    idOrphan,
+                    orphanWorkingCard({
+                        recurrence: recurrenceBlock("R-dlk-guard-orphan", 1),
+                    }),
+                );
+                const incomingOrphan = "dlk-guard-rec-incoming-orphan";
+                await expectGuardRefusal(
+                    root,
+                    idOrphan,
+                    () =>
+                        planStateTool.execute(
+                            {
+                                operation: "save_coordination_task",
+                                task_payload: JSON.stringify({
+                                    task_id: incomingOrphan,
+                                    title: "guard recurrence repeat",
+                                    recurrence: recurrenceBlock(
+                                        "R-dlk-guard-orphan",
+                                        1,
+                                    ),
+                                }),
+                            },
+                            context,
+                        ),
+                    "orphan canonical / recurrence merge",
+                );
+                assert.equal(readRawCard(root, idOrphan).status, "working");
+                assert.equal(
+                    cardExists(root, incomingOrphan),
+                    false,
+                    "a refused merge spawns no fallback card for the incoming id",
+                );
+
+                // The merge really was attempted: the producer's own
+                // after-decision / before-lock seam fired with the orphan as
+                // canonical, and the locked write still refused.
+                const idOrphanDirect = "dlk-guard-rec-orphan-direct";
+                writeCard(
+                    root,
+                    idOrphanDirect,
+                    orphanWorkingCard({
+                        recurrence: recurrenceBlock(
+                            "R-dlk-guard-orphan-direct",
+                            1,
+                        ),
+                    }),
+                );
+                const directTextBefore = cardFileText(root, idOrphanDirect);
+                const directHistoryBefore = historySnapshot(root, idOrphanDirect);
+                const incomingDirect = "dlk-guard-rec-incoming-direct";
+                const sandboxStateLib = await import(
+                    pathToFileURL(
+                        path.join(root, GUARD_SANDBOX, "scripts", "state-lib.js"),
+                    ).href
+                );
+                let interleave = null;
+                assert.throws(
+                    () =>
+                        sandboxStateLib.saveCoordinationTask(
+                            SESSION_ID,
+                            {
+                                task_id: incomingDirect,
+                                title: "guard recurrence repeat",
+                                recurrence: recurrenceBlock(
+                                    "R-dlk-guard-orphan-direct",
+                                    1,
+                                ),
+                            },
+                            {
+                                _testPreLockInterleave: (info) => {
+                                    interleave = info;
+                                },
+                            },
+                        ),
+                    (err) =>
+                        err instanceof Error && GUARD_REFUSAL.test(err.message),
+                    "the producer call on an orphan canonical must refuse with the guard",
+                );
+                assert.deepEqual(
+                    interleave,
+                    {
+                        canonical_task_id: idOrphanDirect,
+                        requested_task_id: incomingDirect,
+                    },
+                    "the dedup decision must have selected the orphan canonical before the refusal",
+                );
+                assert.equal(
+                    cardFileText(root, idOrphanDirect),
+                    directTextBefore,
+                    "the refused merge must leave zero card bytes changed",
+                );
+                assert.deepEqual(
+                    historySnapshot(root, idOrphanDirect),
+                    directHistoryBefore,
+                    "the refused merge must append no history event",
+                );
+                assert.equal(cardExists(root, incomingDirect), false);
+            } finally {
+                if (previousBridge === undefined) {
+                    delete process.env.VH_AGENT_HARNESS_BIN;
+                } else {
+                    process.env.VH_AGENT_HARNESS_BIN = previousBridge;
+                }
+            }
+        }),
+    ),
+);
+
+test(
+    "stored-working persistence guard: /resume-task is the recovery — a valid orphan activation yields a usable claimed working card; F3, pause and contract prerequisites keep refusing; a forced takeover re-claims",
+    withIsolatedTransport((root) =>
+        withPinnedStateRoot(root, async () => {
+            const { planStateTool, context } =
+                await loadGuardedDispatcher(root);
+            const activate = (id, forceTakeover = false) =>
+                planStateTool.execute(
+                    {
+                        operation: "activate_coordination_task",
+                        task_id: id,
+                        force_takeover: forceTakeover,
+                    },
+                    context,
+                );
+
+            // Valid orphan: F3 envelope bound to the current design digest.
+            const idValid = "dlk-guard-activate-valid";
+            const validCard = orphanWorkingCard();
+            writeCard(
+                root,
+                idValid,
+                orphanWorkingCard({
+                    f3_design_readiness: {
+                        ownership_hazards: [],
+                        design_digest: fixtureDesignDigest(idValid, validCard),
+                    },
+                }),
+            );
+            const validHistory = historySnapshot(root, idValid);
+            const activated = await dispatchJson(planStateTool, context, {
+                operation: "activate_coordination_task",
+                task_id: idValid,
+            });
+            assert.equal(activated.took_over, false);
+            assert.equal(activated.task.status, "working");
+            const rawValid = readRawCard(root, idValid);
+            assert.equal(rawValid.status, "working");
+            assert.equal(rawValid.active_session_alias, GUARD_ACTOR);
+            assert.ok(rawValid.claimed_at, "activation stamps claimed_at");
+            assert.deepEqual(rawValid.session_aliases, [GUARD_ACTOR]);
+            expectAppendedDestinationEvent(root, idValid, validHistory, {
+                label: "valid orphan / activation",
+                event: "task_resumed",
+                status: "working",
+            });
+            // The claim is usable: the owner's writers persist working.
+            let before = historySnapshot(root, idValid);
+            await dispatchJson(planStateTool, context, {
+                operation: "update_coordination_task",
+                task_id: idValid,
+                task_payload: JSON.stringify({ owner_notes: ["claimed"] }),
+            });
+            expectAppendedDestinationEvent(root, idValid, before, {
+                label: "activated card / metadata update",
+                event: "task_metadata_updated",
+                status: "working",
+            });
+            before = historySnapshot(root, idValid);
+            await dispatchJson(planStateTool, context, {
+                operation: "save_coordination_task",
+                task_id: idValid,
+                task_payload: JSON.stringify({ owner_notes: ["claimed"] }),
+            });
+            expectAppendedDestinationEvent(root, idValid, before, {
+                label: "activated card / plain save",
+                event: "task_updated",
+                status: "working",
+            });
+
+            // Missing F3 envelope: still refused.
+            const idNoF3 = "dlk-guard-activate-no-f3";
+            writeCard(root, idNoF3, orphanWorkingCard());
+            await expectAtomicRefusal(
+                root,
+                idNoF3,
+                () => activate(idNoF3),
+                /F3 dispatch backstop refused ready -> working/,
+                "missing F3 envelope / activation",
+            );
+            assert.equal(readRawCard(root, idNoF3).status, "working");
+
+            // Research orphan with an incomplete contract: still refused,
+            // so this shape needs operator recovery (the guard refuses the
+            // /task-repair the activation diagnostic recommends).
+            const idResearch = "dlk-guard-activate-research";
+            const researchCard = {
+                ...orphanWorkingCard(),
+                task_type: "research",
+                primary_lane: "research",
+                research_question: "",
+                source_policy: null,
+                desired_artifact_type: null,
+                target_artifact_path: null,
+            };
+            writeCard(
+                root,
+                idResearch,
+                orphanWorkingCard({
+                    ...researchCard,
+                    f3_design_readiness: {
+                        ownership_hazards: [],
+                        design_digest: fixtureDesignDigest(idResearch, researchCard),
+                    },
+                }),
+            );
+            await expectAtomicRefusal(
+                root,
+                idResearch,
+                () => activate(idResearch),
+                /is missing research contract fields/,
+                "incomplete research contract / activation",
+            );
+            assert.equal(readRawCard(root, idResearch).status, "working");
+
+            // Pause engaged: refused. Disengaged: the same card activates.
+            const pause = await import(
+                pathToFileURL(
+                    path.join(root, GUARD_SANDBOX, "scripts", "pause-new-work.js"),
+                ).href
+            );
+            const idPaused = "dlk-guard-activate-paused";
+            const pausedCard = orphanWorkingCard();
+            writeCard(
+                root,
+                idPaused,
+                orphanWorkingCard({
+                    f3_design_readiness: {
+                        ownership_hazards: [],
+                        design_digest: fixtureDesignDigest(idPaused, pausedCard),
+                    },
+                }),
+            );
+            assert.ok(
+                pause.sentinelPath().startsWith(root + path.sep),
+                "the sandbox pause sentinel must stay inside the isolated root",
+            );
+            pause.engage("stored-working guard arm");
+            try {
+                await expectAtomicRefusal(
+                    root,
+                    idPaused,
+                    () => activate(idPaused),
+                    /Pause on new work is ENGAGED/,
+                    "pause engaged / activation",
+                );
+            } finally {
+                pause.disengage();
+            }
+            const pausedHistory = historySnapshot(root, idPaused);
+            const afterPause = await dispatchJson(planStateTool, context, {
+                operation: "activate_coordination_task",
+                task_id: idPaused,
+            });
+            assert.equal(afterPause.task.status, "working");
+            expectAppendedDestinationEvent(root, idPaused, pausedHistory, {
+                label: "pause disengaged / activation",
+                event: "task_resumed",
+                status: "working",
+            });
+
+            // Forced takeover of a sound working card: working kept, new
+            // claim, takeover event.
+            const idTakeover = "dlk-guard-takeover";
+            const takeoverClaim = {
+                active_session_alias: "owner-a",
+                claimed_at: "2026-11-16T00:00:00Z",
+                session_aliases: ["owner-a"],
+            };
+            writeCard(root, idTakeover, orphanWorkingCard(takeoverClaim));
+            const takeoverHistory = historySnapshot(root, idTakeover);
+            await expectAtomicRefusal(
+                root,
+                idTakeover,
+                () => activate(idTakeover),
+                /is already active in session owner-a/,
+                "takeover without force / activation",
+            );
+            const taken = await dispatchJson(planStateTool, context, {
+                operation: "activate_coordination_task",
+                task_id: idTakeover,
+                force_takeover: true,
+            });
+            assert.equal(taken.took_over, true);
+            assert.equal(taken.previous_active_session_alias, "owner-a");
+            const rawTaken = readRawCard(root, idTakeover);
+            assert.equal(rawTaken.status, "working");
+            assert.equal(rawTaken.active_session_alias, GUARD_ACTOR);
+            assert.notEqual(rawTaken.claimed_at, takeoverClaim.claimed_at);
+            assert.deepEqual(rawTaken.session_aliases, ["owner-a", GUARD_ACTOR]);
+            expectAppendedDestinationEvent(root, idTakeover, takeoverHistory, {
+                label: "forced takeover / activation",
+                event: "task_taken_over",
+                status: "working",
+            });
+        }),
+    ),
+);
+
+test(
+    "stored-working persistence guard: the read recovers a single-alias owner and projects zero- or multi-alias orphans ready — task_reclaimed has no public path",
+    withIsolatedTransport((root) =>
+        withPinnedStateRoot(root, async () => {
+            const { planStateTool, context } =
+                await loadGuardedDispatcher(root);
+            const shapes = [
+                {
+                    label: "zero aliases",
+                    id: "dlk-guard-alias-0",
+                    aliases: [],
+                    status: "ready",
+                    owner: null,
+                    event: "task_resumed",
+                    force: false,
+                },
+                {
+                    label: "one alias",
+                    id: "dlk-guard-alias-1",
+                    aliases: ["owner-a"],
+                    status: "working",
+                    owner: "owner-a",
+                    event: "task_taken_over",
+                    force: true,
+                },
+                {
+                    label: "several aliases",
+                    id: "dlk-guard-alias-2",
+                    aliases: ["owner-a", "owner-b"],
+                    status: "ready",
+                    owner: null,
+                    event: "task_resumed",
+                    force: false,
+                },
+            ];
+            for (const shape of shapes) {
+                const card = orphanWorkingCard({
+                    session_aliases: shape.aliases,
+                });
+                writeCard(
+                    root,
+                    shape.id,
+                    orphanWorkingCard({
+                        session_aliases: shape.aliases,
+                        f3_design_readiness: {
+                            ownership_hazards: [],
+                            design_digest: fixtureDesignDigest(shape.id, card),
+                        },
+                    }),
+                );
+                const projected = await dispatchJson(planStateTool, context, {
+                    operation: "read_coordination_task",
+                    task_id: shape.id,
+                });
+                assert.equal(readRawCard(root, shape.id).status, "working");
+                assert.equal(projected.degraded, false);
+                assert.equal(
+                    projected.task.status,
+                    shape.status,
+                    `${shape.label}: projection`,
+                );
+                assert.equal(
+                    projected.task.active_session_alias,
+                    shape.owner,
+                    `${shape.label}: projected owner`,
+                );
+                if (shape.owner === null) {
+                    assert.equal(
+                        projected.task.claimed_at,
+                        null,
+                        `${shape.label}: the projection carries no claim`,
+                    );
+                } else {
+                    assert.equal(
+                        projected.task.claimed_at,
+                        "2026-11-16T00:00:00Z",
+                        `${shape.label}: claimed_at recovered from the stored updated_at`,
+                    );
+                    await expectAtomicRefusal(
+                        root,
+                        shape.id,
+                        () =>
+                            planStateTool.execute(
+                                {
+                                    operation: "activate_coordination_task",
+                                    task_id: shape.id,
+                                    force_takeover: false,
+                                },
+                                context,
+                            ),
+                        /is already active in session owner-a/,
+                        `${shape.label} / activation without force`,
+                    );
+                }
+                const historyBefore = historySnapshot(root, shape.id);
+                const activatedShape = await dispatchJson(
+                    planStateTool,
+                    context,
+                    {
+                        operation: "activate_coordination_task",
+                        task_id: shape.id,
+                        force_takeover: shape.force,
+                    },
+                );
+                assert.equal(activatedShape.task.status, "working");
+                expectAppendedDestinationEvent(
+                    root,
+                    shape.id,
+                    historyBefore,
+                    {
+                        label: `${shape.label} / activation`,
+                        event: shape.event,
+                        status: "working",
+                    },
+                );
+                assert.equal(
+                    readRawCard(root, shape.id).history.some(
+                        (entry) => entry.event === "task_reclaimed",
+                    ),
+                    false,
+                    `${shape.label}: task_reclaimed is never reached`,
+                );
+            }
+        }),
+    ),
+);
