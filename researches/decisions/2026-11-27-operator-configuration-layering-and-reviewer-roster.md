@@ -280,7 +280,7 @@ Phase Overview:
      1. Gate G2 (named-ID runtime canary) is proven and accepted.
      2. The handoff engineering budget is reconciled.
    - If either condition fails, fleet delivery is **deferred**.
-4. **Budget Integrity Rule:** [Superseded on 2026-11-28; see Section 19.2] Engineering handoff budgets must be met by **reducing functional scope**, never by re-labeling or relabeling uncompleted work.
+4. **Budget Integrity Rule:** [Principle stands; three-handoff count treated as waived on 2026-11-28 pending operator confirmation; see Section 19.2] Engineering handoff budgets must be met by **reducing functional scope**, never by re-labeling or relabeling uncompleted work.
 
 ---
 
@@ -336,14 +336,19 @@ The following items are identified for remediation in Phase H2 or the next docum
 
 ## 19. Amendments (2026-11-28)
 
-This section gathers the amendments ratified following the landing of Handoff H1 (`b9c23b0`), the operator rulings on 2026-11-28, and the landing of Handoff H2 Core (`9dfe70f`). In accordance with preservation rules, original wording in earlier sections is kept and marked superseded; no `lean` architectural statuses are upgraded prematurely (Decision 7's runtime acceptance remains outstanding until the canary; Decision 9 remains `lean`).
+This section gathers amendments and working-basis updates following the landing of Handoff H1 (`b9c23b0`) `[re-derived]`, the operator's instruction on 2026-11-28, and the landing of Handoff H2 Core (`9dfe70f`) `[re-derived]`. It explicitly distinguishes three categories of material:
+- **Direct operator instruction:** The verbatim instruction "there is auto gate, just do it" `[re-derived]`, and the Docker auto-gate ruling it contains (the repository's auto gate handles permission prompts for the canary's container commands).
+- **Coordinator's reading (working basis):** The coordinator's reading of that instruction, open to explicit operator confirmation or rejection (the amended Gate G2 text retained as the working basis; the five-slice delivery order; the waiver of the three-handoff count constraint).
+- **Landed facts:** Records of implemented semantics, file lists, and anchor clarifications grounded in landed commits (`b9c23b0`, `9dfe70f`) `[re-derived]`.
 
-### 19.1 Gate G2: Amended Text & Operator Acceptance
-On 2026-11-28, the operator accepted the amended Gate G2 formulation proposed by the architectural debate ("just do it", recorded in checkpoint `2026-11-28T14-10-10-operator-rulings-h2.md`).
+In accordance with preservation rules, original wording in earlier sections is kept and marked superseded or updated as working basis; no `lean` architectural statuses are upgraded prematurely (Decision 7's runtime acceptance remains outstanding until the canary; Decision 9 remains `lean`).
 
-- **Original Gate G2 Text (Section 16.2, superseded on 2026-11-28):**
+### 19.1 Gate G2: Amended Text & Working Basis
+On 2026-11-28, the operator's instruction was, verbatim, "there is auto gate, just do it" (recorded in checkpoint `2026-11-28T14-10-10-operator-rulings-h2.md`), given in reply to a coordinator message that proposed the amended gate text and a slice order. The direct operator ruling is that the repo's auto gate handles permission prompts for the canary's Docker commands. Acceptance of the amended Gate G2 text proposed by the architectural debate is the coordinator's reading of that instruction, not words the operator used; it remains open to explicit operator confirmation or rejection. The amended text is retained as the working basis:
+
+- **Original Gate G2 Text (Section 16.2, superseded as working basis on 2026-11-28):**
   > "H2 must implement the named-ID runtime canary: dispatching two project-named reviewer agents sharing a common suffix under OpenCode 1.19.6. Requirement: The canary must demonstrate successful parallel dispatch, correct prompt absorption, and independent finding attribution without collision."
-- **Amended Gate G2 Text (Accepted Verbatim):**
+- **Amended Gate G2 Text (Working Basis):**
   > "On verified OpenCode v1.19.6, a rendered fixture using a scripted model must complete two same-suffix named-seat tasks, with overlapping execution and collision-free full-ID attribution. Cross-check prompt markers and actual seat models, including parent-model fallback, against runtime exports and mock requests; reject an unregistered seat. Retain revision-bound receipts labelled \"scripted model, real runtime\". Semantic prompt absorption, autonomous orchestration and review quality remain unproven."
 - **Limits of Scripted-Model Verification:**
   Under the scripted-model container canary, the following properties remain explicitly **not-demonstrable**:
@@ -354,9 +359,9 @@ On 2026-11-28, the operator accepted the amended Gate G2 formulation proposed by
   5. *Installed-binary identity* (unless an explicit installed-binary verification run is retained).
 
 ### 19.2 Handoff Budget & Slice Sequence
-On 2026-11-28, the operator waived the three-handoff count constraint ("there is auto gate, just do it"). The earlier budget statement in Section 16 ("Gate G3 requires the handoff engineering budget is reconciled") and the strict 3-handoff limit are **superseded**.
+On 2026-11-28, following the operator's verbatim instruction ("there is auto gate, just do it") in reply to the coordinator's proposed slice sequence and budget order, the waiver of the three-handoff count constraint is the coordinator's reading of that instruction, not words the operator used; it remains open to explicit operator confirmation or rejection. The earlier budget statement in Section 16 ("Gate G3 requires the handoff engineering budget is reconciled") and the strict 3-handoff limit are superseded as the working basis.
 
-The actual delivery sequence proceeds across five discrete slices:
+The actual delivery sequence proceeds across five discrete slices as the working basis:
 1. **H1 (Core Engine):** Landed in `b9c23b03a5c9477ee97eda7a843467fff6100afc` (`b9c23b0`) on 2026-11-27 `[re-derived]`. Implemented the core resolver, ownership classes, dynamic registration, and bootstrap ledger.
 2. **H2 Core (Consumers & Attribution):** Landed in `9dfe70f366d3d637a7bda55887521e7292c9fe82` (`9dfe70f`) on 2026-11-28 `[re-derived]`. Realigned orchestrator prompt and reference cascade loader, removed suffix-uniqueness gate, activated full-ID attribution, enabled live fallback with by-seat disclosure, and updated result-key formats.
 3. **H2 Diagnostics and Docs:** In flight `[reported]`. Updates `doctor` (provenance and drift classification), `guide`, examples, README, core documentation, decision record amendments, and checkpoint addenda.

@@ -305,6 +305,7 @@ Following the landing of Handoff H2 Core (`9dfe70f`), the status of the 12 open 
   2. *N10 Last-Segment Suffix Gate & Full-ID Attribution (§6.2):* The last-segment uniqueness gate was removed; attribution is strictly by full agent ID in validation notes, merge summaries, and leaf result keys.
   3. *Stale Artifact on Deselection (§6.4):* Deselecting `core/review-roster` resets a stale `compiled: true` artifact in `.opencode/config/effective-review-roster.json` to an uncompiled seed on the next `update`.
   4. *Update Error Handling (§6.9):* Silent degradation on invalid `review_roster.mode` and unreadable/malformed profiles is resolved; `update` fails closed with explicit error messages.
+  5. *Managed De-Registration Testing (§6.5):* Dedicated test coverage landed in H2 Core via `TestSeamRoster_DeregistersRemovedDeclaredSeat` in `internal/cli/roster_seam_test.go` `[re-derived]`.
 
 - **Remaining Open Post-H2 Core:**
   1. *Gate G2 Named-ID Canary (§6.1):* Live execution of two same-suffix declared seats under OpenCode 1.19.6 remains pending in the H2 Canary slice.
@@ -312,6 +313,8 @@ Following the landing of Handoff H2 Core (`9dfe70f`), the status of the 12 open 
   3. *Preview Header Wording (§6.6):* Clarification of preview header notes and inactive seat labeling.
   4. *Decision 8.3 Stages (§6.7):* User-level selectors (`~/.config/vh-agent-harness/agent-model/<id>`) and user defaults remain unimplemented.
   5. *Record Wording Alignment (§6.11):* Addressed in parallel by the 2026-11-28 amendments to `researches/decisions/2026-11-27-operator-configuration-layering-and-reviewer-roster.md`.
+  6. *User-Layer Model Literals in Committed Files (§6.8):* In flight in H2 Diagnostics and Docs (debate B1/B5 settled literals with `mode: repo-only` docs and `doctor` provenance inspection) `[reported]`.
+  7. *Release Note for Fallback (§6.12):* Owed to the release lane (recorded in decision record §19.11) and remains pending release publication `[reported]`.
 
 ### 11.3 H1 Receipt Digest Matching & Reachability Confirmation
 - **Digest Matching:** All 27 file receipt digests recorded in Section 4.2 were matched to the staged blobs by the commit gate before commit admission of `b9c23b0` `[reported]`.
