@@ -73,7 +73,7 @@ Handoff H1 implements the core review-roster compiler and resolver under `intern
    - Dynamic declared slots registering genuine subagents (`commit-reviewer-<slot>`).
    - Suffix fence enforcing unique last ID segments among active seats (e.g. rejecting two active seats ending in `-security`).
 2. **Dedicated Generated Artifact:** Emits `.opencode/config/effective-review-roster.json`, owned as `platform_managed`. Empty tiers without active leaves are omitted from serialization.
-3. **Dynamic Reviewer Registration:** Declared seats are registered in `opencode.jsonc` pointing at the shared managed leaf prompt (`.opencode/agents/commit-reviewer-a.md`), with delegate edges from `commit-reviewer`. No duplicate markdown files are written.
+3. **Dynamic Reviewer Registration:** [Superseded on 2026-12-02 by H2 Fixes `f9d1686`; see Addendum §12.1] Declared seats are registered in `opencode.jsonc` pointing at the shared managed leaf prompt (`.opencode/agents/commit-reviewer-a.md`), with delegate edges from `commit-reviewer`. No duplicate markdown files are written. *(Supersession note: H2 Fixes `f9d1686` derives a body-only copy `.opencode/config/commit-reviewer-leaf-prompt.md` from the live leaf prompt and points declared seats there so raw YAML frontmatter is not delivered; no per-slot agent markdown files are written.)*
 4. **Bootstrap Inventory Ledger Decisions:**
    - `core/review-roster` recorded as **default-out** in `internal/cli/bootstrap_inventory_test.go`.
    - `core/review-session-model-fallback` recorded as **default-in** in `internal/cli/bootstrap_inventory_test.go` and added to the frozen full recipe `templates/install/full-harness-profile.yml`.
@@ -308,7 +308,7 @@ Following the landing of Handoff H2 Core (`9dfe70f`), the status of the 12 open 
   5. *Managed De-Registration Testing (§6.5):* Dedicated test coverage landed in H2 Core via `TestSeamRoster_DeregistersRemovedDeclaredSeat` in `internal/cli/roster_seam_test.go` `[re-derived]`.
 
 - **Remaining Open Post-H2 Core:**
-  1. *Gate G2 Named-ID Canary (§6.1):* Live execution of two same-suffix declared seats under OpenCode 1.19.6 remains pending in the H2 Canary slice.
+  1. *Gate G2 Named-ID Canary (§6.1):* [Superseded on 2026-12-02; see Addendum §12.2] Live execution of two same-suffix declared seats under OpenCode 1.19.6 remains pending in the H2 Canary slice. *(Landed in `f395762` and extended in `f9d1686`; mechanics proven under label "scripted model, real runtime"; real-model items remain unproven.)*
   2. *Diagnostics Work (§6.10):* In flight; updating `doctor` (seat/model provenance and drift classification), `guide` instructions, examples, and README nits.
   3. *Preview Header Wording (§6.6):* Clarification of preview header notes and inactive seat labeling.
   4. *Decision 8.3 Stages (§6.7):* User-level selectors (`~/.config/vh-agent-harness/agent-model/<id>`) and user defaults remain unimplemented.
@@ -330,3 +330,50 @@ Following the landing of Handoff H2 Core (`9dfe70f`), the status of the 12 open 
 | Section 2.7 fail-closed validation statement corrected | Text amended in Section 2.7 and detailed in Section 11.1 | yes | `[re-derived]` |
 | Closed H1 obligations verified against H2 core commit | `git show --stat 9dfe70f` confirms changes to `commit-reviewer.md`, `tier_cascade.py`, `roster_config.go`, and tests | yes | `[re-derived]` |
 | H1 receipt digests matched staged blobs | Commit gate verification run for `b9c23b0` | yes | `[reported]` (gate receipt) |
+
+---
+
+## 12. Addendum (2026-12-02)
+
+- **Date:** 2026-12-02
+- **Session:** `config-minimal` · **Workstream:** `config-layering`
+- **Context:** Post-landing of H2 Diagnostics (`9d07550`), H2 Canary (`f395762`), and H2 Fixes (`f9d1686`); full closeout recorded in `docs/checkpoints/2026-12-02-h2-landed.md`.
+- **Runtime evidence label:** Every runtime claim below is **scripted model, real runtime** (real OpenCode `v1.19.6` container, `--network none`, scripted mock `mock-llm-server.mjs`, zero paid model calls).
+
+### 12.1 Correction to Section 2.3 (Referenced Leaf Prompt File — Line 76)
+Section 2.3 (line 76) stated that declared seats in `opencode.jsonc` point at `.opencode/agents/commit-reviewer-a.md` directly. That wording is **marked superseded** on 2026-12-02:
+- The H2 canary (`f395762`) exposed that OpenCode delivers the raw file (including YAML frontmatter) for a `{file:}` prompt reference, whereas shipped agent files deliver the body only `[reported]`.
+- H2 Fixes (`f9d1686`) derives a single generated body-only copy at `.opencode/config/commit-reviewer-leaf-prompt.md` from the live leaf prompt and points declared seats there (never deleted automatically, including by `uninstall --force`) `[re-derived]`.
+
+### 12.2 Gate G2 Canary Landed & H1 Obligation Reconciliation (Supersedes Line 311)
+The Gate G2 canary landed in `f395762` (`test(review): add a scripted-model runtime roster canary`, 24/24 required checks in run `20261129T134145Z-2640682`) and was extended in `f9d1686` (`fix(review): give declared seats a body-only leaf prompt`, 31/31 required checks in final binding run `20261202T220013Z-1486984`, binary sha256 `fad01da0818e3b89aaa03abd70a5b14c75666f018a71c0eee7febb4396dd6a8f`, OpenCode `1.19.6`, zero paid calls) `[reported]`.
+
+**Mechanics proven (scripted model, real runtime, headless runs)** `[reported]`:
+- Full-ID dispatch of two same-suffix declared seats (`commit-reviewer-sec-audit`, `commit-reviewer-perf-audit`) with distinct child sessions;
+- Per-seat models, and the unresolved seat (`commit-reviewer-a`) running on the calling session's model rather than the configured default;
+- Prompt delivery without raw YAML frontmatter, byte-identical normalized system prompt across shipped and declared seats, and collision-free full-ID attribution;
+- Overlapping concurrent dispatch;
+- Unregistered seat refused independently by `doctor` and by the runtime (`Unknown agent type`);
+- Corrupted (membership-inconsistent) roster refused before any leaf dispatch (refusal text scripted);
+- Dormant retention of `.opencode/config/commit-reviewer-leaf-prompt.md` and refresh after re-declaration.
+
+**H1 obligations closed by H2 Canary (`f395762`) and H2 Diagnostics/Fixes (`9d07550`, `f9d1686`):**
+1. *Live declared-seat dispatch (§5 behavioral-closure crux #3, previously `inconclusive/skipped`):* Closed for runtime mechanics under **scripted model, real runtime** `[reported]`.
+2. *Gate G2 named-ID canary (§6.1, §11.2 line 311):* Landed in `f395762` and extended in `f9d1686`; mechanics proven under **scripted model, real runtime** `[reported]`.
+3. *Diagnostics, preview wording, user-layer provenance, and README/frontmatter fixes (§6.6, §6.8, §6.10):* Landed in `9d07550` and `f9d1686` `[reported]`.
+
+**Obligations still open:**
+1. *Real-model behaviors (NOT demonstrated by scripted-model canary):* a real model's refusal of a corrupted roster (`N2-label`), inherited-model disclosure in the orchestrator's own output (`N3`, Decision 7.2), semantic prompt absorption, autonomous orchestration, review quality, and TUI, resume, and server modes.
+2. *Operator confirmation of amended Gate G2:* the amended Gate G2 text (and handoff-count waiver) remain the coordinator's reading in the decision record (§19.1, §20.2), open to explicit operator confirmation or rejection.
+3. *Decision 8.3 user-level selectors / user default (§6.7):* remain unimplemented in the Go resolver.
+4. *Release note publication (§6.12):* owed to the release lane (decision record §19.11 and §20.3).
+
+### 12.3 Verification Table
+
+| Claim | Verifying command/output | Verified | Evidence Tier |
+|---|---|---|---|
+| `9d07550` (H2 diagnostics) reachable from `main` | `git merge-base --is-ancestor 9d075505176bf1ad2a0b2c6b4e44703e59c22bf6 main` → exit 0 | yes | `[re-derived]` |
+| `f395762` (H2 canary) reachable from `main` | `git merge-base --is-ancestor f3957620047a53fd267d64a32d0ffc744aaf864b main` → exit 0 | yes | `[re-derived]` |
+| `f9d1686` (H2 fixes) reachable from `main` | `git merge-base --is-ancestor f9d16869795e85b618eeffc2144f8ffae675fb16 main` → exit 0 | yes | `[re-derived]` |
+| Line 76 (`§2.3`) and line 311 (`§11.2`) marked superseded rather than deleted | Verified in place in this file | yes | `[re-derived]` |
+| Canary mechanics proven (31/31, run `20261202T220013Z-1486984`, **scripted model, real runtime**) | `tmp/agent-runs/config-minimal/receipts/h2-fixes-verification.md` | yes | `[reported]` |

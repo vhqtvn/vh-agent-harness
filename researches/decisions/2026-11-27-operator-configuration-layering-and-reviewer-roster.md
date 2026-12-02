@@ -370,8 +370,9 @@ The actual delivery sequence proceeds across five discrete slices as the working
 
 ### 19.3 Decision 2.2: Shared Leaf Prompt via Injected Agent Blocks
 Original Decision 2.2 stated that each declared seat compiles into a distinct agent declaration file (e.g., `.opencode/agents/commit-reviewer-<slot>.md`). That formulation is **superseded**:
-- Declared project-named reviewer seats share the managed leaf prompt (`.opencode/agents/commit-reviewer-a.md`).
-- Registration occurs via an injected agent block in `opencode.jsonc` per declared seat, specifying its name, description, model, and pointer to `commit-reviewer-a.md`.
+- *(Superseded on 2026-12-02 by H2 Fixes `f9d1686`; see Section 20.1)* Declared project-named reviewer seats share the managed leaf prompt (`.opencode/agents/commit-reviewer-a.md`).
+- *(Superseded on 2026-12-02 by H2 Fixes `f9d1686`; see Section 20.1)* Registration occurs via an injected agent block in `opencode.jsonc` per declared seat, specifying its name, description, model, and pointer to `commit-reviewer-a.md`.
+- **Current detail (2026-12-02):** Declared seats reference the generated body-only prompt `.opencode/config/commit-reviewer-leaf-prompt.md` (derived from the live leaf prompt with YAML frontmatter stripped), not `.opencode/agents/commit-reviewer-a.md` directly; see Section 20.1.
 - No per-slot agent markdown files are emitted on disk.
 
 ### 19.4 Decision 4.3: Fail-Closed `null` Rejection & Narrower Reset Target
@@ -415,6 +416,7 @@ H2 Core landed on 2026-11-28 in commit `9dfe70f366d3d637a7bda55887521e7292c9fe82
 - **Authority Note:** Decision 7's runtime acceptance remains outstanding until the Gate G2 canary executes; Decision 9 remains `lean`. Neither `lean` status is upgraded.
 
 ### 19.11 Release Notes Owed & Parked Quirks
+*(Extended on 2026-12-02 with H2 adopter-impact items; see Section 20.3.)*
 - **Release Notes Owed (for Release Lane):**
   1. *Fallback Capability Live:* Greenfield full installations carry `core/review-session-model-fallback`. It was inert in H1; post-H2 core, unresolved seats inherit the session model with explicit disclosure.
   2. *Result-Key Format:* Review results now key on full agent IDs (`tier1_commit-reviewer-b` rather than `tier1_b`). Lightweight picks retain the tier key while naming the full ID in `leaf`.
@@ -435,3 +437,46 @@ H2 Core landed on 2026-11-28 in commit `9dfe70f366d3d637a7bda55887521e7292c9fe82
 | H2 core touched 22 files with full-ID attribution and roster consumption | `git show --stat 9dfe70f` | yes | `[re-derived]` |
 | `README.agent.md` section anchor confirmed | `README.agent.md` section "Commit-reviewer panel: bounded-B roster (5 shipped seats)" | yes | `[re-derived]` |
 | Decision 7 and 9 statuses remain `lean` | Preserved in frontmatter and Section 0 | yes | `[re-derived]` |
+
+---
+
+## 20. Amendments (2026-12-02 — Handoff H2 Landed)
+
+This section records the completion of Handoff H2 across four landed commits on `main` (`9dfe70f`, `9d07550`, `f395762`, `f9d1686`) `[re-derived]`, updates Decision 2.2's prompt-reference detail, summarizes Gate G2 status, and appends H2 adopter-impact release notes. Earlier text is preserved; **no architectural `lean` status is upgraded** (Decisions 7 and 9 remain `lean`).
+
+### 20.1 Decision 2.2 Detail: Generated Body-Only Leaf Prompt (Supersedes §19.3 Direct Pointer)
+The H2 canary exposed that OpenCode loads a shipped agent file from its body only, whereas `{file:...}` prompt substitution in a JSONC agent block injects the raw file including YAML frontmatter `[reported]`. In H2 Fixes (`f9d1686`) `[re-derived]`:
+- Declared reviewer seats in `opencode.jsonc` reference the generated body-only prompt `.opencode/config/commit-reviewer-leaf-prompt.md` — derived from the live leaf prompt (`.opencode/agents/commit-reviewer-a.md`, honoring preserved consumer edits) with its YAML frontmatter removed — **not** `.opencode/agents/commit-reviewer-a.md` directly.
+- The generated copy is **never deleted automatically** (not by `update` when no seat is declared, and not by `uninstall` even with `--force`): dormant retention preserves the file and carries its origin-hash record forward, re-declaration refreshes it from the live leaf prompt, and manual removal remains the operator's action once no preserved config references it `[reported]`.
+- The earlier wording in Section 19.3 naming `.opencode/agents/commit-reviewer-a.md` as the direct target of declared agent blocks is marked superseded on 2026-12-02.
+
+### 20.2 Landed Status of Handoff H2 & Gate G2 Status
+All four H2 slices are landed and verified reachable on `main` (`git merge-base --is-ancestor <sha> main`, exit 0) `[re-derived]`; full durable receipts and verbatim `behavioral-closure` fences are recorded in `docs/checkpoints/2026-12-02-h2-landed.md`:
+1. **H2 Core (`9dfe70f`, `9dfe70f366d3d637a7bda55887521e7292c9fe82`):** `feat(review): consume compiled rosters with full-ID attribution` (22 files, +3575/−674) `[re-derived]`.
+2. **H2 Diagnostics (`9d07550`, `9d075505176bf1ad2a0b2c6b4e44703e59c22bf6`):** `feat(review): explain roster state in doctor and guide` (26 files, +11529/−190) `[re-derived]`.
+3. **H2 Canary (`f395762`, `f3957620047a53fd267d64a32d0ffc744aaf864b`):** `test(review): add a scripted-model runtime roster canary` (6 files, +2984/−16) `[re-derived]`.
+4. **H2 Fixes (`f9d1686`, `f9d16869795e85b618eeffc2144f8ffae675fb16`):** `fix(review): give declared seats a body-only leaf prompt` (33 files, +8525/−645) `[re-derived]`.
+
+**Gate G2 status (evidence label: scripted model, real runtime)** `[reported]`:
+- **Binding run for final tree:** `20261202T220013Z-1486984` (`make test-e2e-review-roster`, OpenCode `v1.19.6`, binary sha256 `fad01da0818e3b89aaa03abd70a5b14c75666f018a71c0eee7febb4396dd6a8f`, image `sha256:8bebc9fc887703e0d0da20c253795ad1e7a77e0060a1138a87e8ace423e1036d`, zero paid model calls) — **31/31 required checks proven** (**scripted model, real runtime**).
+- **Mechanics proven (scripted model, real runtime, headless runs):** full-ID dispatch of two same-suffix declared seats; per-seat models; the unresolved seat running on the calling session's model rather than the configured default; prompt delivery without raw YAML frontmatter and non-colliding attribution; overlapping dispatch; an unregistered seat refused independently by `doctor` and by the runtime; a corrupted roster refused before any leaf dispatch; dormant retention of `.opencode/config/commit-reviewer-leaf-prompt.md` and refresh after re-declaration.
+- **NOT demonstrated (remain unproven):** a real model's refusal (`N2-label`), inherited-model disclosure in the orchestrator's own output (`N3`, Decision 7.2), semantic prompt absorption, autonomous orchestration, review quality, and TUI, resume, and server modes.
+- **Authority & status preservation:** The amended Gate G2 text (Section 19.1) — and the waiver of the three-handoff count (Section 19.2) — remain the **coordinator's reading** of the operator's 2026-11-28 instruction, open to explicit operator confirmation or rejection. Neither Decision 7 nor Decision 9 is upgraded from `lean`.
+
+### 20.3 Release Notes Owed — Adopter Impact Additions (Extends §19.11)
+For installs that never opted into `core/review-roster`, rendering is unchanged (no compiled artifact and no generated leaf prompt). The following adopter-visible changes from H2 are owed to the release notes alongside Section 19.11 items 1–4:
+5. *Non-Regular Entry Refusals on Every Managed Path (`f9d1686`):* `accept-platform` refuses non-regular entries (symlinks, directories, FIFOs, sockets) in every form (named path, `--all`, `--stale-only`, `--dry-run`) and writes with `O_NOFOLLOW` where supported. `update` and `install` refuse non-regular destinations before any write (`update --dry-run` previews the refusal).
+6. *Symlinked-Parent Refusal (`f9d1686`):* `update` and `install` refuse before any write when a staged path's parent directory below the target root is a symbolic link.
+7. *Stat-First Drift Reads & Strict Profile Inspection (`f9d1686`):* Reporting drift readers (`diff`, `preflight`'s drift check, cohort sweep, `doctor`'s `managed-drift`, and `accept-platform --all --stale-only`'s enumeration) inspect managed entries stat-first and report symlinks/non-regular entries instead of following them. `.vh-agent-harness/vh-harness-profile.yml` is inspected before open on strict paths (`update`, `update --dry-run`, `doctor`, `diff`, `accept-platform`) and refused if non-regular.
+8. *Uninstall Retention of Generated Leaf Prompt (`f9d1686`):* `uninstall` retains `.opencode/config/commit-reviewer-leaf-prompt.md` (active or dormant, with or without `--force`) and prints a note explaining why and how to remove it by hand.
+9. *Confirmed Carry-Forwards from §19.11 (`9dfe70f`):* Result keys in review output use full agent IDs (`tier1_b` → `tier1_commit-reviewer-b`), and unreadable or malformed profiles fail `update` closed instead of degrading silently.
+
+### 20.4 Verification Table
+
+| Claim | Verifying command/output | Verified | Evidence Tier |
+|---|---|---|---|
+| All four H2 commits (`9dfe70f`, `9d07550`, `f395762`, `f9d1686`) reachable on `main` | `git merge-base --is-ancestor <sha> main` → exit 0 for all four | yes | `[re-derived]` |
+| Diffstats of all four commits (22 / 26 / 6 / 33 files) | `git show --stat --format=%H%n%s` for each commit | yes | `[re-derived]` |
+| Decision 2.2 now targets `.opencode/config/commit-reviewer-leaf-prompt.md` | `git show f9d1686 -- README.agent.md` + `docs/checkpoints/2026-12-02-h2-landed.md` | yes | `[re-derived]` |
+| Gate G2 binding run `20261202T220013Z-1486984` 31/31 (**scripted model, real runtime**) | `tmp/agent-runs/config-minimal/receipts/h2-fixes-verification.md` | yes | `[reported]` |
+| Decisions 7 and 9 remain `lean`; amended Gate G2 stays coordinator reading | Frontmatter, Section 0, Section 19.1, Section 20.2 preserved without upgrade | yes | `[re-derived]` |
