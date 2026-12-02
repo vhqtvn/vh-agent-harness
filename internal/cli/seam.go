@@ -32,7 +32,9 @@ import (
 // verbs stay thin:
 //
 //   - the embedded corpus (CoreFS) exposed as an fs.FS via fs.Sub;
-//   - the S2 ownership classifier built from corpus.CoreOwnershipDefaults;
+//   - the S2 ownership classifier resolved from the render's ONE ownership
+//     map (seamOwnershipDefaults: the corpus walk, the active overlays'
+//     paths, the generated paths this render stages);
 //   - a single seamApply helper that renders into an out-of-tree staging dir and
 //     runs substrate.Apply (classify -> plan per-class -> execute -> write lineage).
 //
@@ -169,7 +171,22 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 	// project_slug come from the caller and are never overwritten. On a
 	// bootstrap (greenfield install) run the bootstrap bytes supply the
 	// profile-side answers until the live profile is seeded.
-	renderAnswers := mergeRenderAnswers(answers, readProfileAnswersWithBootstrap(target, bootstrap))
+	//
+	// This is the seam's first read of the profile, and it comes before the
+	// apply's destination preflight below — so it is the profile's own guard
+	// for every command that reaches the seam: the path is inspected before
+	// anything opens it, and an entry there that is not a regular file (a
+	// named pipe among them; an open on one blocks until a writer appears)
+	// refuses here with the typed refusal, for update, the dry-run preview
+	// and accept-platform alike, before any staging is built and before
+	// anything is written. It does not cover `install`: that command reads
+	// the profile with an ordinary read before it reaches the seam (a known
+	// limit, README.agent.md golden rule 2).
+	profileAnswers, perr := readProfileAnswersWithBootstrap(target, bootstrap)
+	if perr != nil {
+		return nil, noop, fmt.Errorf("seam: refusing to render: %w", perr)
+	}
+	renderAnswers := mergeRenderAnswers(answers, profileAnswers)
 
 	staging, err := os.MkdirTemp("", "harness-seam-staging-*")
 	if err != nil {
@@ -180,27 +197,32 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 	renderer := substrate.EmbedFSRenderer{Source: sub}
 	// Render the core corpus + active overlay packs (selected via the live S3
 	// profile) and perform the overlay merges (opencode-append deep-merge,
-	// callable-graph append). Returns the LIVE .opencode-relative paths the
-	// overlays contributed so the classifier can mark them overlay_extension.
-	overlayFiles, skillRecords, inactiveLive, roster, err := renderSeamStagingWithRoster(staging, renderer, renderAnswers, target, bootstrap)
+	// callable-graph append). The render hands back the ONE platform-default
+	// ownership map of this apply — the selection-aware core walk, an
+	// overlay_extension rule for every LIVE .opencode-relative path the
+	// overlays contributed, and the generated body-only leaf prompt exactly
+	// when this render stages one (seamOwnershipDefaults) — which the apply
+	// classifier below, and nothing else, resolves against the overrides.
+	overlayFiles, skillRecords, inactiveLive, roster, defaults, err := renderSeamStagingWithRoster(staging, renderer, renderAnswers, target, bootstrap)
 	if err != nil {
 		cleanup()
 		return nil, noop, err
 	}
 
-	// The classifier is per-apply: core defaults PLUS overlay_extension rules for
-	// every path the active overlays rendered, resolved against the project's S2
-	// raise-only overrides (harness-ownership.yml). A downgrade override (or any
-	// other D2-A violation) aborts here, before any write touches the live tree.
+	// The classifier is per-apply: the render's ownership map resolved
+	// against the project's S2 raise-only overrides (harness-ownership.yml).
+	// A downgrade override (or any other D2-A violation, an override naming
+	// a path this render does not produce included) aborts here, before any
+	// write touches the live tree.
 	overrides, oerr := readOwnershipOverrides(target)
 	if oerr != nil {
 		cleanup()
 		return nil, noop, fmt.Errorf("seam: ownership overrides: %w", oerr)
 	}
-	cls, cerr := seamClassifierWithOverlays(overlayFiles, overrides, inactiveLive)
+	cls, cerr := seamClassifierWithOverlays(defaults, overrides)
 	if cerr != nil {
 		cleanup()
-		return nil, noop, cerr
+		return nil, noop, fmt.Errorf("seam: %w", cerr)
 	}
 
 	// F3 (regenerated opencode.jsonc) coordination hook: the DECLARED regenerated
@@ -249,6 +271,14 @@ type SeamApplyOptions struct {
 	// source of every value) so the caller can print it with its plan. It is
 	// left untouched when the compiler is bypassed.
 	RosterPreview *string
+	// EffectiveClassifier is an optional out-sink: when non-nil, seamApply
+	// stores the apply classifier of THIS render — the render's ownership
+	// map resolved against the project's overrides, the one the plan was
+	// built with — so a caller that must judge ownership after the apply
+	// (the --prune-orphans floor) asks the classifier the apply used instead
+	// of assembling an ownership map of its own. It is left nil when
+	// prepareSeamStaging fails.
+	EffectiveClassifier **substrate.Classifier
 }
 
 // seamApply renders, classifies, and applies the embedded core corpus into
@@ -271,6 +301,47 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 		return nil, nil, err
 	}
 	defer cleanup()
+	if opts.EffectiveClassifier != nil {
+		*opts.EffectiveClassifier = ps.cls
+	}
+
+	// First contact with a foreign file at the body-only leaf prompt path.
+	// This render registers a declared seat, so the apply would write the
+	// derived copy there — over a file the harness did not write, because a
+	// regenerated path is never preserved by the three-way check (see
+	// foreignLeafPromptError). Refuse BEFORE anything is staged into the live
+	// tree, and for the dry-run preview as well, so the preview is the
+	// refusal the live run gives. The one class that never writes over a
+	// present file is project_owned: when the adopter raised the generated
+	// path to it, a file there is theirs by declaration — the classifier,
+	// built from the render's map and so knowing the path, is the authority
+	// on the class — and the refusal that remains is the one for an entry
+	// that is not a regular file.
+	if ps.roster != nil && ps.roster.declaredSeats() > 0 {
+		co, classified := ps.cls.Classify(resolver.LeafPromptRelPath)
+		projectOwned := classified && co.Class == ownership.ClassProjectOwned
+		if ferr := foreignLeafPromptError(target, projectOwned); ferr != nil {
+			return nil, nil, fmt.Errorf("seam: %w", &rosterRenderError{err: ferr})
+		}
+	}
+
+	// Destination preflight. Every live path this apply would write onto —
+	// and every directory it would write into — is inspected with os.Lstat
+	// BEFORE a plan is built and before anything is written: the plan
+	// observes each destination through calls that follow a link and open
+	// what they find (a named pipe at a destination blocks the plan itself
+	// until a writer appears, so no guard placed after it would ever run),
+	// and the write is a plain write onto the path. An entry that is not a
+	// regular file where a file belongs, or not a directory where a
+	// directory belongs, refuses the whole apply with the path, the kind and
+	// the remedy — for install, update and the dry-run preview alike, so the
+	// preview is the refusal the live run gives (the rule doctor's
+	// non-regular-entry line names). It follows the roster's first-contact
+	// refusal above, which owns the generated leaf prompt path with its own
+	// wording.
+	if perr := preflightApplyDestinations(target, ps.staging, ps.cls); perr != nil {
+		return nil, nil, fmt.Errorf("seam: refusing to apply: %w", perr)
+	}
 
 	// Migration courtesy check (O5 slice 2c, Q5c): allowed-commands.js is now
 	// generated from Go canonical tables (internal/permconfig/tables.go). If the
@@ -323,17 +394,17 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// operator who believes it still steers the roster is being misled) and
 	// must keep the file's ownership honest: the harness never writes it, so
 	// whether to remove it stays the operator's decision. It carries the same
-	// evidence hedge as README.agent.md (the orchestrator prompt INSTRUCTS the
-	// live review to read the compiled roster; whether a live session follows
-	// that instruction is unverified until the runtime canary) and the
-	// restart caveat (a running opencode process keeps the agent blocks and
-	// model bindings it loaded at startup).
+	// evidence clause as the generated artifact and README.agent.md
+	// (resolver.RosterRuntimeEvidence: the mechanics are proven by the
+	// scripted-model canary at one pinned OpenCode tag, nothing that needs a
+	// real model is) and the restart caveat (a running opencode process keeps
+	// the agent blocks and model bindings it loaded at startup).
 	if ps.roster != nil {
 		if opts.RosterPreview != nil {
 			*opts.RosterPreview = ps.roster.roster.Preview()
 		}
 		if ps.roster.legacyOverride {
-			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and — as the orchestrator prompt instructs, though whether a live session follows that instruction is unverified until the runtime canary — a live review now reads the COMPILED roster only: the legacy override no longer changes the seats, roles, or tiers of a live review. Port any intent it still carries into the declaration file (%s) and run `vh-agent-harness update`; the override file is yours to keep or remove, the harness never writes it. Restart opencode after `update`: a running opencode process keeps the agent blocks and model bindings it loaded at startup.\n", resolver.LegacyOverrideRelPath, resolver.RepoRosterDeclRelPath)
+			fmt.Fprintf(os.Stderr, "seam: warning: %s is present while the review roster compiler is active; the compiler never reads and never writes that legacy override, and a live review now reads the COMPILED roster only (%s): the legacy override no longer changes the seats, roles, or tiers of a live review. Port any intent it still carries into the declaration file (%s) and run `vh-agent-harness update`; the override file is yours to keep or remove, the harness never writes it. Restart opencode after `update`: a running opencode process keeps the agent blocks and model bindings it loaded at startup.\n", resolver.LegacyOverrideRelPath, inlineEvidence(resolver.RosterRuntimeEvidence), resolver.RepoRosterDeclRelPath)
 		}
 	}
 
@@ -386,6 +457,30 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	if emitSeamCohortDiagnostics(os.Stderr, cohort, opts.DryRun, opts.AllowBrokenCohort) {
 		return nil, nil, fmt.Errorf("seam: refusing to apply: %d proven broken cohort link(s) touch platform-managed files (full diagnostic above; recovery: %s; override: --allow-broken-cohort): %w",
 			len(cohort.Refuse), cohortDocsPointer, errCohortRefusal)
+	}
+
+	// Retained body-only leaf prompt, dry-run only: this render registers no
+	// declared seat, so no copy is staged, but the harness generated one for
+	// an earlier declared seat and the file is still there. The live run
+	// leaves it exactly as it is and says nothing (it is not a staged
+	// outcome, so the plan cannot list it); the preview says so once, so a
+	// dry-run never reads as "this update removes the file".
+	dormant := ps.roster.declaredSeats() == 0
+	if opts.DryRun {
+		if notice := dormantLeafPromptNotice(target); dormant && notice != "" {
+			fmt.Fprintf(os.Stderr, "seam: notice: %s\n", notice)
+		}
+	}
+	// The origin-hash entry of that retained copy, read BEFORE the live
+	// apply: Apply records only the paths it staged, so its store rewrite
+	// drops the entry of an unstaged path while leaving the file untouched.
+	// A fully-applied dormant generation puts the entry back
+	// (preserveDormantLeafPromptOrigin), which is what keeps the retained
+	// file recognizable as the harness's own — for the next update, and for
+	// the refresh a re-declared seat performs on it.
+	dormantOrigin, dormantLedgered := "", false
+	if dormant && !opts.DryRun {
+		dormantOrigin, dormantLedgered = dormantLeafPromptOrigin(target)
 	}
 
 	// Lineage (S1) records the INSTALL answers (project_name/slug) for the
@@ -563,6 +658,20 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 		}
 		fmt.Fprintf(os.Stderr, "seam: warning: generation did not fully apply — %d live write(s) failed (%s); lineage NOT advanced and rendered-outputs manifest NOT persisted (prior records left intact). Re-run after fixing the underlying write failure.\n", len(failed), strings.Join(paths, ", "))
 		return report, stalePreserved, nil
+	}
+
+	// The origin-hash entry of a retained body-only leaf prompt is put back
+	// only NOW: the generation fully applied, so Apply has rewritten the
+	// store (it records only the paths it staged, and a dormant render
+	// stages no copy). The file itself was never touched. A failed write is
+	// a warning, never a rollback: the live writes above are real — but
+	// without the entry a later update that declares a seat again will
+	// refuse the file as not generated by the harness until it is adopted
+	// explicitly, which is what the warning says.
+	if dormantLedgered {
+		if perr := preserveDormantLeafPromptOrigin(target, dormantOrigin); perr != nil {
+			fmt.Fprintf(os.Stderr, "seam: warning: the origin-hash record of the retained body-only leaf prompt %s could not be kept (%v) — the file itself is untouched; a later update that declares a reviewer seat will refuse it as not generated by the harness until it is adopted with `vh-agent-harness accept-platform %s`\n", resolver.LeafPromptRelPath, perr, resolver.LeafPromptRelPath)
+		}
 	}
 
 	renderID := ""
@@ -957,17 +1066,28 @@ func seedRunShapeDefault(target string) error {
 // seamApply). Non-skill overlay units (agents/commands, permission packs) are
 // NOT recorded: v1 orphan detection is overlay-skill-scoped only.
 func renderSeamStaging(staging string, renderer substrate.Renderer, renderAnswers map[string]string, target string, bootstrap []byte) ([]string, []renderstate.Record, map[string]bool, error) {
-	overlayFiles, skillRecords, inactiveLive, _, err := renderSeamStagingWithRoster(staging, renderer, renderAnswers, target, bootstrap)
+	overlayFiles, skillRecords, inactiveLive, _, _, err := renderSeamStagingWithRoster(staging, renderer, renderAnswers, target, bootstrap)
 	return overlayFiles, skillRecords, inactiveLive, err
 }
 
 // renderSeamStagingWithRoster is renderSeamStaging plus the compiled reviewer
-// roster. The fifth return value is nil when the roster compiler is bypassed
+// roster and the platform-default ownership map of this render.
+//
+// The fourth return value is nil when the roster compiler is bypassed
 // (capability core/review-roster unselected); otherwise it carries the
 // effective roster whose artifact was written into staging. The third return
 // value is the capability-residue set (corePlan.InactiveLivePaths) minus the
 // artifact path when a stale compiled roster is being reset this render.
-func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, renderAnswers map[string]string, target string, bootstrap []byte) ([]string, []renderstate.Record, map[string]bool, *rosterCompile, error) {
+//
+// The fifth return value is the ownership map every consumer of this render
+// resolves the project's overrides against (seamOwnershipDefaults): the
+// selection-aware core walk, an overlay_extension rule for every path the
+// active overlays contributed, and the generated body-only leaf prompt
+// exactly when this render stages one. The render is the only place that
+// knows all three, and it is the source selection inside this render (the
+// roster's stageLeafPrompt) that needs the map first — before the copy is
+// written — so the map is assembled here and handed out, never rebuilt.
+func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, renderAnswers map[string]string, target string, bootstrap []byte) ([]string, []renderstate.Record, map[string]bool, *rosterCompile, ownership.ModuleDefaults, error) {
 	// Fold in the project.config.json-sourced tokens (mission/architecture/db).
 	// project.config.json is project_owned and read LIVE from the target so the
 	// seeded CLAUDE.md/Makefile resolve {{MISSION_SUMMARY}} etc. The config keys
@@ -984,7 +1104,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// false-flag drift on every gated agent block.
 	capAnswers, renderPacks, capCatalog, capSelected, err := resolveCapabilityAnswers(target, bootstrap)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	renderAnswers = mergeRenderAnswers(renderAnswers, capAnswers)
 	// Capability-owned core-output filter (Slice 2): compile the per-request
@@ -1030,14 +1150,14 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// inactive-residue exemption, or silently being absent (when selected). It
 	// runs BEFORE any rendering or staging.
 	if err := validateCoreOutputsSourceExistence(capCatalog); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	if err := renderer.Render(staging, substrate.RenderSpec{
 		TemplateSource:   corpus.CoreDir,
 		Answers:          renderAnswers,
 		ExcludeLivePaths: inactive,
 	}); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: render into staging: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: render into staging: %w", err)
 	}
 	// Reviewer roster (H1b): compile the layered declarations over the staged
 	// shipped base and overwrite the staged artifact placeholder. This runs
@@ -1049,7 +1169,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 		// Typed so doctor's review-roster section can report a ROSTER render
 		// failure as the roster's own, without claiming a render failure that
 		// has nothing to do with the roster. The text is unchanged.
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", &rosterRenderError{err: err})
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", &rosterRenderError{err: err})
 	}
 	// Greenfield bootstrap seeding parity: when a bootstrap recipe drives this
 	// render and the target has NO live profile, REPLACE the staged platform
@@ -1064,10 +1184,10 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 		if _, statErr := os.Stat(filepath.Join(target, harnessProfileName)); os.IsNotExist(statErr) {
 			stagedProfile := filepath.Join(staging, filepath.FromSlash(harnessProfileName))
 			if err := os.MkdirAll(filepath.Dir(stagedProfile), 0o755); err != nil {
-				return nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile dir: %w", err)
+				return nil, nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile dir: %w", err)
 			}
 			if err := os.WriteFile(stagedProfile, bootstrap, 0o644); err != nil {
-				return nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile: %w", err)
+				return nil, nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile: %w", err)
 			}
 		}
 	}
@@ -1103,7 +1223,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 			// from the profile overlays: list / capabilities: selection.
 			// Refusing the whole render is correct: a partial overlay set is
 			// unpredictable state.
-			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %q (selected via the profile overlays: list or a resolved capability) failed to open: %w\n"+
+			return nil, nil, nil, nil, nil, fmt.Errorf("seam: overlay %q (selected via the profile overlays: list or a resolved capability) failed to open: %w\n"+
 				"fix the pack or remove it from the profile overlays: list / capabilities: selection; refusing to render an incomplete overlay set",
 				name, err)
 		}
@@ -1112,14 +1232,14 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 		// at the explicit S2 managed→owned replacement path.
 		shadow, err := pack.DetectShadowing(existing)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: shadow check: %w", name, err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: shadow check: %w", name, err)
 		}
 		if shadow != nil {
-			return nil, nil, nil, nil, shadow
+			return nil, nil, nil, nil, nil, shadow
 		}
 		rendered, err := pack.RenderUnits(staging, renderAnswers)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		overlayFiles = append(overlayFiles, rendered...)
 		for _, rel := range rendered {
@@ -1154,10 +1274,10 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 			})
 		}
 		if err := pack.MergeAppend(staging); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		if err := pack.AppendCallableGraph(staging); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		// Materialize the pack's self-describing permission descriptor (if any)
 		// so the Go-native permission emitter (internal/permconfig) can resolve
@@ -1165,7 +1285,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 		// canonical Go tables hardcoding any pack's agents.
 		ppRel, err := pack.MaterializePermissionPack(staging)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("seam: overlay %s: %w", name, err)
 		}
 		if ppRel != "" {
 			overlayFiles = append(overlayFiles, ppRel)
@@ -1178,10 +1298,50 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// silently dropped.
 	report, err := overlay.InjectExtensionSnippets(staging, packs, renderAnswers)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: inject prompt-extension snippets: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: inject prompt-extension snippets: %w", err)
 	}
 	for _, o := range report.Orphans {
 		fmt.Fprintf(os.Stderr, "seam: warning: orphan prompt-extension snippet (no matching anchor): pack=%s target=%s slot=%s\n", o.Pack, o.TargetRel, o.Slot)
+	}
+	// The ownership map of THIS render, assembled once, before anything
+	// consults it. The overlay loop is complete (InjectExtensionSnippets adds
+	// no files) and `inactive` is the very set the renderer was given. The
+	// generated body-only leaf prompt is registered from the roster's own
+	// decision — a declared seat — rather than from a look at staging: the
+	// source selection below needs the map BEFORE the copy is written, and
+	// it resolves the project's overrides against this map (so a declared
+	// seat becomes impossible under an override for a path this render does
+	// not produce, and never under one the apply would accept).
+	defaults, derr := seamOwnershipDefaults(overlayFiles, inactive, roster.stagesLeafPrompt())
+	if derr != nil {
+		return nil, nil, nil, nil, nil, derr
+	}
+	// Body-only leaf prompt (reviewer roster): derive it from the leaf prompt
+	// that will be live after this update — the rendered one, or the live
+	// file the apply preserves as the adopter's edit (stageLeafPrompt asks
+	// the apply plan's own question, through the render's own map) — after
+	// the overlay merge, so an extension snippet that reaches the leaf
+	// prompt is in the copy too, and before the declared agent blocks
+	// reference it and validateRenderedRefs checks the target. A no-op unless
+	// the compiled roster registers a declared seat.
+	if err := stageLeafPrompt(target, staging, roster, defaults); err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", &rosterRenderError{err: err})
+	}
+	// Dormant copy, residue classification: this render registers no
+	// declared seat, so a body-only leaf prompt the harness generated for an
+	// earlier one is retained untouched (never removed), and it is not in
+	// staging. It is marked inactive here — the set `diff`, preflight and
+	// doctor already consult, by EXACT path, to exempt capability residue
+	// from unexpected-drift detection — so those surfaces stay quiet on it
+	// while a sibling stray file under .opencode/config/ is still reported.
+	// The path has no corpus source, so the ownership walk never sees it
+	// and the active map is unchanged; the renderer already ran, and a
+	// dormant render stages nothing there for the cohort scan to skip.
+	if roster.declaredSeats() == 0 {
+		if inactive == nil {
+			inactive = map[string]bool{}
+		}
+		inactive[resolver.LeafPromptRelPath] = true
 	}
 	// Canonical permission emission (O5 slice 2b): collapse the dual permission
 	// source of truth (corpus template bash/task literals AND the Node resolver
@@ -1195,12 +1355,12 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// auto-coheres with the canonical form.
 	permPacks, err := permconfig.LoadPacks(staging)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: load permission-packs: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: load permission-packs: %w", err)
 	}
 	cfgPath := filepath.Join(staging, "opencode.jsonc")
 	data, err := os.ReadFile(cfgPath)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: read staged opencode.jsonc for permission emission: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: read staged opencode.jsonc for permission emission: %w", err)
 	}
 	features := permconfig.Features{Backlog: renderAnswers["features.backlog"] == "true"}
 	// Phase 2c permission transform (F-intent): if the project maintains a
@@ -1217,25 +1377,25 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// rendered agent. A no-op when the compiler is bypassed.
 	data, rosterPack, err := applyRosterToConfig(data, roster)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	if roster != nil {
 		permPacks = append(permPacks, rosterPack)
 	}
 	agentRoster, err := permconfig.ExtractRoster(data)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: extract agent roster: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: extract agent roster: %w", err)
 	}
 	extra, err := applyConfigTransform(target, data, agentRoster, renderPacks, renderAnswers)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	emitted, err := permconfig.EmitWithExtra(data, permPacks, features, extra)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: emit canonical permissions: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: emit canonical permissions: %w", err)
 	}
 	if err := os.WriteFile(cfgPath, emitted, 0o644); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: write canonical opencode.jsonc: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: write canonical opencode.jsonc: %w", err)
 	}
 	// Phase 4 capability-installer: post-render fail-closed reference
 	// validation. Assert that no reference in the just-emitted opencode.jsonc
@@ -1249,7 +1409,7 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// closed before the broken artifact reaches the live tree. True no-op when
 	// the render is consistent (the dogfood render today).
 	if err := validateRenderedRefs(staging, emitted); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: %w", err)
 	}
 	// Generate allowed-commands.js from the same Go canonical tables so the
 	// shell-guard runtime hook (which imports it as a JS module at exec time)
@@ -1260,12 +1420,12 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// see the runbook: vh-agent-harness docs preserved-managed-reconciliation.
 	acDir := filepath.Join(staging, ".opencode", "repo-configs")
 	if err := os.MkdirAll(acDir, 0o755); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: ensure repo-configs dir: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: ensure repo-configs dir: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(acDir, "allowed-commands.js"), permconfig.GenerateAllowedCommandsJS(), 0o644); err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("seam: write generated allowed-commands.js: %w", err)
+		return nil, nil, nil, nil, nil, fmt.Errorf("seam: write generated allowed-commands.js: %w", err)
 	}
-	return overlayFiles, skillRecords, inactive, roster, nil
+	return overlayFiles, skillRecords, inactive, roster, defaults, nil
 }
 
 // validateCoreOutputsSourceExistence is the runtime half of the CoreOutputs
@@ -1406,27 +1566,41 @@ var regeneratedPlatformPaths = map[string]bool{
 	// capability (H2). It is never gated by the origin store: it is always
 	// absent, the placeholder, or regenerated.
 	resolver.RosterArtifactRelPath: true,
+	// The body-only leaf prompt of the declared reviewer seats is derived
+	// from the rendered leaf prompt on every apply that registers a declared
+	// seat (stageLeafPrompt), so a HAND EDIT of a copy the harness wrote is
+	// always overwritten: a declared seat must run the shipped seat's prompt
+	// body, never a divergent copy. It is DECLARED here but EFFECTIVELY
+	// regenerated only once it has a recorded origin entry (see
+	// effectiveRegeneratedPaths, exactly as for opencode.jsonc): a file at
+	// the path that the harness did not write never reaches the overwrite —
+	// the shared classifier reads it as unknown-baseline (never clobbered),
+	// and update refuses it outright before staging (foreignLeafPromptError).
+	resolver.LeafPromptRelPath: true,
 }
 
 // effectiveRegeneratedPaths returns the regenerated set actually in force for a
 // given apply/drift pass. It is identical to `declared` (the canonical
-// regeneratedPlatformPaths) UNLESS opencode.jsonc lacks a recorded origin entry
-// — in which case opencode.jsonc is dropped from the effective set.
+// regeneratedPlatformPaths) UNLESS opencode.jsonc or the body-only leaf prompt
+// lacks a recorded origin entry — in which case that path is dropped from the
+// effective set.
 //
 // Rationale: the regenerated flag's only observable effect is when the path has
 // a prior origin (hadOrigin==true) AND a consumer edit — the flag converts that
 // case from "preserve the edit" to "overwrite". Without a per-path origin entry,
-// the regenerated flag is moot there. We still drop opencode.jsonc explicitly
+// the regenerated flag is moot there. We still drop the two paths explicitly
 // from the effective set in that window so the three-way preservation check (and
 // the F6 UnknownBaseline stall) retains full authority over a colliding
-// pre-feature opencode.jsonc rather than being bypassed by the regenerated
-// admission.
+// pre-existing file rather than being bypassed by the regenerated admission:
+// for opencode.jsonc that is the F6 hook; for the leaf prompt it is what keeps
+// a foreign file at the path un-clobbered, and what lets accept-platform adopt
+// the platform's bytes into it (the live file classifies as unknown-baseline,
+// a preserved state accept-platform recovers).
 //
 // This keys on PER-PATH origin entry existence (not whole-store existence) so a
-// partial-migration state (store exists but opencode.jsonc has no entry because
-// it was stalled on the first run) stays migration-protected. Only once
-// opencode.jsonc has a recorded origin entry does it become effectively
-// regenerated.
+// partial-migration state (store exists but the path has no entry because it
+// was stalled on the first run) stays migration-protected. Only once a path has
+// a recorded origin entry does it become effectively regenerated.
 //
 // This is the F3↔F6 coordination hook: F3 marks opencode.jsonc as regenerated;
 // F6 (Slice 3) gates the migration that establishes the valid origin record this
@@ -1440,11 +1614,13 @@ var regeneratedPlatformPaths = map[string]bool{
 func effectiveRegeneratedPaths(declared map[string]bool, originStore *originhash.Store) map[string]bool {
 	out := make(map[string]bool, len(declared))
 	for p := range declared {
-		if p == opencodeJSONCRel {
-			// opencode.jsonc is effectively regenerated ONLY when it has a
-			// recorded origin entry. Without one (nil store OR store exists
-			// but no entry for opencode.jsonc), it stays migration-protected
-			// so the F6 UnknownBaseline stall retains authority (F6 hook).
+		if p == opencodeJSONCRel || p == resolver.LeafPromptRelPath {
+			// Effectively regenerated ONLY with a recorded origin entry.
+			// Without one (nil store OR store exists but no entry for the
+			// path) the path stays migration-protected: opencode.jsonc so the
+			// F6 UnknownBaseline stall retains authority (F6 hook), the leaf
+			// prompt so a foreign file at its path is never clobbered and
+			// accept-platform can adopt it (see foreignLeafPromptMessage).
 			if _, ok := originStore.Lookup(p); !ok {
 				continue
 			}
@@ -1502,18 +1678,21 @@ vh-agent-harness WARNING: %s has been modified and will be overwritten.
 // isAllowedCommandsCustomized reports whether the live allowed-commands.js in
 // target differs from the freshly-generated canonical form in staging. Returns
 // false when either file is missing (first install or render bug surfaced
-// elsewhere).
+// elsewhere) or the live entry is not a readable regular file — it is
+// inspected before anything opens it (readLiveEntry), so a named pipe there
+// is never blocked on; the refusal or report for such an entry is another
+// surface's (update's apply, doctor's managed-drift).
 func isAllowedCommandsCustomized(target, staging string) bool {
 	rel := allowedCommandsRel
-	staged, serr := os.ReadFile(filepath.Join(staging, rel))
-	if serr != nil {
+	staged := readLiveEntry(staging, rel)
+	if staged.state != liveEntryRegular {
 		return false
 	}
-	live, lerr := os.ReadFile(filepath.Join(target, rel))
-	if lerr != nil {
+	live := readLiveEntry(target, rel)
+	if live.state != liveEntryRegular {
 		return false
 	}
-	return !bytes.Equal(staged, live)
+	return !bytes.Equal(staged.bytes, live.bytes)
 }
 
 // warnIfDeadGrants lints the STAGED (post-emission) opencode.jsonc for
@@ -1562,29 +1741,56 @@ vh-agent-harness WARNING: %d dead-lettered permission grant(s) in the emitted pe
 `, len(findings), strings.Join(lines, "\n    "), permconfig.DeadGrantRemediation)
 }
 
-// seamClassifierWithOverlays builds the apply-time Classifier from the
-// selection-aware core ownership map plus overlay_extension rules for every
-// path the active overlays rendered, resolved against the project's S2
-// raise-only overrides (Slice 5.1). When overlayFiles and overrides are both
-// empty this is equivalent to the memoized core-only classifier. A downgrade
-// override (or any other D2-A violation: unknown path, invalid class,
-// off-lattice class) makes ownership.Resolve return a joined error; this
-// function surfaces it so seamApply aborts before any write touches the live
-// tree.
+// generatedLeafPromptProvenance names the generated body-only leaf prompt in
+// the ownership map. Unlike every corpus path it has no source file under
+// templates/core (it is derived at render time and absent unless a declared
+// reviewer seat is registered), so the corpus walk cannot classify it.
+const generatedLeafPromptProvenance = "core.review_roster.leaf_prompt"
+
+// seamOwnershipDefaults assembles the platform-default ownership map of ONE
+// render. It is THE assembly: every consumer of that render — the apply
+// classifier, the source selection of the body-only leaf prompt, doctor's
+// managed-drift re-render, the inventory behind diff/preflight/uninstall and
+// the --prune-orphans floor — resolves the project's raise-only overrides
+// against the one map the render hands out (renderSeamStagingWithRoster), and
+// none of them builds a map of its own. That is a correctness requirement,
+// not tidiness: ownership.Resolve validates the project's COMPLETE override
+// map against whatever map it is given and fails closed on a path the map
+// does not know, so two consumers given two maps disagree about whether an
+// override names a known path — and a valid update is refused by the consumer
+// with the narrower map.
 //
-// The inactive set is the set of LIVE (suffix-stripped) core paths owned by
-// capabilities NOT in the resolved selection — those source files are skipped
-// at render time, so they must be excluded from the active ownership map (a
-// prior-version file on disk is residue, not a managed path). A nil/empty
-// inactive set means no capability owns core outputs OR every
-// CoreOutputs-declaring capability is selected — the map is byte-identical to
-// the unconditional all-known walk. Pass nil when the caller intentionally
-// needs the ALL-KNOWN view (e.g. pruneClassifier, which is about overlay
-// orphan deletion-safety, not capability residue).
-func seamClassifierWithOverlays(overlayFiles []string, overrides ownership.Overrides, inactive map[string]bool) (*substrate.Classifier, error) {
+// The three inputs are the ones only the render knows:
+//
+//   - inactive: the LIVE (suffix-stripped) core paths owned by capabilities
+//     NOT in the resolved selection. The renderer skipped their sources, so
+//     they are excluded from the active map (a prior-version file on disk is
+//     residue, not a managed path). A nil/empty set means no capability owns
+//     core outputs OR every CoreOutputs-declaring capability is selected —
+//     the map is then byte-identical to the unconditional all-known walk.
+//   - leafPromptStaged: this render registers a declared reviewer seat, and
+//     so writes the GENERATED body-only leaf prompt
+//     (resolver.LeafPromptRelPath) — a platform_managed output with no corpus
+//     source. It is registered from the render's own decision, never from a
+//     look at the staging dir: the source selection of that copy
+//     (stageLeafPrompt) needs the map BEFORE the copy is written there. An
+//     unstaged copy never enters the map — doctor's managed-drift would count
+//     the absent file as a managed path that fails to render (a false FAIL on
+//     every install with no declared seat), and the inventory would carry a
+//     path this render does not produce. The ledger is no part of the reason:
+//     Apply records exactly the paths it staged, whatever the map says.
+//   - overlayFiles: the LIVE paths the ACTIVE overlays contributed, each as an
+//     overlay_extension rule.
+func seamOwnershipDefaults(overlayFiles []string, inactive map[string]bool, leafPromptStaged bool) (ownership.ModuleDefaults, error) {
 	defaults, err := corpus.CoreOwnershipDefaultsWithExclusion(inactive)
 	if err != nil {
 		return nil, fmt.Errorf("seam: core ownership: %w", err)
+	}
+	if leafPromptStaged {
+		defaults[resolver.LeafPromptRelPath] = ownership.PathRule{
+			Class:      ownership.ClassPlatformManaged,
+			Provenance: generatedLeafPromptProvenance,
+		}
 	}
 	for _, rel := range overlayFiles {
 		defaults[rel] = ownership.PathRule{
@@ -1592,9 +1798,23 @@ func seamClassifierWithOverlays(overlayFiles []string, overrides ownership.Overr
 			Provenance: "overlay",
 		}
 	}
+	return defaults, nil
+}
+
+// seamClassifierWithOverlays is the read view over the map of ONE render:
+// the assembled platform defaults (seamOwnershipDefaults) resolved against
+// the project's S2 raise-only overrides (Slice 5.1), as the classifier the
+// apply step plans with. With no overrides it is equivalent to the
+// memoized core-only classifier. A downgrade override (or any other D2-A
+// violation: unknown path, invalid class, off-lattice class) makes
+// ownership.Resolve return a joined error; this function surfaces it so
+// seamApply aborts before any write touches the live tree. The error carries
+// no "seam:" prefix: the caller names the surface (seamApply, or the roster's
+// source selection inside the render).
+func seamClassifierWithOverlays(defaults ownership.ModuleDefaults, overrides ownership.Overrides) (*substrate.Classifier, error) {
 	eff, err := ownership.Resolve(defaults, overrides)
 	if err != nil {
-		return nil, fmt.Errorf("seam: ownership resolve (raise-only; a downgrade override was rejected): %w", err)
+		return nil, fmt.Errorf("ownership resolve (raise-only; a downgrade override was rejected): %w", err)
 	}
 	return substrate.NewClassifier(eff, nil), nil
 }

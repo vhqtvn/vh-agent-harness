@@ -227,9 +227,11 @@ const (
 // `update` rewrites a READABLE file while it renders the path or resets a
 // well-formed compiled artifact. Everything else is the operator's to clear
 // first: under a deselected compiler the path is inactive residue update
-// never writes; and a non-regular entry or a file update cannot open is
-// never written over even while the path is rendered — the live write fails
-// and update reports the run incomplete, leaving the entry in place. The
+// never writes; a non-regular entry is never written over even while the
+// path is rendered — the apply's destination preflight refuses the whole
+// run before any write (preflightApplyDestinations), leaving the entry in
+// place; and a regular file update cannot open is never written over either
+// — there the live write fails and update reports the run incomplete. The
 // unreadable-file branch is reachable only where the diagnostic itself could
 // not read the file, which is exactly where update (the same operator) cannot
 // write it either.
@@ -656,6 +658,24 @@ func checkReviewRoster(target string, rs *managedDriftRoster) (rosterReport, boo
 	res := func(tier, detail string, lines ...string) (rosterReport, bool) {
 		for i := range lines {
 			lines[i] = rosterOneLine(lines[i])
+		}
+		// Retained body-only leaf prompt (reviewer roster): one informational
+		// line in every section this doctor shows, ahead of the running-state
+		// line. A dormant render leaves the file as it is, so the line never
+		// moves the tier — retained is a state, not drift.
+		var rc *rosterCompile
+		if rs != nil {
+			rc = rs.roster
+		}
+		if retained := retainedLeafPromptLine(target, rc, renderErr != nil); retained != "" {
+			at := len(lines)
+			for i, l := range lines {
+				if l == rosterRunningLine {
+					at = i
+					break
+				}
+			}
+			lines = append(lines[:at], append([]string{rosterOneLine(retained)}, lines[at:]...)...)
 		}
 		return rosterReport{result: checkResult{name: name, tier: tier, detail: rosterOneLine(detail)}, lines: lines}, true
 	}

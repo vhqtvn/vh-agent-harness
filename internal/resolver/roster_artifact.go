@@ -143,11 +143,21 @@ func (r *CompiledRoster) GeneralistCount() int {
 	return n
 }
 
+// RosterRuntimeEvidence states what is and is not proven about a LIVE review
+// reading the compiled roster. It is the ONE evidence clause every surface
+// carries — the generated artifact's note (artifactNote) and the seam's
+// legacy-override warning (internal/cli/seam.go) — so the two can never
+// disagree. The mechanics are proven by the scripted-model canary
+// (tests/e2e/review-roster-canary) at one pinned OpenCode tag; nothing that
+// needs a real model is. README.agent.md, "Runtime acceptance canary", lists
+// both sides in full.
+const RosterRuntimeEvidence = "The mechanics are proven by the scripted-model canary (tests/e2e/review-roster-canary) at one pinned OpenCode tag; absorption of the orchestrator prompt, autonomous orchestration, review quality, a real model's refusal, and disclosure remain unverified."
+
 // artifactNote is the provenance text carried in generated.note. It states
 // the three-state model the diagnostics report: this file is the APPLIED
 // state at the last `update`; the RUNNING state of a live opencode process is
 // not observable here and stays on what that process loaded at startup.
-const artifactNote = "GENERATED effective reviewer roster — do not hand-edit; `vh-agent-harness update` overwrites it. Compiled from the shipped base (.opencode/config/review-tiers.json), the optional user-level and repo-level sparse declarations, and the repo legacy model selectors. The per-key contribution source of every value is recorded in roster.seats[].sources; declared_by names the layer that declared a project-named seat. roster.session_model_fallback is the session-model fallback selection: when true, a seat whose model binding is `unresolved` inherits the calling session's model and the review must disclose that by seat; when false such a seat is refused until a model is configured. The commit-reviewer orchestrator prompt INSTRUCTS a live review to read this compiled roster alone as its roster source; whether a live session follows that instruction is unverified until the runtime canary. This file describes the APPLIED state at the last `update`: a running opencode process keeps the agent blocks and model bindings it loaded at startup, so restart opencode after `update` — until then the running state is unknown."
+const artifactNote = "GENERATED effective reviewer roster — do not hand-edit; `vh-agent-harness update` overwrites it. Compiled from the shipped base (.opencode/config/review-tiers.json), the optional user-level and repo-level sparse declarations, and the repo legacy model selectors. The per-key contribution source of every value is recorded in roster.seats[].sources; declared_by names the layer that declared a project-named seat. roster.session_model_fallback is the session-model fallback selection: when true, a seat whose model binding is `unresolved` inherits the calling session's model and the review must disclose that by seat; when false such a seat is refused until a model is configured. The commit-reviewer orchestrator prompt INSTRUCTS a live review to read this compiled roster alone as its roster source. " + RosterRuntimeEvidence + " This file describes the APPLIED state at the last `update`: a running opencode process keeps the agent blocks and model bindings it loaded at startup, so restart opencode after `update` — until then the running state is unknown."
 
 // errRosterNotCompiled is the guard every artifact rendering shares: a
 // CompiledRoster carries no shipped base unless CompileRoster built it, and

@@ -252,6 +252,13 @@ func writeGuide(out io.Writer, st harnessState, steps []string) {
 			fmt.Fprintln(out, "  overlays: (none)")
 		}
 		fmt.Fprintf(out, "  mission:  %s\n", yesNo(st.HasMission, "AGENTS.mission.md present", "not yet written"))
+		// Retained body-only leaf prompt (reviewer roster): one line, only
+		// while a copy the harness generated sits at the path and the applied
+		// roster declares no seat. guide renders nothing here — it reads the
+		// applied artifact and the origin-hash ledger only.
+		if retained := guideRetainedLeafPromptState(st.ProjectRoot); retained != "" {
+			fmt.Fprintf(out, "  leaf-prompt: %s\n", retained)
+		}
 	}
 	fmt.Fprintln(out)
 

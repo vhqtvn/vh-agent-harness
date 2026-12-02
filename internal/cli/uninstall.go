@@ -14,6 +14,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/manifest"
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
+	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
 )
 
 // uninstallCmd removes the harness from the current project. It deletes every
@@ -25,7 +26,9 @@ import (
 // leftover report of what was intentionally retained.
 //
 // --force additionally deletes project-owned files, but STILL never touches
-// state dirs or .local/ (those require manual removal by the operator).
+// state dirs or .local/ (those require manual removal by the operator), nor
+// the retained generated outputs (see retainedGeneratedOutputs): a preserved
+// OpenCode config may reference one, and uninstall does not enumerate configs.
 var uninstallCmd = &cobra.Command{
 	Use:           "uninstall",
 	Short:         "Remove the harness from the current project",
@@ -48,6 +51,12 @@ Preserved (intentionally, see the leftover report):
     Like "vh-agent-harness pause-new-work status", the note needs the run-shape
     marker (.vh-agent-harness/run-shape.yml): uninstall cannot locate a
     markerless (manifest-only) install, and says nothing there
+  - the generated commit-reviewer leaf prompt
+    (.opencode/config/commit-reviewer-leaf-prompt.md). A preserved OpenCode
+    config may still reference it through a {file:} path, and a missing
+    reference target fails the whole config load, so uninstall never deletes
+    it (with or without --force) and says so when a copy is present; remove it
+    by hand once nothing references it
   - the .opencode/ root and the project root
 
 On a seam install the harness footprint is enumerated by re-rendering the
@@ -56,7 +65,8 @@ embedded corpus + active overlays (no legacy manifest needed); the seam record
 manifest file (.opencode/harness-manifest.json) is removed LAST instead.
 
 --force: ALSO delete project-owned files. State dirs (.opencode/state,
-.opencode/plans) and .local/ are NEVER removed, even with --force.`,
+.opencode/plans), .local/, and the generated commit-reviewer leaf prompt are
+NEVER removed, even with --force.`,
 	Args: cobra.NoArgs,
 	RunE: runUninstall,
 }
@@ -109,6 +119,7 @@ func runUninstall(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(out, "  --force also removed %d project-owned files\n", res.projectOwnedRemoved)
 	}
 	printLeftoverReport(out, lm, res)
+	printRetainedOutputNotes(out, retainedOutputNotes(lm.dir))
 	printPauseRetentionNote(out, pauseNote)
 	return nil
 }
@@ -185,6 +196,10 @@ func uninstallHarness(lm *loadedManifest, force bool) (*uninstallResult, error) 
 			// .local/ and runtime-state subtrees are NEVER removed, even --force.
 			continue
 		}
+		if isRetainedGeneratedOutput(rel) {
+			// Never deleted, whatever its class and whatever --force says.
+			continue
+		}
 		if !force && !manifest.IsRenderable(f.Class) {
 			// project-owned, non-force -> retain.
 			if f.Class == manifest.ClassProjectOwned {
@@ -230,11 +245,14 @@ func uninstallHarness(lm *loadedManifest, force bool) (*uninstallResult, error) 
 // enumerates every rendered corpus/overlay path via seamInventory (the seam
 // equivalent of the manifest), deletes the platform-controlled files (managed /
 // armed / overlay / external_generated), preserves project_owned files (unless
-// --force), never touches .local/ or runtime-state subtrees, cleans up the empty
-// dirs it leaves, and removes the S1 lineage record LAST. pauseNote is the
+// --force), never deletes a retained generated output (retainedGeneratedOutputs)
+// nor touches .local/ or runtime-state subtrees, cleans up the empty dirs it
+// leaves, and removes the S1 lineage record LAST. pauseNote is the
 // pause-retention note the caller looked up before any removal (see
 // pauseRetentionNote); it is printed after the leftover report, "" prints
-// nothing.
+// nothing. The retained-output notes (see retainedOutputNotes) are composed
+// after the sweep, which never deletes a retained output, and printed between
+// the two.
 func runSeamUninstall(cmd *cobra.Command, target string, force bool, pauseNote string) error {
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
@@ -253,6 +271,10 @@ func runSeamUninstall(cmd *cobra.Command, target string, force bool, pauseNote s
 
 	for _, rel := range staged {
 		if isPreservedPath(rel) {
+			continue
+		}
+		if isRetainedGeneratedOutput(rel) {
+			// Never deleted, whatever its class and whatever --force says.
 			continue
 		}
 		// A rendered path with no classification was still produced by the
@@ -315,6 +337,10 @@ func runSeamUninstall(cmd *cobra.Command, target string, force bool, pauseNote s
 		fmt.Fprintf(out, "  --force also removed %d project-owned files\n", res.projectOwnedRemoved)
 	}
 	printSeamLeftoverReport(out, target, res)
+	// Composed after the sweep: a retained output is still on disk (the sweep
+	// never deletes it), and an opencode.jsonc still on disk here is one the
+	// sweep preserved.
+	printRetainedOutputNotes(out, retainedOutputNotes(target))
 	printPauseRetentionNote(out, pauseNote)
 	return nil
 }
@@ -367,6 +393,86 @@ func isPreservedPath(rel string) bool {
 		return true
 	}
 	return false
+}
+
+// retainedGeneratedOutputs is the named rule that keeps a generated output out
+// of the uninstall sweep, whatever its ownership class and whatever --force
+// says: a retained generated output whose references the harness does not
+// enumerate. Each entry is the repo-relative slash path of one output and the
+// reason it is retained, which is also what the uninstall note prints.
+//
+// The generated commit-reviewer leaf prompt is the one entry. A declared seat
+// in the compiled roster references the copy from the project's OpenCode
+// config through a {file:} path, and a preserved config (an opencode.jsonc
+// raised to project_owned, or any other config uninstall never sees) keeps
+// that reference after uninstall: a vanished target fails OpenCode's whole
+// config load. Uninstall does not enumerate configs, so it never deletes the
+// copy — active or dormant — and names it in a note instead.
+//
+// The other generated roster output, the effective roster
+// (.opencode/config/effective-review-roster.json), is deliberately NOT an
+// entry. Nothing references it through a {file:} path in an OpenCode config:
+// the orchestrator prompt names it in prose and the cascade loader reads it at
+// run time, and uninstall removes both in the same sweep, so removing it
+// cannot dangle a config load.
+var retainedGeneratedOutputs = map[string]string{
+	resolver.LeafPromptRelPath: "a preserved OpenCode config may still reference it through a {file:} path, " +
+		"a missing reference target fails the whole config load, " +
+		"and the harness does not enumerate those configs",
+}
+
+// isRetainedGeneratedOutput reports whether rel is a retained generated output
+// (see retainedGeneratedOutputs).
+func isRetainedGeneratedOutput(rel string) bool {
+	_, ok := retainedGeneratedOutputs[filepath.ToSlash(rel)]
+	return ok
+}
+
+// retainedGeneratedOutputsPresent returns, in sorted order, the retained
+// generated outputs present under dir. Presence is a stat of the named paths
+// only: nothing is opened, and no other path is looked at.
+func retainedGeneratedOutputsPresent(dir string) []string {
+	var present []string
+	for rel := range retainedGeneratedOutputs {
+		if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel))); err == nil {
+			present = append(present, rel)
+		}
+	}
+	sort.Strings(present)
+	return present
+}
+
+// retainedOutputNotes is the note uninstall prints for each retained generated
+// output present under dir (see retainedGeneratedOutputsPresent), none when
+// there is none. A note names the retained output, says why uninstall kept it,
+// and how to remove it by hand. When opencode.jsonc is still on disk it
+// survived the sweep as a preserved config, and the note says it may be the
+// config referencing the retained output — without reading it: uninstall never
+// scans a config for references.
+func retainedOutputNotes(dir string) []string {
+	present := retainedGeneratedOutputsPresent(dir)
+	if len(present) == 0 {
+		return nil
+	}
+	_, configErr := os.Lstat(filepath.Join(dir, opencodeJSONCRel))
+	notes := make([]string, 0, len(present))
+	for _, rel := range present {
+		note := "note: uninstall retained " + rel + " (never deleted automatically, with or without --force): " +
+			retainedGeneratedOutputs[rel] + "."
+		if configErr == nil {
+			note += " " + opencodeJSONCRel + " is still on disk and may be the config referencing it."
+		}
+		note += " Remove the file by hand (rm " + rel + ") once nothing references it."
+		notes = append(notes, note)
+	}
+	return notes
+}
+
+// printRetainedOutputNotes writes each non-empty retained-output note.
+func printRetainedOutputNotes(out interface{ Write([]byte) (int, error) }, notes []string) {
+	for _, note := range notes {
+		fmt.Fprintln(out, note)
+	}
 }
 
 // cleanupEmptyParentDirs removes each directory in dirs and walks upward

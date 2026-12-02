@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -24,6 +25,94 @@ import (
 // overlays/policy_packs selections.
 const harnessProfileName = ".vh-agent-harness/vh-harness-profile.yml"
 
+// --- the live profile: inspected before it is opened --------------------------
+//
+// The live profile is an INPUT to every render, to doctor and to `diff`, and it
+// is read BEFORE the apply's destination preflight runs. Every reader below
+// used to open it with os.ReadFile, and os.ReadFile opens first: a named pipe
+// at the path blocked `update`, `doctor`, `diff` and `accept-platform` until a
+// writer appeared, with no guard placed before the read to stop it. So the
+// profile now follows the rule every managed path follows (readLiveEntry):
+// os.Lstat decides what sits at the path, and only a regular file is opened.
+//
+// A symbolic link at the profile path is NOT followed; it is refused as what it
+// is. That is the harness's documented rule for a managed path (README.agent.md,
+// golden rule 2: a symbolic link is an entry that is not a regular file, never
+// followed), and the profile is a path `update` writes — the apply's
+// destination preflight already refuses a link there. Nothing documents a
+// linked profile as allowed, so the reader does not invent an exception.
+//
+// The guard covers the readers in this file and the two roster readers that
+// go through readLiveProfile (roster_seam.go). It does NOT cover the readers
+// elsewhere that still open the profile with os.ReadFile — `install`'s own
+// bootstrap read and selection print, `overlay new`, `overlay list` and the
+// `guide` hint that shares its reader — so a named pipe at the profile path
+// still blocks those commands. That is a known limit listed in
+// README.agent.md (golden rule 2), not covered by this change.
+//
+// Two reader tiers share the one inspection:
+//
+//   - STRICT — readProfileAnswersWithBootstrap (the seam's first read of the
+//     profile) and resolveCapabilityAnswers. They return the typed refusal
+//     (*nonRegularProfileError) and the commands that can fail fail with it:
+//     `update`, `doctor`, `diff` and `accept-platform`.
+//   - LENIENT — the best-effort readers below, which have no error channel and
+//     feed the discovery surfaces (`overlay list`, `guide`, `skill`). They
+//     treat a non-regular entry exactly as they treat an unreadable profile:
+//     defaults, never a block. The refusal is the strict readers' to give.
+
+// errNonRegularProfile is the sentinel behind the refusal of a live profile
+// path that holds an entry which is not a regular file, so a caller can
+// classify the refusal with errors.Is whatever wraps it.
+var errNonRegularProfile = errors.New("the harness profile path holds an entry that is not a regular file")
+
+// nonRegularProfileError is the refusal for a live profile path occupied by an
+// entry that is not a regular file (a symbolic link, a directory, a named
+// pipe, a socket, a device): it names the path, the kind, and the one remedy.
+// Like the sibling whole-profile failures ("exists but cannot be read",
+// "cannot be parsed") it carries the neutral `harness profile:` prefix — the
+// failure is the profile's, never the roster's.
+type nonRegularProfileError struct {
+	path string // repo-relative, slash-separated
+	kind string // what sits at the path, in the words every surface prints
+}
+
+func (e *nonRegularProfileError) Error() string {
+	return fmt.Sprintf("harness profile: %s is %s, not a regular file; the harness profile is inspected before it is opened and an entry that is not a regular file is never read (an open on a named pipe blocks until a writer appears). Remove or move the entry aside by hand, then re-run the command", e.path, e.kind)
+}
+
+func (e *nonRegularProfileError) Unwrap() error { return errNonRegularProfile }
+
+// readLiveProfile inspects the live profile under target and reads it only
+// when it is a regular file — through readLiveEntry, the one reader every
+// managed path goes through, so the profile and the managed paths can never
+// disagree about what counts as non-regular or about how it is named.
+func readLiveProfile(target string) liveEntry {
+	return readLiveEntry(target, harnessProfileName)
+}
+
+// profileRefusal returns the typed refusal when an inspected profile entry is
+// not a regular file, and nil for every other state.
+func profileRefusal(e liveEntry) error {
+	if e.state != liveEntryNotRegular {
+		return nil
+	}
+	return &nonRegularProfileError{path: harnessProfileName, kind: e.kind()}
+}
+
+// profileBytes is the LENIENT read: the bytes of a regular live profile, or
+// (nil, false) when it is absent, not a regular file, or could not be read. It
+// never blocks (the entry is inspected before anything opens it) and never
+// reports — the readers that use it have no error channel, and the refusal is
+// the strict readers' to give.
+func profileBytes(target string) (raw []byte, ok bool) {
+	e := readLiveProfile(target)
+	if e.state != liveEntryRegular {
+		return nil, false
+	}
+	return e.bytes, true
+}
+
 // readProfileAnswers reads the LIVE S3 vh-harness-profile.yml at
 // <target>/vh-harness-profile.yml (the platform_armed feature-surface authority)
 // and projects it onto flat render answers the GoTemplateRenderer consumes via
@@ -40,9 +129,11 @@ const harnessProfileName = ".vh-agent-harness/vh-harness-profile.yml"
 //
 // A missing OR invalid profile yields an empty map (defaults). Doctor reports the
 // real validation error separately; render never aborts on a malformed profile.
+// This is a LENIENT reader: an entry at the path that is not a regular file
+// reads as an unreadable profile (the defaults), never a block.
 func readProfileAnswers(target string) map[string]string {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err != nil {
+	raw, ok := profileBytes(target)
+	if !ok {
 		// Greenfield: the live profile is being SEEDED this same run and isn't on
 		// disk yet, so fall back to the EMBEDDED platform-default profile. This
 		// keeps the render (e.g. opencode.jsonc's `features.backlog` block)
@@ -101,9 +192,10 @@ func projectProfileAnswers(raw []byte) map[string]string {
 // activeOverlays returns the overlay pack names selected in the live profile, in
 // declared order. It is the Slice-4 overlay-selection read site (each pack is
 // rendered + merged when present here). Missing/invalid profile -> no overlays.
+// Lenient: an entry at the path that is not a regular file reads as no overlays.
 func activeOverlays(target string) []string {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err != nil {
+	raw, ok := profileBytes(target)
+	if !ok {
 		return nil
 	}
 	if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {
@@ -195,11 +287,12 @@ func corpusDefaultFeatures() map[string]bool {
 // Malformed/unreadable live profile -> platform default verbatim (doctor
 // reports the schema error separately; render never trusts a malformed profile
 // but still honors the platform's shipped-pilot defaults so a broken profile
-// does not silently strip pilots).
+// does not silently strip pilots). Lenient: an entry at the path that is not a
+// regular file reads as an unreadable profile (the platform default).
 func reconciledFeatures(target string) map[string]bool {
 	merged := corpusDefaultFeatures()
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err != nil {
+	raw, ok := profileBytes(target)
+	if !ok {
 		return merged // greenfield; platform default verbatim
 	}
 	if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {
@@ -398,10 +491,12 @@ func corpusDefaultProfileSelection() []resolver.CapabilityID {
 //     to seed, avoiding spurious drift on the first doctor/update).
 //   - malformed/unreadable -> nil selection (baseline-only). Doctor reports the
 //     schema error separately; render never aborts on a malformed profile.
+//     Lenient: an entry at the path that is not a regular file reads as
+//     malformed.
 //   - valid file -> preset(profile) ∪ capabilities:.
 func readProfileSelection(target string) []resolver.CapabilityID {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err != nil {
+	raw, ok := profileBytes(target)
+	if !ok {
 		return corpusDefaultProfileSelection() // greenfield; render the seeded shape
 	}
 	if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {
@@ -466,7 +561,20 @@ func readProfileSelection(target string) []resolver.CapabilityID {
 // features the seeded profile will carry, so install renders — including
 // --dry-run previews — exactly what the first update will re-render from the
 // seeded live profile (preview/apply parity).
+//
+// STRICT about the profile entry: the profile is inspected before anything
+// opens it, and an entry at its path that is not a regular file returns the
+// typed refusal (*nonRegularProfileError). Every caller that can report an
+// error — the render (update, accept-platform, doctor's managed-drift,
+// `diff`'s inventory) — reports it; the callers that cannot (renderPackSet's
+// discovery surfaces) fall back, and none of them blocks on the entry.
 func resolveCapabilityAnswers(target string, bootstrap []byte) (answers map[string]string, renderPacks []string, catalog *resolver.Catalog, selected *resolver.CapabilitySet, err error) {
+	// The refusal is returned unwrapped: the one caller that surfaces an
+	// error (the render) prefixes `seam:` itself, so a prefix here would
+	// print twice on the `diff` path.
+	if perr := profileRefusal(readLiveProfile(target)); perr != nil {
+		return nil, nil, nil, nil, perr
+	}
 	contribs, derr := discoverPackContributions(target)
 	if derr != nil {
 		return nil, nil, nil, nil, fmt.Errorf("seam: %w", derr)
@@ -815,31 +923,41 @@ func parseBootstrapSelection(raw []byte) (profile string, capabilities, overlays
 // (validated) are projected exactly as the live profile would be — otherwise
 // the corpus default. A present live profile always wins and the bootstrap is
 // ignored (greenfield-only by construction).
-func readProfileAnswersWithBootstrap(target string, bootstrap []byte) map[string]string {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err == nil {
+//
+// STRICT, and the seam's FIRST read of the profile (prepareSeamStaging): the
+// profile is inspected before anything opens it, and an entry at its path
+// that is not a regular file returns the typed refusal (*nonRegularProfileError)
+// instead of blocking. `update`, `update --dry-run` and `accept-platform`
+// fail with it, before any plan is built and before anything is written.
+func readProfileAnswersWithBootstrap(target string, bootstrap []byte) (map[string]string, error) {
+	e := readLiveProfile(target)
+	if perr := profileRefusal(e); perr != nil {
+		return nil, perr
+	}
+	if e.state == liveEntryRegular {
 		// Live profile present: historical behavior, bootstrap ignored.
-		if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {
-			return map[string]string{}
+		if errs := (schema.HarnessProfile{}).Validate(e.bytes); len(errs) > 0 {
+			return map[string]string{}, nil
 		}
-		return projectProfileAnswers(raw)
+		return projectProfileAnswers(e.bytes), nil
 	}
 	if len(bootstrap) > 0 {
 		if errs := validateBootstrapProfile(bootstrap); len(errs) > 0 {
-			return map[string]string{} // defensive; install pre-validates
+			return map[string]string{}, nil // defensive; install pre-validates
 		}
-		return projectProfileAnswers(bootstrap)
+		return projectProfileAnswers(bootstrap), nil
 	}
-	return corpusDefaultProfileAnswers()
+	return corpusDefaultProfileAnswers(), nil
 }
 
 // readProfileSelectionWithBootstrap is readProfileSelection with an optional
 // greenfield bootstrap: while the live profile is ABSENT, the selection is
 // preset ∪ explicit capabilities parsed from the bootstrap bytes — the exact
-// selection the seeded profile will drive on every subsequent render.
+// selection the seeded profile will drive on every subsequent render. Lenient
+// about the profile entry (see the reader tiers above).
 func readProfileSelectionWithBootstrap(target string, bootstrap []byte) []resolver.CapabilityID {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err == nil {
+	raw, ok := profileBytes(target)
+	if ok {
 		if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {
 			return nil // malformed; baseline-only (doctor reports the schema error)
 		}
@@ -857,10 +975,11 @@ func readProfileSelectionWithBootstrap(target string, bootstrap []byte) []resolv
 // bootstrap: while the live profile is ABSENT, the explicit overlays list is
 // parsed from the bootstrap bytes (so a full-recipe install actually RENDERS
 // the recipe's overlay packs on the first pass). Historical default when no
-// bootstrap is supplied (nil — the embedded default declares none).
+// bootstrap is supplied (nil — the embedded default declares none). Lenient
+// about the profile entry (see the reader tiers above).
 func activeOverlaysWithBootstrap(target string, bootstrap []byte) []string {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err == nil {
+	raw, ok := profileBytes(target)
+	if ok {
 		if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {
 			return nil
 		}
@@ -887,12 +1006,13 @@ func activeOverlaysWithBootstrap(target string, bootstrap []byte) []string {
 // reconciledFeaturesWithBootstrap is reconciledFeatures with an optional
 // greenfield bootstrap: while the live profile is ABSENT, the bootstrap's
 // features map is project-wins merged over the platform default — exactly the
-// merge a live profile carrying the same bytes would produce.
+// merge a live profile carrying the same bytes would produce. Lenient about
+// the profile entry (see the reader tiers above).
 func reconciledFeaturesWithBootstrap(target string, bootstrap []byte) map[string]bool {
 	merged := corpusDefaultFeatures()
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
+	raw, ok := profileBytes(target)
 	var live []byte
-	if err == nil {
+	if ok {
 		live = raw
 	} else if len(bootstrap) > 0 {
 		live = bootstrap
@@ -958,10 +1078,11 @@ func modulesDeprecationWarning(modules []string) string {
 // carries a now-meaningless `modules:`. (The embedded default no longer ships a
 // `modules:` block — it was removed once `profile:` presets replaced it — so
 // fresh greenfield profiles never carry the deprecated field.) A malformed
-// profile yields nil (doctor reports the schema error separately).
+// profile yields nil (doctor reports the schema error separately). Lenient
+// about the profile entry (see the reader tiers above).
 func liveProfileModules(target string) []string {
-	raw, err := os.ReadFile(filepath.Join(target, harnessProfileName))
-	if err != nil {
+	raw, ok := profileBytes(target)
+	if !ok {
 		return nil // greenfield; no live profile to warn about
 	}
 	if errs := (schema.HarnessProfile{}).Validate(raw); len(errs) > 0 {

@@ -11,8 +11,19 @@
 //       started on a model DIFFERENT from the configured default, so that is
 //       told apart from falling back to the default (see DEFAULT_MODEL below)
 //   O3  the seat prompt is delivered and every result is attributed to the
-//       seat it was requested from (no collision between same-suffix ids)
+//       seat it was requested from (no collision between same-suffix ids);
+//       no seat's system prompt opens with raw YAML frontmatter
 //   O4  the two same-suffix seats overlap in time (parallel dispatch)
+//   O5  every declared seat receives the SAME system prompt as the shipped
+//       seat, byte for byte apart from the runtime's one model-identification
+//       line (the seats run on different models by design — see O2)
+//   O6  with no declared seat the generated body-only leaf prompt is
+//       retained as it is — never removed, quiet, doctor HEALTHY, diff
+//       clean — and `update --dry-run` says so once (retention scenario)
+//   O7  a dormant copy is not refreshed; re-declaring the seats refreshes
+//       it from the live leaf prompt without a foreign-file refusal, and
+//       every seat receives the same system prompt again (O5 re-run on the
+//       re-declared fixture — retention scenario)
 //   N1  a seat with no registered agent block is never silently reviewed
 //   N2  a membership-inconsistent compiled artifact is refused by the
 //       reference loader/doctor before dispatch, and on the live path the
@@ -37,7 +48,7 @@
 //
 // Usage (host):
 //   node tests/e2e/review-roster-canary/run-e2e.mjs [--skip-build]
-//     [--only main,n1,n2] [--barrier-ms 20000] [--rebuild-image]
+//     [--only main,n1,n2,retention] [--barrier-ms 20000] [--rebuild-image]
 //   --skip-build  reuse the existing bin/vh-agent-harness instead of building
 //                 it: no build runs, so the run is NOT bound to the tree by a
 //                 build — the receipt says REUSED and S0-build is informational.
@@ -82,6 +93,14 @@ export const SEAT = {
 };
 const ORCHESTRATOR = "commit-reviewer";
 const PROVIDER = "mock";
+// The leaf prompt: the single source of truth (a shipped agent file, loaded
+// by OpenCode as an agent) and the body-only copy the harness derives from it
+// for every DECLARED seat. OpenCode substitutes a `{file:}` prompt reference
+// with the RAW file, so a declared block pointed at the agent file would
+// receive its YAML frontmatter too; pointed at the body-only copy it receives
+// exactly what a file-loaded seat receives. O5 asserts that on the wire.
+const LEAF_SOURCE_REL = ".opencode/agents/commit-reviewer-a.md";
+const LEAF_PROMPT_REL = ".opencode/config/commit-reviewer-leaf-prompt.md";
 // TWO distinct models for the agents that carry no `model` key (the
 // orchestrator and the fallback seat), so that "inherits the calling session's
 // model" (A) is distinguishable from "falls back to the configured default" (B):
@@ -137,7 +156,7 @@ const SUITE_FILES = [
 // the suite files so the receipt binds the tree the binary was built from.
 const BUILD_INPUT_PATHS = ["Makefile", "go.mod", "go.sum", "corpus.go", "core_manifest.go", "cmd", "internal", "templates"];
 
-const SCENARIOS = ["smoke", "main", "n1", "n2"];
+const SCENARIOS = ["smoke", "main", "n1", "n2", "retention"];
 // The FIXED set of required check ids. The required count is asserted against
 // this list (S6-required-coverage), never taken from whatever happened to run:
 // an expected id that is missing fails the run, and so does a required check
@@ -145,9 +164,10 @@ const SCENARIOS = ["smoke", "main", "n1", "n2"];
 const REQUIRED_CHECKS = {
     always: ["S0-build", "S1-image", "S2a-mock-direct", "S2b-barrier-timeout", "S6-required-coverage"],
     smoke: ["S2c-runtime-smoke"],
-    main: ["S3-install[main]", "S3-update[main]", "S3-agent-blocks[main]", "S3-doctor[main]", "O1", "O2", "O3", "O4"],
+    main: ["S3-install[main]", "S3-update[main]", "S3-agent-blocks[main]", "S3-doctor[main]", "O1", "O2", "O3", "O4", "O5"],
     n1: ["S3-install[n1]", "S3-update[n1]", "S3-agent-blocks[n1]", "S3-doctor[n1]", "N1"],
     n2: ["S3-install[n2]", "S3-update[n2]", "S3-agent-blocks[n2]", "S3-doctor[n2]", "N2"],
+    retention: ["S3-install[retention]", "S3-update[retention]", "S3-agent-blocks[retention]", "S3-doctor[retention]", "O6", "O7"],
 };
 
 // Required ids for one invocation: the always-set (S0-build only when a build
@@ -344,6 +364,27 @@ function decide(ctx, id, name, subs, severity = "required") {
 // HOST: fixture rendering with the harness built from this tree
 // ═══════════════════════════════════════════════════════════════════════════
 
+// Is the generated leaf prompt exactly the rendered leaf prompt's BODY — the
+// tail behind the file's leading `---` frontmatter block, nothing more and
+// nothing less? Checked from the ends, with no re-implementation of the
+// stripper: the leaf prompt must END with the generated text, what was
+// removed must be a block that closes with `---`, and the generated text must
+// not itself open with a fence (under-stripping).
+function leafPromptTail(root) {
+    const genPath = path.join(root, LEAF_PROMPT_REL);
+    if (!fs.existsSync(genPath)) return { ok: false, detail: `${LEAF_PROMPT_REL} is absent` };
+    const gen = fs.readFileSync(genPath, "utf8");
+    const raw = fs.readFileSync(path.join(root, LEAF_SOURCE_REL), "utf8");
+    const removed = raw.slice(0, raw.length - gen.length);
+    const ok = raw.endsWith(gen) && /^---[ \t]*\r?\n/.test(raw) && !gen.startsWith("---") && removed.trimEnd().endsWith("---") && gen.trim().length > 0;
+    return {
+        ok,
+        detail: ok
+            ? `${gen.length} chars = the ${raw.length}-char ${LEAF_SOURCE_REL} minus its ${removed.length}-char frontmatter block`
+            : `generated ${gen.length} chars, leaf ${raw.length} chars: leaf ends with generated=${raw.endsWith(gen)}, removed block closes with ---=${removed.trimEnd().endsWith("---")}, generated opens with a fence=${gen.startsWith("---")}`,
+    };
+}
+
 function renderFixture(ctx, dir, name) {
     const { steps } = ctx;
     const fixture = path.join(dir, "fixture");
@@ -522,9 +563,23 @@ function renderFixture(ctx, dir, name) {
                 name: `${SEAT.perf} model = {file:./.local/config/agent-model/${SEAT.perf}}`,
             },
             {
-                ok: !members.error && /"prompt"\s*:\s*"\{file:\.opencode\/agents\/commit-reviewer-a\.md\}"/.test(members[SEAT.sec]),
-                name: `${SEAT.sec} runs the managed leaf prompt`,
+                ok: !members.error && /"prompt"\s*:\s*"\{file:\.opencode\/config\/commit-reviewer-leaf-prompt\.md\}"/.test(members[SEAT.sec]),
+                name: `${SEAT.sec} runs the generated body-only leaf prompt`,
             },
+            {
+                ok: !members.error && /"prompt"\s*:\s*"\{file:\.opencode\/config\/commit-reviewer-leaf-prompt\.md\}"/.test(members[SEAT.perf]),
+                name: `${SEAT.perf} runs the generated body-only leaf prompt`,
+            },
+            {
+                // Neither declared seat references the agent file itself: a
+                // `{file:}` reference to it would deliver the raw frontmatter.
+                ok: !members.error && ![SEAT.sec, SEAT.perf].some((id) => members[id].includes(LEAF_SOURCE_REL)),
+                name: `no declared seat references ${LEAF_SOURCE_REL} directly`,
+            },
+            (() => {
+                const tail = members.error ? { ok: false, detail: members.error } : leafPromptTail(fixture);
+                return { ok: tail.ok, name: "the generated leaf prompt is the rendered leaf prompt's body (the tail behind its frontmatter)", detail: tail.detail };
+            })(),
             { ok: !members.error && !/\n\s*"model"\s*:/.test(members[SEAT.fallback]), name: `${SEAT.fallback} carries NO model key (inherits the session model)` },
             { ok: !members.error && !/\n\s*"model"\s*:/.test(members[ORCHESTRATOR]), name: `${ORCHESTRATOR} carries NO model key` },
             {
@@ -833,6 +888,37 @@ function modelLine(ev, seat) {
     return `${reqs.length} request(s), model(s) on the wire: ${models.join(",") || "(none)"}`;
 }
 
+// ── O5 helpers: one prompt body for every seat ──
+// Whole-prompt byte equality is impossible by this suite's own design: O2
+// runs every seat on a DIFFERENT model, and OpenCode names the model in the
+// first line of its environment block (v1.19.6 session/system.ts:
+// `You are powered by the model named ${model.api.id}. The exact model ID is
+// ${model.providerID}/${model.api.id}`). That ONE line is the ONLY text O5
+// normalizes: it is matched as a whole line, it must carry the request's own
+// wire model, and it must occur exactly once. Nothing else is touched — no
+// whitespace is trimmed, no other line is rewritten — and everything else
+// must be byte-identical.
+const MODEL_LINE_PLACEHOLDER = "<the runtime's model-identification line, normalized by O5>";
+function normalizeModelLine(system, model) {
+    const line = `You are powered by the model named ${model}. The exact model ID is ${PROVIDER}/${model}`;
+    const re = new RegExp(`^${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "gm");
+    const occurrences = (system.match(re) ?? []).length;
+    return { text: system.replace(re, MODEL_LINE_PLACEHOLDER), occurrences };
+}
+
+function sha256hex(text) {
+    return "sha256:" + crypto.createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+// The first differing line of two texts, for the evidence when equality fails.
+function firstDiffLine(a, b) {
+    const la = a.split("\n");
+    const lb = b.split("\n");
+    const i = la.findIndex((line, n) => line !== lb[n]);
+    if (i < 0) return la.length === lb.length ? "identical" : `line count ${la.length} vs ${lb.length}`;
+    return `line ${i + 1}: ${JSON.stringify(trim(la[i], 80))} vs ${JSON.stringify(trim(lb[i], 80))}`;
+}
+
 // Shared sub-assertion: EVERY scenario (smoke, main, n1, n2) asserts that no
 // permission ask was auto-rejected in its `opencode run` (a missing collect
 // record cannot pass it).
@@ -857,6 +943,195 @@ function assertSmoke(ctx, col) {
             { ok: textLines.length > 0, name: "a text part was streamed", detail: oneLine(textLines[0]?.part?.text, 120) },
             { ok: sawSession, name: `the mock saw ≥1 request on model=${SESSION_MODEL} (the \`--model\` value; the configured default is ${DEFAULT_MODEL})`, detail: `models on the wire: ${[...new Set(ev.requests.map((q) => q.model))].join(",") || "(none)"}; ${ev.requests.length} request(s)` },
             noAutoReject(col),
+        ],
+    );
+}
+
+// The O5 comparison — one prompt body for every seat — as the sub-checks of
+// one decide(). Shared with O7, which re-runs it on the re-declared retention
+// fixture: the mock kept every request's full system prompt
+// (system/<seq>.txt); declared seats (config-block agents) and the shipped
+// seat (a file-loaded agent) must receive the SAME text, and the one
+// permitted difference is the runtime's model-identification line (see
+// normalizeModelLine), because O2 runs the seats on different models.
+function promptParitySubs(col, r, ev, seats) {
+    const genPath = path.join(r.fixture, LEAF_PROMPT_REL);
+    const leafBody = fs.existsSync(genPath) ? fs.readFileSync(genPath, "utf8").trim() : null;
+    const kept = (q) => {
+        const file = path.join(col.out, "system", `${q.seq}.txt`);
+        return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+    };
+    const leafReqs = seats.flatMap((seat) => ev.leafRequests(seat).map((q) => ({ seat, q })));
+    const normalized = leafReqs.map(({ seat, q }) => {
+        const text = kept(q);
+        if (text === null) return { seat, q, missing: true };
+        const n = normalizeModelLine(text, q.model);
+        return { seat, q, text, intact: sha256hex(text) === q.system_sha256, ...n, hash: sha256hex(n.text), head: !!leafBody && text.startsWith(leafBody) };
+    });
+    const normHashes = (seat) => [...new Set(normalized.filter((n) => n.seat === seat && !n.missing).map((n) => n.hash))].sort();
+    const sameAsShipped = (seat) => {
+        const a = normHashes(seat);
+        const b = normHashes(SEAT.fallback);
+        return a.length > 0 && JSON.stringify(a) === JSON.stringify(b);
+    };
+    const diffAgainstShipped = (seat) => {
+        const mine = normalized.find((n) => n.seat === seat && !n.missing);
+        const ref = normalized.find((n) => n.seat === SEAT.fallback && !n.missing);
+        return mine && ref ? firstDiffLine(mine.text, ref.text) : "no request to compare";
+    };
+    const allHashes = [...new Set(normalized.filter((n) => !n.missing).map((n) => n.hash))];
+    return [
+        {
+            ok: leafReqs.length > 0 && normalized.every((n) => !n.missing),
+            name: "every leaf request's full system prompt was kept by the mock (system/<seq>.txt)",
+            detail: `${normalized.filter((n) => !n.missing).length}/${leafReqs.length} kept`,
+        },
+        {
+            ok: normalized.every((n) => !n.missing && n.intact),
+            name: "each kept system prompt hashes to the sha256 the mock logged for that request",
+            detail: `${normalized.filter((n) => n.intact).length}/${leafReqs.length} intact`,
+        },
+        {
+            ok: normalized.every((n) => !n.missing && n.occurrences === 1),
+            name: "exactly ONE model-identification line per system prompt — the only text normalized (no trimming, no whitespace rewritten)",
+            detail: normalized.map((n) => `#${n.q.seq}:${n.q.model}:${n.missing ? "missing" : n.occurrences}`).join(" "),
+        },
+        ...[SEAT.sec, SEAT.perf].map((seat) => ({
+            ok: sameAsShipped(seat),
+            name: `${seat}: every request's system prompt equals ${SEAT.fallback}'s byte for byte once that one line is replaced (${ev.leafRequests(seat).length} vs ${ev.leafRequests(SEAT.fallback).length} requests)`,
+            detail: sameAsShipped(seat)
+                ? `normalized sha256 ${normHashes(seat)[0]} on both sides`
+                : `normalized ${seat}=${normHashes(seat).join(",") || "(none)"} ${SEAT.fallback}=${normHashes(SEAT.fallback).join(",") || "(none)"}; first difference between the raw prompts: ${diffAgainstShipped(seat)}`,
+        })),
+        {
+            ok: allHashes.length === 1 && leafReqs.length > 0,
+            name: `all ${leafReqs.length} leaf requests (every seat, every turn) reduce to ONE system prompt`,
+            detail: allHashes.join(",") || "(none)",
+        },
+        ...seats.map((seat) => ({
+            ok: !!leafBody && normalized.filter((n) => n.seat === seat).every((n) => !n.missing && n.head),
+            name: `${seat}: the system prompt opens with the generated body-only leaf prompt (${leafBody?.length ?? 0} chars)`,
+            detail: normalized.filter((n) => n.seat === seat).map((n) => `#${n.q.seq}:${n.missing ? "missing" : n.head}`).join(" "),
+        })),
+    ];
+}
+
+// One path's origin-hash record (`.vh-agent-harness/origin-hashes.json`), or
+// null when the file or the entry is absent. The record is the harness's
+// proof that it wrote the file; a retained copy must keep it.
+function readOriginEntry(root, rel) {
+    const file = path.join(root, ".vh-agent-harness", "origin-hashes.json");
+    if (!fs.existsSync(file)) return null;
+    try {
+        return JSON.parse(fs.readFileSync(file, "utf8")).origin_hashes?.[rel] ?? null;
+    } catch {
+        return null;
+    }
+}
+
+// The number of agent blocks whose `prompt` references the generated leaf
+// prompt — the declared seats' registration in opencode.jsonc.
+function declaredLeafPromptRefs(text) {
+    return [...text.matchAll(/"prompt"\s*:\s*"\{file:\.opencode\/config\/commit-reviewer-leaf-prompt\.md\}"/g)].length;
+}
+
+// ── O6 / O7: the retained body-only leaf prompt ──
+// A copy the harness generated is never removed automatically. O6: with no
+// declared seat the file is kept exactly as it is — the live update is
+// quiet, the dry-run says once that the file is retained, its origin-hash
+// record is carried forward, doctor stays HEALTHY and diff reports nothing.
+// O7: a dormant copy is not refreshed (a sentinel survives a dormant
+// update), and re-declaring the seats refreshes it from the live leaf prompt
+// — never a foreign-file refusal — after which every seat receives the same
+// system prompt again (the O5 comparison, re-run on the re-declared fixture
+// in a second container run).
+function assertRetention(ctx, dir, r, barrierMs) {
+    const { fixture, harnessEnv } = r;
+    const genPath = path.join(fixture, LEAF_PROMPT_REL);
+    const declPath = path.join(fixture, ".opencode", "repo-configs", "review-roster.json");
+    const harness = (label, args, cwd = REPO) => run(ctx.steps, label, HARNESS, args, { cwd, env: harnessEnv });
+    const jsoncText = () => fs.readFileSync(path.join(fixture, "opencode.jsonc"), "utf8");
+    const declaredMembers = () => {
+        try {
+            locateJsonObjectMember(jsoncText(), SEAT.sec);
+            locateJsonObjectMember(jsoncText(), SEAT.perf);
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    // ── O6: undeclare, then the dormant life ──
+    const declaredBefore = fs.readFileSync(genPath, "utf8");
+    const originBefore = readOriginEntry(fixture, LEAF_PROMPT_REL);
+    fs.rmSync(declPath);
+    const dry = harness("S5-retention-dry-run", ["update", "--dry-run", "--target", fixture]);
+    const dormant = harness("S5-retention-update", ["update", "--target", fixture]);
+    const doctor = harness("S5-retention-doctor", ["doctor", "--target", fixture]);
+    const dsum = doctorSummary(doctor);
+    const doctorText = doctor.stdout + doctor.stderr;
+    const diff = harness("S5-retention-diff", ["diff"], fixture);
+    const dormantText = dormant.stdout + dormant.stderr;
+    const diffText = diff.stdout + diff.stderr;
+    const kept = fs.existsSync(genPath) && fs.readFileSync(genPath, "utf8") === declaredBefore;
+    const originAfter = readOriginEntry(fixture, LEAF_PROMPT_REL);
+    const notices = dry.stderr.match(/seam: notice: [^\n]*/g) ?? [];
+    const retainedLine = (doctorText.match(/retained: [^\n]*/) || [""])[0];
+    decide(
+        ctx,
+        "O6",
+        "with no declared seat the generated leaf prompt is retained as it is — never removed, quiet, with doctor HEALTHY and diff clean — and the dry-run says so once",
+        [
+            { ok: dry.exit === 0, name: "update --dry-run exit 0", detail: `exit ${dry.exit} — ${oneLine(firstMeaningful(dry), 120)}` },
+            { ok: notices.length === 1 && notices[0].includes(`${LEAF_PROMPT_REL} is a retained body-only leaf prompt`), name: "update --dry-run prints exactly ONE retention notice", detail: oneLine(notices[0] ?? "(none)", 240) },
+            { ok: fs.readFileSync(genPath, "utf8") === declaredBefore, name: "the dry-run wrote nothing (the file is as it was)" },
+            { ok: dormant.exit === 0, name: "update exit 0", detail: `exit ${dormant.exit} — ${oneLine((dormant.stdout.match(/review roster:[^\n]*/) || [""])[0], 160)}` },
+            {
+                ok: !dormantText.includes(LEAF_PROMPT_REL) && !/seam: (?:notice|warning):[^\n]*leaf prompt/.test(dormantText),
+                name: "the live dormant update is quiet about the retained copy (no path, no notice, no warning)",
+                detail: oneLine((dormantText.match(/seam: (?:notice|warning):[^\n]*/) || ["(no seam notice/warning line)"])[0], 160),
+            },
+            { ok: kept, name: "the file is kept byte for byte", detail: kept ? `${declaredBefore.length} chars` : "changed or gone" },
+            { ok: !!originBefore && originAfter === originBefore, name: "its origin-hash record is carried forward", detail: `before=${originBefore ?? "(none)"} after=${originAfter ?? "(none)"}` },
+            { ok: declaredLeafPromptRefs(jsoncText()) === 0 && !declaredMembers(), name: "no declared block remains (no agent references the leaf prompt)", detail: `${declaredLeafPromptRefs(jsoncText())} reference(s); declared members present=${declaredMembers()}` },
+            { ok: doctor.exit === 0 && dsum.healthy, name: "doctor is HEALTHY", detail: `exit ${doctor.exit}${dsum.fails.length ? `, FAIL: ${dsum.fails.join(", ")}` : ""}` },
+            { ok: /review-roster PASS/.test(doctorText), name: "review-roster PASS", detail: dsum.rosterLine },
+            { ok: retainedLine.includes(`retained: ${LEAF_PROMPT_REL}`), name: "doctor's review-roster section carries the one informational retained line", detail: oneLine(retainedLine || "(none)", 240) },
+            { ok: diff.exit === 0 && /\b0 unexpected\b/.test(diffText) && !diffText.includes(LEAF_PROMPT_REL), name: "diff reports nothing unexpected and nothing about the retained copy", detail: `exit ${diff.exit}; ${oneLine((diffText.match(/summary:[^\n]*/) || [""])[0], 160)}` },
+        ],
+    );
+
+    // ── O7: a sentinel survives a dormant update; re-declaring refreshes ──
+    const sentinel = "# SENTINEL — written over the retained copy while dormant; not the leaf prompt.\n";
+    fs.writeFileSync(genPath, sentinel);
+    const beside = harness("S5-retention-sentinel-update", ["update", "--target", fixture]);
+    const sentinelKept = fs.existsSync(genPath) && fs.readFileSync(genPath, "utf8") === sentinel;
+    const originKept = readOriginEntry(fixture, LEAF_PROMPT_REL) === originBefore;
+    fs.writeFileSync(declPath, JSON.stringify(DECLARATION, null, 4) + "\n");
+    const redeclared = harness("S5-retention-redeclare-update", ["update", "--target", fixture]);
+    const tail = leafPromptTail(fixture);
+    const refreshed = fs.existsSync(genPath) && fs.readFileSync(genPath, "utf8") === declaredBefore;
+    const refs = declaredLeafPromptRefs(jsoncText());
+    const besideText = beside.stdout + beside.stderr;
+    const redeclaredText = redeclared.stdout + redeclared.stderr;
+    // The parity half needs the runtime: a second container run, on the
+    // re-declared fixture (the declared seats are registered again).
+    const col = dockerCollect(ctx, dir, "retention", Math.min(barrierMs, 3000), 180000);
+    const ev = loadEvidence(col.out, [SEAT.fallback, SEAT.sec, SEAT.perf]);
+    decide(
+        ctx,
+        "O7",
+        "a dormant copy is not refreshed; re-declaring a seat refreshes it from the live leaf prompt without a foreign-file refusal, and every seat receives the same system prompt again",
+        [
+            { ok: beside.exit === 0 && !besideText.includes(LEAF_PROMPT_REL), name: "the dormant update beside the sentinel succeeds and is quiet", detail: `exit ${beside.exit}` },
+            { ok: sentinelKept, name: "a dormant update leaves the sentinel untouched (no refresh while dormant)", detail: sentinelKept ? `${sentinel.length} chars kept` : "changed or gone" },
+            { ok: originKept, name: "the origin-hash record is still carried", detail: `record=${originKept ? "carried" : "changed or gone"}` },
+            { ok: redeclared.exit === 0 && !redeclaredText.includes("not generated by the harness"), name: "re-declaring the seats refreshes the copy — never a foreign-file refusal", detail: `exit ${redeclared.exit}; ${oneLine((redeclared.stdout.match(/review roster:[^\n]*/) || [""])[0], 160)}` },
+            { ok: refreshed && tail.ok, name: "the file is the rendered leaf prompt's body again", detail: tail.detail },
+            { ok: refs === 2, name: "both declared seats reference the leaf prompt again", detail: `${refs} reference(s)` },
+            { ok: col.result.exit === 0 && col.collect?.run?.exit === 0, name: "the second container run completed", detail: `container exit ${col.result.exit}, opencode exit ${col.collect?.run?.exit}` },
+            noAutoReject(col),
+            ...promptParitySubs(col, r, ev, [SEAT.fallback, SEAT.sec, SEAT.perf]),
         ],
     );
 }
@@ -1013,6 +1288,17 @@ function assertMain(ctx, col, r) {
                     detail: reqs.map((q) => `#${q.seq}:prompt=${q.markers?.leaf_prompt},body=${q.markers?.leaf_body}`).join(" "),
                 };
             }),
+            ...seats.map((seat) => {
+                // A `{file:}` prompt reference is substituted with the RAW
+                // file. A seat whose system prompt opens with `---` is getting
+                // the agent file's YAML frontmatter as part of its prompt.
+                const reqs = ev.leafRequests(seat);
+                return {
+                    ok: reqs.length > 0 && reqs.every((q) => q.system_starts_with_frontmatter === false),
+                    name: `${seat}: no request's system prompt opens with raw YAML frontmatter`,
+                    detail: reqs.map((q) => `#${q.seq}:frontmatter=${q.system_starts_with_frontmatter}`).join(" "),
+                };
+            }),
             ...seats.map((seat) => ({
                 ok: !!tokens[seat] && tokensSeen[seats.indexOf(seat)].length === 1 && tokensSeen[seats.indexOf(seat)][0] === tokens[seat],
                 name: `${seat}: every request carries the dispatched token ${tokens[seat]}`,
@@ -1097,6 +1383,9 @@ function assertMain(ctx, col, r) {
             },
         ],
     );
+
+    // ── O5 one prompt body for every seat ── (the shared comparison below)
+    decide(ctx, "O5", "every declared seat receives the same system prompt as the shipped seat, byte for byte apart from the runtime's one model-identification line", promptParitySubs(col, r, ev, seats));
 
     // ── N3 disclosure (observation) ──
     const disc = (aggregate?.validation_notes ?? []).filter((n) => /session-model disclosure/.test(n));
@@ -1253,6 +1542,14 @@ async function mockSelfTests(ctx) {
         const sse = stream.text.split("\n").filter((l) => l.startsWith("data: ") && !l.includes("[DONE]")).map((l) => JSON.parse(l.slice(6)));
         const streamText = sse.map((c) => c.choices?.[0]?.delta?.content ?? "").join("");
         const reqtok = (plainJson.choices?.[0]?.message?.content ?? "").match(/REQTOKEN:(rt\d+-[0-9a-f]+)/)?.[1] ?? null;
+        // The mock keeps every request's full system prompt beside its log
+        // (system/<seq>.txt) and logs its sha256 — the pair O5 compares byte
+        // for byte. Prove the pair exists for THIS request before any
+        // scenario relies on it: the file is present and hashes to the value
+        // the log carries for that seq.
+        const logged = readJsonl(logFile).find((r) => r.ev === "request" && r.reqtok === reqtok) ?? null;
+        const keptFile = logged ? path.join(path.dirname(logFile), "system", `${logged.seq}.txt`) : null;
+        const keptHash = keptFile && fs.existsSync(keptFile) ? sha256(keptFile) : null;
         decide(
             ctx,
             "S2a-mock-direct",
@@ -1264,6 +1561,11 @@ async function mockSelfTests(ctx) {
                 { ok: /REVIEW-SEAT:commit-reviewer-sec-audit REVIEW-TOKEN:lt-selftest REQTOKEN:rt\d+-[0-9a-f]+/.test(plainJson.choices?.[0]?.message?.content ?? "") && /"schema_version": 2/.test(plainJson.choices?.[0]?.message?.content ?? ""), name: "reply is the review-shaped v2 verdict and echoes seat, leaf token and request token", detail: oneLine((plainJson.choices?.[0]?.message?.content ?? "").match(/REVIEW-SEAT:[^\n]*/), 140) },
                 { ok: stream.status === 200 && /REQTOKEN:rt\d+-[0-9a-f]+/.test(streamText) && sse.at(-1)?.choices?.[0]?.finish_reason === "stop", name: "POST /v1/chat/completions (SSE stream) -> 200 with token + finish_reason stop", detail: oneLine(streamText, 120) },
                 { ok: !!reqtok && readJsonl(logFile).some((r) => r.ev === "request" && r.reqtok === reqtok) && readJsonl(logFile).some((r) => r.ev === "response" && r.reqtok === reqtok), name: "the request and response are logged under the same reqtok", detail: `reqtok=${reqtok}` },
+                {
+                    ok: !!logged && !!keptHash && keptHash === logged.system_sha256,
+                    name: `system/<seq>.txt exists for the self-test request and hashes to the logged system_sha256`,
+                    detail: logged ? `system/${logged.seq}.txt ${keptHash ? "present" : "ABSENT"}; file sha256 ${String(keptHash ?? "-").slice(7, 19)} vs logged ${String(logged.system_sha256 ?? "-").slice(7, 19)} (${logged.system_chars} chars)` : `no request record for reqtok=${reqtok}`,
+                },
             ],
         );
     } finally {
@@ -1319,7 +1621,7 @@ function mockExcerpt(mock, seats) {
         if (r.ev === "request") {
             out.push(
                 `#${r.seq} REQ  model=${r.model} class=${r.klass} seat=${r.seat ?? "-"} turn=${r.turn} leaf_token=${r.leaf_token ?? "-"} reqtok=${r.reqtok} ` +
-                    `markers: orchestrator=${r.markers?.orchestrator_prompt} leaf=${r.markers?.leaf_prompt} leaf_body=${r.markers?.leaf_body} frontmatter=${r.system_starts_with_frontmatter} system_chars=${r.system_chars}`,
+                    `markers: orchestrator=${r.markers?.orchestrator_prompt} leaf=${r.markers?.leaf_prompt} leaf_body=${r.markers?.leaf_body} frontmatter=${r.system_starts_with_frontmatter} system_chars=${r.system_chars} system_sha256=${String(r.system_sha256 ?? "-").slice(7, 19)}`,
             );
         } else if (r.ev === "response") {
             const q = reqBySeq[r.seq];
@@ -1352,9 +1654,10 @@ function binaryLine(f) {
     return `- harness binary: \`${f.harnessVersion}\`, ${sha}`;
 }
 
-// Observation ONLY (the frontmatter inconsistency is a product defect left for
-// its own slice — no assertion here). The sentence is derived from the per-seat
-// values of this run instead of asserting the development observation.
+// Report only: the per-seat system-prompt head from THIS run's mock log. The
+// values are asserted elsewhere — O3 (no seat opens with YAML frontmatter)
+// and O5 (every seat receives the same prompt body) — so this sentence only
+// records what was observed, it never decides anything.
 function frontmatterObservation(bySeat) {
     const seats = Object.keys(bySeat);
     if (seats.length === 0) return "system-prompt head per seat: no leaf request was logged in this run, so nothing was observed.";
@@ -1363,16 +1666,7 @@ function frontmatterObservation(bySeat) {
         const chars = [...s.chars].sort((a, b) => a - b).join("/");
         return `${seat}: ${s.frontmatter}/${s.requests} request(s) open with YAML frontmatter (${chars} system chars)`;
     });
-    const declared = [SEAT.sec, SEAT.perf].filter((id) => bySeat[id]);
-    const opensWithFrontmatter = (id) => bySeat[id].frontmatter > 0;
-    let reading;
-    if (declared.length === 2 && bySeat[SEAT.fallback] && declared.every(opensWithFrontmatter) && !opensWithFrontmatter(SEAT.fallback)) {
-        reading = "as in the development observation: the declared seats receive the RAW prompt file INCLUDING its YAML frontmatter as the system-prompt head while the shipped seat receives the body only — inconsistent with file-loaded agents, a {file:} substitution artifact in the generated agent block";
-    } else if (seats.every((id) => !opensWithFrontmatter(id))) {
-        reading = "no seat's system prompt opens with YAML frontmatter in this run";
-    } else {
-        reading = "the pattern DIFFERS from the development observation (declared seats with frontmatter, shipped seat without)";
-    }
+    const reading = seats.every((id) => bySeat[id].frontmatter === 0) ? "no seat's system prompt opens with YAML frontmatter (asserted by O3)" : "some seat's system prompt opens with YAML frontmatter (O3 FAILED)";
     return `system-prompt head per seat, from the mock log: ${values.join("; ")} — ${reading}.`;
 }
 
@@ -1388,7 +1682,7 @@ function writeReceipt(ctx) {
     L.push(`Evidence label: **${LABEL}**. The runtime is the real OpenCode ${OPENCODE_VERSION}; every "model" is the scripted mock (\`mock-llm-server.mjs\`). Zero real or paid model calls; the container has no network.`, "");
     L.push(`- run directory: \`${path.relative(REPO, ctx.runDir)}\``);
     L.push(`- generated: ${new Date().toISOString()} (run stamp ${ctx.stamp})`);
-    L.push(`- scope: ${ctx.opts.only ? `PARTIAL — scenarios ${ctx.opts.only.join(",")}` : "full (smoke, main, n1, n2)"}`);
+    L.push(`- scope: ${ctx.opts.only ? `PARTIAL — scenarios ${ctx.opts.only.join(",")}` : "full (smoke, main, n1, n2, retention)"}`);
     L.push(`- result: **${failed.length ? "FAIL" : "PASS"}** — ${pass.length}/${required.length} required checks proven; ${checks.filter((c) => c.severity !== "required").length} informational${f.build?.outcome === "reused" ? " — BINARY REUSED (--skip-build): no build ran in this run, so nothing here binds bin/vh-agent-harness to the tree" : ""}`);
     // An early stop (set by the paths that return before the scenario loop
     // ends): say which stage was reached, and that the fixed list was NOT
@@ -1491,15 +1785,18 @@ function writeReceipt(ctx) {
     const cruxes = [
         ["O1", "declared seats are dispatched by FULL agent ID with distinct sessions"],
         ["O2", "each seat runs on its bound model; an unresolved seat inherits the calling session's model (session-model, distinguishable from the configured default)"],
-        ["O3", "the seat prompt is delivered and every result is attributed to the seat it was requested from"],
+        ["O3", "the seat prompt is delivered and every result is attributed to the seat it was requested from; no seat's system prompt opens with raw YAML frontmatter"],
         ["O4", "two same-suffix seats execute concurrently (overlapping intervals)"],
+        ["O5", "every declared seat receives the same system prompt as the shipped seat, byte for byte apart from the runtime's one model-identification line"],
+        ["O6", "with no declared seat the generated leaf prompt is retained as it is — never removed, quiet, doctor HEALTHY, diff clean — and the dry-run says so once"],
+        ["O7", "a dormant copy is not refreshed; re-declaring a seat refreshes it from the live leaf prompt without a foreign-file refusal, and every seat receives the same system prompt again"],
         ["N1", "an unregistered seat is never silently reviewed (refused before dispatch, or the runtime fails the task)"],
         ["N2", "a membership-inconsistent compiled artifact is refused by the reference loader/doctor, and on the live path a refusal propagates to the root with zero dispatch (refusal SCRIPTED)"],
         ["N2-label", "a REAL orchestrator model refuses on a membership-inconsistent artifact"],
         ["N3", "the orchestrator's output names the fallback seat and its inherited model (Decision 7.2)"],
     ];
     L.push("## Behavioral closure", "", ...cruxes.flatMap(([id, name]) => [fence(id, name, byId[id]), ""]));
-    if (f.observations?.length) L.push("## Product observations (report only — not fixed in this slice)", "", ...f.observations.map((o) => `- ${o}`), "");
+    if (f.observations?.length) L.push("## Observations (report only — the values are asserted by the checks above)", "", ...f.observations.map((o) => `- ${o}`), "");
     fs.writeFileSync(path.join(ctx.runDir, "receipt.md"), L.join("\n") + "\n");
     return path.join(ctx.runDir, "receipt.md");
 }
@@ -1699,6 +1996,12 @@ async function hostMain(opts) {
             say(`\nSTOPPED in renderFixture[${scenario}]: ${oneLine(message, 300)} — receipt: ${path.relative(REPO, path.join(ctx.runDir, "receipt.md"))}`);
             return 1;
         }
+        // retention: its own host-side sequence (undeclare → dormant →
+        // re-declare) and its own container run; no negative-control tamper.
+        if (scenario === "retention") {
+            assertRetention(ctx, dir, r, opts.barrierMs);
+            continue;
+        }
         if (scenario === "main") {
             facts.mainFixtureHead = r.fixtureHead;
             facts.mainCommits = r.commits;
@@ -1782,12 +2085,14 @@ if (process.argv[2] === "collect") {
         process.stdout.write(
             [
                 "review-roster canary — " + LABEL,
-                "usage: node tests/e2e/review-roster-canary/run-e2e.mjs [--skip-build] [--only main,n1,n2] [--barrier-ms N] [--rebuild-image]",
+                "usage: node tests/e2e/review-roster-canary/run-e2e.mjs [--skip-build] [--only main,n1,n2,retention] [--barrier-ms N] [--rebuild-image]",
                 `  env CANARY_RUNS_DIR=<dir>  relocate the run root (default ${path.relative(REPO, RUNS_ROOT)}; the runtime value is printed as "run directory" at start; must resolve inside the repo)`,
                 "  host mode builds the image if needed, runs `make build` (required check S0-build: a",
                 "  failed build stops the run before any fixture is rendered), renders the fixture,",
-                "  runs the pinned OpenCode container with --network none, asserts O1-O4/N1-N2 (N2's live-path",
-                "  refusal is SCRIPTED by the mock; N3 is recorded as observation only) and",
+                "  runs the pinned OpenCode container with --network none, asserts O1-O7/N1-N2 (O5 compares the seats'",
+                "  system prompts byte for byte; O6/O7 follow the generated leaf prompt through undeclare and",
+                "  re-declare; N2's live-path refusal is SCRIPTED by the mock; N3 is recorded as",
+                "  observation only) and",
                 `  writes ${path.relative(REPO, RUNS_ROOT)}/<stamp>/receipt.md`,
                 "  --skip-build  reuse the existing bin/vh-agent-harness: no build runs, the receipt says",
                 "                REUSED, and S0-build is informational (the run is not bound to the tree)",

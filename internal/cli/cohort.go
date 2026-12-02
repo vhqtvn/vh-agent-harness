@@ -165,6 +165,11 @@ func splitCohortUnknowns(unknowns []eslink.UnknownFinding) (itemized, vendor []e
 // bytes, and adopter/unmanaged files enter the graph only through this sweep.
 // Unreadable files are omitted (a read failure never fabricates bytes and
 // never aborts the check — the scanner treats the absent module honestly).
+// Every entry is inspected before anything opens it (readLiveEntry): a
+// non-regular entry — a named pipe, a socket, a device, a directory or a
+// symbolic link at a .js/.mjs path — is never opened (an open on a named pipe
+// blocks until a writer appears) and is omitted like an unreadable file.
+// doctor's managed-drift and `diff` report such an entry by path and kind.
 func sweepLiveCohortTree(target string) (map[string][]byte, error) {
 	tree := map[string][]byte{}
 	root := filepath.Join(target, ".opencode")
@@ -186,11 +191,11 @@ func sweepLiveCohortTree(target string) (map[string][]byte, error) {
 		if !isCohortScannedPath(rel) {
 			return nil
 		}
-		data, derr := os.ReadFile(p)
-		if derr != nil {
-			return nil // unreadable: omit (honest absence), never fail the check
+		live := readLiveEntry(target, rel)
+		if live.state != liveEntryRegular {
+			return nil // not a readable regular file: omit (honest absence), never fail the check
 		}
-		tree[rel] = data
+		tree[rel] = live.bytes
 		return nil
 	})
 	if err != nil && !os.IsNotExist(err) {

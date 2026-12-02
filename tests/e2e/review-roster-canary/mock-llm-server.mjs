@@ -62,6 +62,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const LABEL = "scripted model, real runtime";
@@ -72,6 +73,11 @@ export const LABEL = "scripted model, real runtime";
 // from the agent prompt file's BODY: the YAML frontmatter is parsed away, so
 // the rendered system prompt opens with these lines (verified on v1.19.6).
 // Neither marker contains a project token, so they survive rendering.
+// A file-loaded agent (a shipped seat) gets that body; a config-block agent
+// whose `prompt` is a `{file:}` reference gets the RAW file. The harness
+// therefore points every declared seat at a generated body-only copy of the
+// leaf prompt (.opencode/config/commit-reviewer-leaf-prompt.md), so every
+// seat receives the same body — O3 and O5 assert it on the wire.
 export const ORCH_MARKER = "# Tiered Cascade Commit Reviewer (Orchestrator)";
 export const LEAF_MARKER = "Review one declared change slice without drifting into a whole-branch review.";
 export const LEAF_BODY_MARKER = "You review along TWO evidence axes";
@@ -456,6 +462,11 @@ export function parseArgs(argv) {
 
 export async function startMock(opts = {}) {
     const settings = { port: 0, log: null, barrierTimeoutMs: 20000, turnDelayMs: 150, barrierSeats: DEFAULT_BARRIER_SEATS, ...opts };
+    // Every request's full system prompt is kept beside the log (one UTF-8
+    // file per request, `<seq>.txt`) so the driver can compare seats' system
+    // prompts byte for byte; the log carries each one's sha256.
+    const systemDir = opts.systemDir ?? (settings.log ? path.join(path.dirname(settings.log), "system") : null);
+    if (systemDir) fs.mkdirSync(systemDir, { recursive: true });
     let seq = 0;
     let logPath = settings.log;
     const log = (record) => {
@@ -490,6 +501,7 @@ export async function startMock(opts = {}) {
         if (stream && !res.headersSent) {
             res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
         }
+        if (systemDir) fs.writeFileSync(path.join(systemDir, `${mySeq}.txt`), system, "utf8");
         log({
             ev: "request",
             seq: mySeq,
@@ -504,9 +516,13 @@ export async function startMock(opts = {}) {
             message_roles: messages.map((m) => m.role),
             tools: toolNames,
             markers: { orchestrator_prompt: hasOrch, leaf_prompt: hasLeaf, leaf_body: hasLeafBody },
-            // Observation only: does the system prompt open with raw YAML frontmatter?
+            // Asserted by O3 (must be false for EVERY seat): does the system
+            // prompt open with raw YAML frontmatter?
             system_starts_with_frontmatter: /^---[ \t]*\r?\n/.test(system),
             system_chars: system.length,
+            // sha256 of the UTF-8 bytes of the full system prompt (the same
+            // bytes as `<systemDir>/<seq>.txt`).
+            system_sha256: "sha256:" + crypto.createHash("sha256").update(system, "utf8").digest("hex"),
             user_chars: user.length,
             system_head: system.slice(0, 160),
             user_head: user.slice(0, 240),

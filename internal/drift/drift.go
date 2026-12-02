@@ -258,12 +258,44 @@ func firstSegmentAfter(rel, prefix string) string {
 
 // hashFile reads a file and returns its "sha256:<hex>" digest. A missing file
 // returns an error wrapping os.ErrNotExist so callers can distinguish absent
-// from unreadable.
+// from unreadable. The entry is inspected before anything opens it: one that
+// is not a regular file — a symbolic link (never followed), a directory, a
+// named pipe, a socket or a device — is never opened (an open on a named pipe
+// blocks until a writer appears) and is reported as an error naming the kind,
+// which Compute fails closed on like any unreadable file. The legacy manifest
+// path has no category for such an entry, so it gets none: a refused report,
+// never a silent one and never a hang.
 func hashFile(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s is %s, not a regular file", path, entryKind(info))
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// entryKind names a non-regular entry in the words the harness prints
+// everywhere ("a directory", "a symbolic link", "a socket", "a named pipe",
+// "a device"); anything else is "not a regular file".
+func entryKind(info os.FileInfo) string {
+	switch {
+	case info.IsDir():
+		return "a directory"
+	case info.Mode()&os.ModeSymlink != 0:
+		return "a symbolic link"
+	case info.Mode()&os.ModeSocket != 0:
+		return "a socket"
+	case info.Mode()&os.ModeNamedPipe != 0:
+		return "a named pipe"
+	case info.Mode()&os.ModeDevice != 0:
+		return "a device"
+	}
+	return "not a regular file"
 }

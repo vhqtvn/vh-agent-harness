@@ -263,6 +263,33 @@ func fileKind(info os.FileInfo) string {
 	return "not a regular file"
 }
 
+// guideRetainedLeafPromptState is the one `State:` line `guide` prints for a
+// RETAINED body-only leaf prompt, or "" when there is none to report. guide
+// renders nothing, so "dormant" is read from the APPLIED artifact: the line
+// appears only while a regular file the harness generated sits at
+// resolver.LeafPromptRelPath (dormantLeafPromptOrigin) AND the applied
+// roster declares no seat — no artifact, or the uncompiled placeholder,
+// declares none; a compiled roster with a declared seat does, and then the
+// copy is not retained but live. An artifact that cannot be read settles
+// nothing, so nothing is said of it (reviewerModelStep reports the file).
+func guideRetainedLeafPromptState(root string) string {
+	a, err := readCompiledRoster(root)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if a != nil {
+		for _, seat := range a.Roster.Seats {
+			if seat.Declared {
+				return ""
+			}
+		}
+	}
+	if _, ok := dormantLeafPromptOrigin(root); !ok {
+		return ""
+	}
+	return resolver.LeafPromptRelPath + " retained — generated for an earlier declared seat and kept as it is while the applied roster declares none (never removed automatically); re-declaring a seat refreshes it on the next `vh-agent-harness update`"
+}
+
 // seatSelectorRel is the selector file the review consumers read for a seat:
 // the path the artifact records (`model.path` — the one `preflight_models`
 // opens and opencode.jsonc references), or the legacy default path when the

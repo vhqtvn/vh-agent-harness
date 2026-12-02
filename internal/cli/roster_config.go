@@ -5,8 +5,9 @@ package cli
 // A declared reviewer slot compiles into a GENUINE registered agent: this file
 // injects its agent block into the staged opencode.jsonc and contributes its
 // permission rules as a synthesized permission pack for the canonical emitter.
-// The agent block references the ONE shared managed leaf prompt; no prompt
-// body is ever copied, only the description varies per seat.
+// The agent block references the ONE body-only copy of the shared managed leaf
+// prompt; no prompt body is ever hand-maintained, only the description varies
+// per seat.
 
 import (
 	"encoding/json"
@@ -20,12 +21,17 @@ import (
 )
 
 const (
-	// sharedLeafPromptRef is the prompt reference of every reviewer seat. The
-	// leaf prompt bodies are byte-identical across the shipped seats (only
-	// the frontmatter description differs), which
+	// sharedLeafPromptRef is the prompt reference of every declared seat: the
+	// GENERATED body-only copy of the shared leaf prompt (see
+	// stageLeafPrompt and resolver.LeafPromptBody). It must not be the leaf
+	// prompt file itself: OpenCode substitutes a {file:} reference with the
+	// RAW file, so a declared seat would receive the YAML frontmatter on top
+	// of the body while a shipped seat — a markdown-loaded agent — receives
+	// the body alone. The leaf prompt bodies are byte-identical across the
+	// shipped seats (only the frontmatter description differs), which
 	// TestSeamRoster_SharedLeafPromptBodiesAreIdentical pins against the
-	// embedded corpus, so one managed file serves every seat.
-	sharedLeafPromptRef = "{file:.opencode/agents/commit-reviewer-a.md}"
+	// embedded corpus, so one derived file serves every declared seat.
+	sharedLeafPromptRef = "{file:" + resolver.LeafPromptRelPath + "}"
 	// sharedLeafAgentID is the shipped seat whose permission rule every
 	// declared seat shares (read-only leaf, deny-by-default).
 	sharedLeafAgentID = "commit-reviewer-a"

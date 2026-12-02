@@ -576,6 +576,7 @@ func TestSeamRoster_LegacyOverrideWarnsAndIsNeverWritten(t *testing.T) {
 		"the legacy override no longer changes the seats, roles, or tiers of a live review",
 		resolver.RepoRosterDeclRelPath,
 		"the harness never writes it",
+		"scripted-model canary",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("the legacy-override warning must state %q; stderr:\n%s", want, stderr)
@@ -583,7 +584,7 @@ func TestSeamRoster_LegacyOverrideWarnsAndIsNeverWritten(t *testing.T) {
 	}
 	// The H1 claim is now false and must be gone: the override is NOT the
 	// live review input any more.
-	for _, stale := range []string{"REMAINS the live review input", "keep it in place", "not consumed by a live review"} {
+	for _, stale := range []string{"REMAINS the live review input", "keep it in place", "not consumed by a live review", "unverified until the runtime canary"} {
 		if strings.Contains(stderr, stale) {
 			t.Errorf("the warning must no longer carry the H1 claim %q; stderr:\n%s", stale, stderr)
 		}
@@ -966,9 +967,11 @@ func artifactSnapshot(t *testing.T, root string) string {
 }
 
 // With the compiler SELECTED the artifact path is rendered: a regular file
-// is rewritten, an unparseable one included. A directory and a file `update`
-// cannot open are never written over — the live write fails, update reports
-// the run incomplete, and the entry stays exactly as it was.
+// is rewritten, an unparseable one included. A directory is never written
+// over — `update` refuses before any write (the apply's destination
+// preflight), naming the path and the kind, and the entry stays exactly as it
+// was. A file `update` cannot open is never written over either — there the
+// live write fails and update reports the run incomplete.
 func TestSeamRoster_UpdateNeverWritesOverADirectoryOrAnUnreadableFile(t *testing.T) {
 	const incomplete = "incomplete: one or more live writes failed"
 	t.Run("a directory at the path", func(t *testing.T) {
@@ -978,16 +981,22 @@ func TestSeamRoster_UpdateNeverWritesOverADirectoryOrAnUnreadableFile(t *testing
 		convergeRoster(t, root)
 		replaceArtifactWithDirectory(t, root)
 		before := artifactSnapshot(t, root)
+		tree := harnessTreeDigest(t, root)
 
 		out, err := seamUpdateOut(t, root)
-		if err != nil {
-			t.Fatalf("update: %v\n%s", err, out)
+		if err == nil {
+			t.Fatalf("update must refuse over a directory at the artifact path; output:\n%s", out)
 		}
-		if !strings.Contains(out, incomplete) {
-			t.Errorf("update must report that the write over the directory failed; output:\n%s", out)
+		for _, want := range []string{resolver.RosterArtifactRelPath + " is a directory, not a regular file", "nothing was written", "Remove or move it aside by hand"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the refusal must state %q; got %v", want, err)
+			}
 		}
 		if after := artifactSnapshot(t, root); after != before {
 			t.Errorf("the directory must be left in place; before %q, after %q", before, after)
+		}
+		if got := harnessTreeDigest(t, root); got != tree {
+			t.Errorf("a refused update must write nothing; the managed trees' digest was %s and is now %s", tree, got)
 		}
 	})
 	t.Run("an unreadable file", func(t *testing.T) {

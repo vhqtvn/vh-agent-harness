@@ -41,6 +41,10 @@ import (
 //     A missing armed file is a WARN (it will be re-seeded on the next update).
 //  3. managed-drift: every platform_managed file's live bytes equal the staged
 //     (re-rendered) bytes. Drift or absence is a FAIL (run `vh-agent-harness update`).
+//     A managed path holding an entry that is not a regular file (a symbolic
+//     link, directory, named pipe, socket or device) is a FAIL naming the path
+//     and the kind; every live path is inspected before anything opens it
+//     (readLiveEntry), so a named pipe there is reported, never blocked on.
 //  4. environment: node is on PATH (shell-guard readiness) and the shell-guard
 //     eval.js bridge is present in the live tree.
 //
@@ -340,6 +344,17 @@ func runDoctor(cmd *cobra.Command, _ []string) (err error) {
 	abs, err := filepath.Abs(target)
 	if err != nil {
 		return fmt.Errorf("resolve target: %w", err)
+	}
+
+	// The harness profile is an input to the checks below — armed-schema lints
+	// it with an ordinary read, and every render reads it — so it is inspected
+	// BEFORE any check runs: an entry at its path that is not a regular file
+	// (a named pipe among them; an open on one blocks until a writer appears)
+	// refuses the whole run here with the path, the kind and the remedy, and
+	// no check blocks on the entry. A regular file or nothing at all is the
+	// only outcome that proceeds.
+	if perr := profileRefusal(readLiveProfile(abs)); perr != nil {
+		return fmt.Errorf("doctor: %w", perr)
 	}
 
 	// Compute the dogfood-local staleness signal ONCE. It is meaningful ONLY in
@@ -1591,27 +1606,26 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 	// install answers the token-bearing managed files would false-flag drift
 	// whenever the install name/slug differ from the target dir basename.
 	answers := mergeRenderAnswers(installRenderAnswers(target), readProfileAnswers(target))
-	inactiveLive := map[string]bool{}
-	if _, _, il, rc, err := renderSeamStagingWithRoster(staging, r, answers, target, nil); err != nil {
+	// defaults is the ONE ownership map of this re-render (seamOwnershipDefaults,
+	// assembled inside the render): the selection-aware core walk — inactive
+	// capability-owned paths already excluded — an overlay_extension rule for
+	// every path the active overlays contributed, and the generated body-only
+	// leaf prompt exactly when this render stages it. The overrides below are
+	// resolved against THAT map — the same one `update` resolves them against
+	// — never against a map assembled here, so doctor and update cannot
+	// disagree about whether an override names a known path.
+	var defaults ownership.ModuleDefaults
+	if _, _, _, rc, d, err := renderSeamStagingWithRoster(staging, r, answers, target, nil); err != nil {
 		if rs != nil {
 			rs.err = err
 		}
 		return checkResult{name: "managed-drift", tier: tierFail,
 			detail: fmt.Sprintf("render staging: %v", err)}
 	} else {
-		inactiveLive = il
+		defaults = d
 		if rs != nil {
 			rs.roster = rc
 		}
-	}
-	// Active ownership defaults EXCLUDE inactive capability-owned paths. This is
-	// the set we byte-compare against: only paths that SHOULD be managed under
-	// the current selection are checked. nil/empty inactive fast-paths to the
-	// unconditional all-known walk (byte-identical to pre-capability behavior).
-	defaults, err := corpus.CoreOwnershipDefaultsWithExclusion(inactiveLive)
-	if err != nil {
-		return checkResult{name: "managed-drift", tier: tierFail,
-			detail: fmt.Sprintf("core ownership: %v", err)}
 	}
 	overrides, oerr := readOwnershipOverrides(target)
 	if oerr != nil {
@@ -1662,13 +1676,79 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 	var consumerPreservedEditPaths, consumerPreservedDeletePaths []string
 	var consumerPreservedStalePaths []string
 	var migrationStalledPaths []string
+	// First contact with a foreign FILE at the generated leaf prompt path: the
+	// path is classified here only when this render stages a copy (a declared
+	// seat), and a file the harness did not write there is one update REFUSES
+	// outright before staging (foreignLeafPromptFileError). So neither the
+	// generic "drifted — run update" FAIL nor the unknown-baseline "update
+	// preserves it" line may be said of it; report the refusal itself, with
+	// its remedies, under the same text update prints. Anything else at the
+	// path (free, or ledgered) falls through to the ordinary comparison in
+	// the loop. It runs for every class the staged path may carry: a regular
+	// file without a ledger entry is refused unless the path is project_owned
+	// — then the file is the adopter's by declaration, and the loop below
+	// reports it preserved.
+	//
+	// A NON-regular entry at the path is NOT this pre-pass's case: that is
+	// the loop's one rule for every managed path (it reads each live entry
+	// through readLiveEntry, which inspects before anything opens, and FAILs
+	// the entry by path and kind whatever the class), so the leaf prompt is
+	// refused here only for what the harness can learn from a file's bytes
+	// and the ledger.
+	foreignLeafDetail := ""
+	if entry, staged := eff[resolver.LeafPromptRelPath]; staged {
+		if ferr := foreignLeafPromptFileError(target, entry.Class == ownership.ClassProjectOwned); ferr != nil {
+			foreignLeafDetail = ferr.Error()
+		}
+	}
+	leafForeign := foreignLeafDetail != ""
+	// Managed paths whose live entry is not a regular file — a symbolic link,
+	// a directory, a named pipe, a socket or a device — named by path and
+	// kind for the FAIL below. Nothing was opened: readLiveEntry classifies
+	// first, and an open on a named pipe blocks until a writer appears, which
+	// is the hang this loop used to have (it read every default path's live
+	// bytes before looking at what the path held).
+	var nonRegularPaths []nonRegularLiveEntry
 	for path := range defaults {
+		if leafForeign && path == resolver.LeafPromptRelPath {
+			// Counted like any managed path; reported by the refusal above.
+			checked++
+			continue
+		}
 		// Resolve seeds every default path, so eff[path] is always present; its
 		// Origin records whether an override genuinely raised the class.
 		entry := eff[path]
-		staged, serr := os.ReadFile(filepath.Join(staging, filepath.FromSlash(path)))
-		live, lerr := os.ReadFile(filepath.Join(target, filepath.FromSlash(path)))
-		if entry.Origin == ownership.OriginOverrideRaise {
+		raised := entry.Origin == ownership.OriginOverrideRaise
+		managed := !raised && entry.Class == ownership.ClassPlatformManaged
+		if !raised && !managed && path != resolver.LeafPromptRelPath {
+			// Default (non-raised) non-managed class: project_owned seeds
+			// (README.md, Makefile, backlog.md…), the platform_armed profile
+			// (vh-harness-profile.yml), or external_generated recon data. These
+			// legitimately diverge from a fresh render BY DESIGN (operator-curated
+			// / armed-and-editable / externally built) and are NOT ownership
+			// overrides, so they are silently skipped — never counted as drift or
+			// preserved, and never read. This restores pre-A2 behavior for the
+			// common no-override install (F3 fix: the preserved gate is "origin ==
+			// override-raise", NOT "effective class != platform_managed").
+			// (The leaf prompt is still visited so the one non-regular rule
+			// covers it under every class; a regular entry there, under a class
+			// that is neither managed nor raised, has nothing to compare.)
+			continue
+		}
+		staged := readLiveEntry(staging, path)
+		live := readLiveEntry(target, path)
+		if live.state == liveEntryNotRegular {
+			// ONE rule, every class the path may carry (managed, raised to
+			// project_owned, or the leaf prompt): the entry is reported by
+			// path and kind, never opened, and nothing is said about its
+			// bytes — update refuses to write onto it or through it.
+			nonRegularPaths = append(nonRegularPaths, nonRegularLiveEntry{path: path, kind: live.kind()})
+			if managed {
+				checked++
+			}
+			continue
+		}
+		if raised {
 			// Genuinely RAISED above its platform default by an ownership override
 			// (e.g. platform_managed -> project_owned). update (substrate.Apply)
 			// routes such a path to ActionProjectPreserved, so the live bytes are
@@ -1677,32 +1757,26 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 			// perpetual FAIL. Absence is silent: a raised path is the operator's
 			// concern (update never seeds/touches it), so a missing raised file is
 			// neither drift nor preservation.
-			if serr == nil && lerr == nil && string(live) != string(staged) {
+			if staged.state == liveEntryRegular && live.state == liveEntryRegular && string(live.bytes) != string(staged.bytes) {
 				preserved++
 			}
 			continue
 		}
-		if entry.Class != ownership.ClassPlatformManaged {
-			// Default (non-raised) non-managed class: project_owned seeds
-			// (README.md, Makefile, backlog.md…), the platform_armed profile
-			// (vh-harness-profile.yml), or external_generated recon data. These
-			// legitimately diverge from a fresh render BY DESIGN (operator-curated
-			// / armed-and-editable / externally built) and are NOT ownership
-			// overrides, so they are silently skipped — never counted as drift or
-			// preserved. This restores pre-A2 behavior for the common no-override
-			// install (F3 fix: the preserved gate is "origin == override-raise",
-			// NOT "effective class != platform_managed").
+		if !managed {
+			// The leaf prompt under a class that is neither managed nor
+			// raised (see above): a regular entry with nothing to compare.
 			continue
 		}
 		checked++
-		if serr != nil {
-			// A managed path that fails to render is a platform/template bug.
+		if staged.state != liveEntryRegular {
+			// A managed path that fails to render as a regular file is a
+			// platform/template bug.
 			drifted++
 			driftedPaths = append(driftedPaths, path)
 			continue
 		}
-		if lerr != nil {
-			if os.IsNotExist(lerr) {
+		if live.state != liveEntryRegular {
+			if live.state == liveEntryAbsent {
 				// F1 — consumer-deletion reconciliation. Before counting an
 				// absent managed path as missing drift, consult the SHARED
 				// managedfile.ClassifyPreserved so doctor AGREES with Apply's
@@ -1731,9 +1805,10 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 				missing++
 				missingPaths = append(missingPaths, path)
 			} else {
-				// lerr != nil && !os.IsNotExist: the live file EXISTS but
-				// cannot be read (permission, transient I/O). Route through
-				// the SHARED ClassifyPreserved so doctor AGREES with Apply:
+				// liveEntryUnreadable: the entry is a regular file (or one
+				// os.Lstat itself could not inspect) that cannot be read
+				// (permission, transient I/O). Route through the SHARED
+				// ClassifyPreserved so doctor AGREES with Apply:
 				// a no-origin unreadable file is UnknownBaseline (migration-
 				// stalled, non-failing); a tracked unreadable file is Unreadable
 				// (preserved, non-failing). Only a non-preserved case stays
@@ -1760,7 +1835,7 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 			}
 			continue
 		}
-		if string(live) != string(staged) {
+		if string(live.bytes) != string(staged.bytes) {
 			// Origin-hash carve-out (R3-B3 + F1 shared model). A platform_managed
 			// file the consumer EDITED (live diverged from the recorded origin)
 			// is a sanctioned preserved state — update deliberately preserves it
@@ -1785,8 +1860,8 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 			if originStore != nil {
 				origin, hadOrigin = originStore.Lookup(path)
 			}
-			liveState := managedfile.LiveState{IsRegular: true, Readable: true, Hash: originhash.Digest(live)}
-			stagedDigest := originhash.Digest(staged)
+			liveState := managedfile.LiveState{IsRegular: true, Readable: true, Hash: originhash.Digest(live.bytes)}
+			stagedDigest := originhash.Digest(staged.bytes)
 			reason := managedfile.ClassifyPreserved(regenerated, hadOrigin, origin,
 				liveState, stagedDigest)
 			if reason == managedfile.ConsumerEdit {
@@ -1832,9 +1907,9 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 			if originStore != nil {
 				origin, hadOrigin = originStore.Lookup(path)
 			}
-			liveState := managedfile.LiveState{IsRegular: true, Readable: true, Hash: originhash.Digest(live)}
+			liveState := managedfile.LiveState{IsRegular: true, Readable: true, Hash: originhash.Digest(live.bytes)}
 			if reason := managedfile.ClassifyPreserved(regenerated, hadOrigin, origin,
-				liveState, originhash.Digest(staged)); reason == managedfile.UnknownBaseline {
+				liveState, originhash.Digest(staged.bytes)); reason == managedfile.UnknownBaseline {
 				migrationStalled++
 				migrationStalledPaths = append(migrationStalledPaths, path)
 			}
@@ -1842,16 +1917,35 @@ func checkManagedDriftWithRoster(target string, rs *managedDriftRoster) checkRes
 		}
 	}
 	switch {
-	case drifted > 0:
-		return checkResult{name: "managed-drift", tier: tierFail,
-			detail: formatManagedDriftFail(
+	case drifted > 0, missing > 0, foreignLeafDetail != "", len(nonRegularPaths) > 0:
+		// The drifted / missing counts keep their existing detail; a non-
+		// regular entry and a foreign leaf prompt are appended as their own
+		// clauses so an operator reading either surface sees the one
+		// actionable text.
+		detail := ""
+		switch {
+		case drifted > 0:
+			detail = formatManagedDriftFail(
 				fmt.Sprintf("%d drifted-vs-render, %d missing of %d managed", drifted, missing, checked),
-				driftedPaths, missingPaths) + rosterDriftProvenance(target, staging, driftedPaths, rs)}
-	case missing > 0:
-		return checkResult{name: "managed-drift", tier: tierFail,
-			detail: formatManagedDriftFail(
+				driftedPaths, missingPaths) + rosterDriftProvenance(target, staging, driftedPaths, rs)
+		case missing > 0:
+			detail = formatManagedDriftFail(
 				fmt.Sprintf("%d missing of %d managed", missing, checked),
-				driftedPaths, missingPaths)}
+				driftedPaths, missingPaths)
+		}
+		if len(nonRegularPaths) > 0 {
+			if detail != "" {
+				detail += "; "
+			}
+			detail += formatNonRegularEntries(nonRegularPaths)
+		}
+		if foreignLeafDetail != "" {
+			if detail != "" {
+				detail += "; "
+			}
+			detail += foreignLeafDetail
+		}
+		return checkResult{name: "managed-drift", tier: tierFail, detail: detail}
 	case consumerPreservedStale > 0 || consumerPreservedEdit > 0 || consumerPreservedDelete > 0 || preserved > 0 || migrationStalled > 0:
 		// Non-failing: all checked managed files are either in sync OR in a
 		// sanctioned preserved state. consumer-preserved-edit = consumer hand-
@@ -1961,6 +2055,34 @@ func capPathList(label string, paths []string) string {
 	}
 	return fmt.Sprintf("%s: %s (and %d more — run `vh-agent-harness diff` for the full list)",
 		label, strings.Join(paths[:driftDetailPathCap], ", "), len(paths)-driftDetailPathCap)
+}
+
+// formatNonRegularEntries renders the managed-drift FAIL clause for managed
+// paths whose live entry is not a regular file: each by path and kind (capped
+// like the drifted/missing lists), then the ONE remedy for the entry and the
+// route back to the platform bytes. Nothing was opened — readLiveEntry
+// inspects first, because an open on a named pipe blocks until a writer
+// appears — so nothing is said about bytes, and accept-platform is never
+// offered as a way to deal with the entry (it refuses one too): removal by
+// hand is the remedy. The entries are sorted by path (a copy is made; the
+// caller's slice is left as it was).
+func formatNonRegularEntries(entries []nonRegularLiveEntry) string {
+	sorted := append([]nonRegularLiveEntry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })
+	items := make([]string, 0, len(sorted))
+	for _, e := range sorted[:min(len(sorted), driftDetailPathCap)] {
+		items = append(items, fmt.Sprintf("%s is %s, not a regular file", e.path, e.kind))
+	}
+	list := strings.Join(items, "; ")
+	if rest := len(sorted) - driftDetailPathCap; rest > 0 {
+		list += fmt.Sprintf(" (and %d more — run `vh-agent-harness diff` for the full list)", rest)
+	}
+	noun, verb, pronoun, remedy := "path holds", "it was not", "it", "Remove it by hand"
+	if len(sorted) != 1 {
+		noun, verb, pronoun, remedy = "paths hold", "none was", "them", "Remove each by hand"
+	}
+	return fmt.Sprintf("%d managed %s an entry that is not a regular file (%s); %s opened, read or compared, and `vh-agent-harness update` refuses to write onto or through %s: %s, then re-run `vh-agent-harness update` (where `update` keeps a removed path absent as a deletion, `vh-agent-harness accept-platform <path>` puts the platform bytes back)",
+		len(sorted), noun, list, verb, pronoun, remedy)
 }
 
 // formatManagedDriftFail renders a managed-drift FAIL detail line that NAMES the

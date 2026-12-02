@@ -246,12 +246,19 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 	warnUnresolvedProjectConfigTokens(os.Stderr, abs)
 
 	var rosterPreview string
+	// applyCls is the classifier this apply planned with (the render's
+	// ownership map resolved against the project's overrides): the
+	// --prune-orphans floor judges by it, so it never assembles an ownership
+	// map of its own. It stays nil when the apply fails, and nothing is
+	// pruned on that path.
+	var applyCls *substrate.Classifier
 	report, stalePreserved, err := seamApply(SeamApplyOptions{
-		Target:            abs,
-		Answers:           answers,
-		DryRun:            updateDryRun,
-		AllowBrokenCohort: updateAllowBrokenCohort,
-		RosterPreview:     &rosterPreview,
+		Target:              abs,
+		Answers:             answers,
+		DryRun:              updateDryRun,
+		AllowBrokenCohort:   updateAllowBrokenCohort,
+		RosterPreview:       &rosterPreview,
+		EffectiveClassifier: &applyCls,
 	})
 	if err != nil {
 		return err
@@ -267,7 +274,7 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 		// preserved-orphan block already lists the orphans; this block states
 		// the per-file prune verdict (would-delete vs refuse) for clarity.
 		if updatePruneOrphans {
-			applyPruneOrphans(out, abs, report.Orphans, true)
+			applyPruneOrphans(out, abs, applyCls, report, true)
 		}
 		return nil
 	}
@@ -304,7 +311,7 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 	//     project-owned orphan is NEVER deleted even with the flag (safety floor
 	//     mirroring uninstall --force). See applyPruneOrphans for the contract.
 	if updatePruneOrphans {
-		applyPruneOrphans(out, abs, report.Orphans, false)
+		applyPruneOrphans(out, abs, applyCls, report, false)
 	} else if n := len(report.Orphans); n > 0 {
 		fmt.Fprintf(out, "\nPreserved orphan skill file(s) — %d previously-rendered overlay skill file(s) whose source was removed; left in place (report-only, NOT deleted):\n", n)
 		for _, o := range report.Orphans {
@@ -345,31 +352,6 @@ type pruneCounts struct {
 	pruned  int // deleted (live) or would-be-deleted (dry-run) DestUnchanged files
 	refused int // DestModified, project-owned, classifier-unavailable, or delete-failed → manual rm
 	skipped int // DestMissing (already gone)
-}
-
-// pruneClassifier builds a read-only ownership classifier for the prune safety
-// floor: the core ownership defaults resolved against the project's raise-only
-// overrides, with NO overlay-extension rules (the orphan's source was removed,
-// so it is not part of this run's rendered overlayFiles anyway). It is used ONLY
-// to refuse a project-owned orphan defensively — it never authorizes a delete
-// on its own. By construction every orphan is platform-controlled (the
-// rendered-outputs manifest records only harness-rendered overlay skill files,
-// never project-owned paths, and ownership.Resolve rejects an override that
-// targets an unknown path, so an override claiming the now-sourceless orphan
-// path would have aborted the apply before prune ran). This classifier is the
-// belt-and-suspenders guard that makes that guarantee explicit at the delete
-// site, mirroring uninstall --force's project-owned retention. A build/resolve
-// error makes the whole prune refuse-safe (see applyPruneOrphans).
-func pruneClassifier(target string) (*substrate.Classifier, error) {
-	overrides, err := readOwnershipOverrides(target)
-	if err != nil {
-		return nil, fmt.Errorf("read ownership overrides: %w", err)
-	}
-	cls, err := seamClassifierWithOverlays(nil, overrides, nil)
-	if err != nil {
-		return nil, fmt.Errorf("ownership resolve: %w", err)
-	}
-	return cls, nil
 }
 
 // isProjectOwnedOrphan is the safety-floor predicate. It returns true ONLY when
@@ -440,15 +422,25 @@ func orphanPathEscapesTarget(target, destPath string) bool {
 // Nothing outside report.Orphans is ever touched: non-orphan and project-owned
 // files never enter this set (the detection layer + ownership.Resolve guarantee
 // it), and this function additionally checks ownership before each delete.
-func applyPruneOrphans(out io.Writer, target string, findings []renderstate.OrphanFinding, dryRun bool) pruneCounts {
+//
+// cls is the classifier the apply that produced report planned with — the
+// render's ownership map resolved against the project's overrides, handed
+// back through SeamApplyOptions.EffectiveClassifier. The floor judges each
+// orphan by THAT classifier and never builds an ownership map of its own:
+// the map is the one that already accepted (or rejected, before any apply
+// ran) the project's COMPLETE override map, so the floor cannot refuse a
+// path the apply just treated as known — and cannot know a path the apply
+// does not. A nil classifier (no apply to ask) makes the whole prune
+// refuse-safe: nothing is deleted, every orphan is reported for manual
+// removal.
+func applyPruneOrphans(out io.Writer, target string, cls *substrate.Classifier, report *substrate.ApplyReport, dryRun bool) pruneCounts {
 	var counts pruneCounts
-	if len(findings) == 0 {
+	if report == nil || len(report.Orphans) == 0 {
 		return counts
 	}
-	cls, clsErr := pruneClassifier(target)
-	classifierOK := clsErr == nil
-	if !classifierOK {
-		fmt.Fprintf(out, "\nprune-orphans: ownership classifier unavailable (%v); refusing all orphans for manual removal — nothing deleted.\n", clsErr)
+	findings := report.Orphans
+	if cls == nil {
+		fmt.Fprintf(out, "\nprune-orphans: ownership classifier unavailable (no apply classifier for this run); refusing all orphans for manual removal — nothing deleted.\n")
 	}
 	verb := "would prune"
 	if !dryRun {
@@ -474,7 +466,7 @@ func applyPruneOrphans(out io.Writer, target string, findings []renderstate.Orph
 				fmt.Fprintf(out, "  refuse (destination escapes target — possible path traversal; remove manually): %s\n", o.DestinationPath)
 				continue
 			}
-			if !classifierOK || isProjectOwnedOrphan(cls, o.DestinationPath) {
+			if cls == nil || isProjectOwnedOrphan(cls, o.DestinationPath) {
 				counts.refused++
 				fmt.Fprintf(out, "  refuse (project-owned or classifier unavailable; remove manually): %s\n", o.DestinationPath)
 				continue

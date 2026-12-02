@@ -71,7 +71,58 @@ To see what changed in a release and how to migrate, inspect its migration note
      (accept the platform's version again for one path): run
      `vh-agent-harness accept-platform <path>` — it writes the platform bytes and
      advances the origin (live-first, then sidecar atomic rename; not a
-     cross-object transaction, but a rejected path touches nothing). You do NOT
+     cross-object transaction, but a rejected path touches nothing). An entry
+     at the path that is not a regular file (a symbolic link, a directory, a
+     named pipe, a socket) is refused under every form — a named path, `--all`,
+     `--stale-only`, and `--dry-run` — and the platform bytes are never written
+     through a symbolic link: that would overwrite whatever the link resolves
+     to, not the named path — `accept-platform` writes with `O_NOFOLLOW`
+     where the platform carries it (a rename into place elsewhere). What is
+     guaranteed about an entry that is not a regular file is exactly this.
+     The readers that only report — the drift computation behind `diff` and
+     the `preflight` command's drift check, the cohort sweep, `doctor`'s
+     `managed-drift`, and `accept-platform --all --stale-only`'s enumeration
+     — inspect a managed entry (`os.Lstat`) before they read it, so to them
+     a named pipe at a managed path is reported, never blocked on: `doctor`
+     FAILs `managed-drift` and `diff` lists `non-regular-entry`, each naming
+     the path and the kind. The leaf prompt's source is inspected before it
+     is read: an entry there that is not a regular file is refused while a
+     seat is declared — never opened, never followed (the review-roster
+     section below). `update` and `install` refuse the whole run before
+     anything is written into the target when a destination of the apply's
+     plan — a path it stages to write, create, seed or preserve, the lineage
+     record, the origin-hash store, or a directory the plan would write into
+     — is not a regular file (or a directory where one belongs) (`update
+     --dry-run` previews the refusal), naming each path, its kind and the
+     remedy. The harness profile (`.vh-agent-harness/vh-harness-profile.yml`)
+     is inspected before it is opened by the readers `update`,
+     `update --dry-run`, `doctor`, `diff` and `accept-platform` use: an
+     entry there that is not a regular file — a symbolic link included,
+     which is never followed — refuses the command, naming the path, the
+     kind and the remedy. Known limits, listed here as follow-ups and NOT
+     guarantees: the destination preflight inspects the lineage record and
+     the origin-hash store only after `update` has already read both with
+     ordinary reads (and `install` the origin-hash store), and
+     `project.config.json` and the ownership overrides are read the same
+     way before it; `doctor`'s other checks (armed schema, skills, packs and
+     config) read their inputs with ordinary reads; `install`, `overlay new`,
+     `overlay list` and `guide` read the profile with an ordinary read; the
+     files `update` and `install` write after a successful apply beside the
+     plan (the proposal ledger, the run-shape seed, the composed `AGENTS.md`,
+     the agent-model seeds under `.local/`, the rendered-outputs manifest
+     and the context docs) are not inspected; and every inspection is a step
+     of its own ahead of the read or write it guards, so an entry swapped in
+     between the two can still be opened or written through — `update`'s and
+     `install`'s write is a plain write onto the path; a symbolic link
+     swapped in before `accept-platform`'s write is never written through
+     (`O_NOFOLLOW` fails it; the rename replaces the link itself), but a
+     named pipe swapped in before an `O_NOFOLLOW` open still blocks it, and
+     for `accept-platform` a symbolic link in a parent directory is the
+     adopter's layout, written into as before (`update` inspects every
+     directory below the target root). Remove or move the entry aside by
+     hand first; where `update` then keeps the removed path absent as a
+     deletion, `accept-platform <path>` puts the platform bytes back.
+     You do NOT
      edit `origin-hashes.json` (it is binary-owned). Deleting the file alone
      will NOT work (a deleted managed file is also preserved as
      consumer-deleted). To keep an edit durable across updates, route by shape:
@@ -373,8 +424,9 @@ the reference loader running a compiled roster (a same-suffix pair is
 attributed by full ID there, with simulated leaves — no live model call). The
 live runtime mechanics are covered by the canary below — declared seats
 dispatched by full ID in a real opencode session, two same-suffix seats in
-parallel with collision-free attribution, a seat on the session-model fallback
-— under the evidence label "scripted model, real runtime". Treat prompt
+parallel with collision-free attribution, a seat on the session-model fallback,
+and every seat receiving the same prompt body — under the evidence label
+"scripted model, real runtime". Treat prompt
 absorption, autonomous orchestration, and review quality as unverified.
 
 ##### Runtime acceptance canary (`make test-e2e-review-roster`)
@@ -412,7 +464,16 @@ What it proves (mechanics only):
 - a seat with no registered agent block is refused — `doctor` fails and the
   runtime errors `Unknown agent type` — and is never silently reviewed;
 - a membership-inconsistent compiled artifact is refused by the reference
-  loader, and reaches the orchestrator intact on the live path.
+  loader, and reaches the orchestrator intact on the live path;
+- every seat receives the same prompt body. OpenCode loads a shipped seat (an
+  agent FILE) from the body only but substitutes a declared seat's `{file:}`
+  prompt reference with the RAW file, so the harness points every declared
+  seat at a generated body-only copy of the leaf prompt. The canary keeps the
+  full system prompt of every leaf request: no seat's opens with the prompt
+  file's YAML frontmatter (O3), and each declared seat's equals the shipped
+  seat's byte for byte (O5) once the ONE line in which the runtime names the
+  seat's model is replaced — the seats run on different models by design, so
+  that line is the only text the check normalizes; nothing is trimmed.
 
 What it does NOT prove: review quality; that a model reads or follows the seat
 or orchestrator prompt (the script mirrors the orchestrator's rules);
@@ -599,7 +660,7 @@ unaffected by the fallback in either state. The fallback is therefore a
 disclosed change in what a review IS, not a way to keep a multi-model panel
 with empty selectors: to get distinct models, configure them.
 
-Outputs (both `platform_managed`; `update` overwrites them):
+Outputs (all three `platform_managed`; `update` overwrites them):
 
 - `.opencode/config/effective-review-roster.json` — the effective roster in
   the legacy shape (the inert `panel.class_ownership`, `quorum` and
@@ -613,10 +674,108 @@ Outputs (both `platform_managed`; `update` overwrites them):
   While `roster.compiled` is true this file is the live review's single
   roster source; `roster.seats[].model.binding` is what the orchestrator's
   model preflight reads.
+- `.opencode/config/commit-reviewer-leaf-prompt.md` — the body of the shared
+  managed leaf prompt (`.opencode/agents/commit-reviewer-a.md`) with its YAML
+  frontmatter removed and nothing else changed. OpenCode loads a shipped seat
+  (an agent FILE) from the body only, but substitutes a declared seat's
+  `{file:}` prompt reference with the RAW file; pointing the declared blocks
+  at this copy is what makes a declared seat receive the same prompt as a
+  shipped one. `install` and `update` derive it whenever the compiled roster
+  has at least one declared seat (active or not), from the leaf prompt that
+  will be LIVE after the update — the same question the apply asks for every
+  managed file: overwritten from the rendered corpus, or preserved as the
+  live file. Normally that is the rendered leaf prompt, so a change to it
+  flows into the copy on the next `update`. When the ownership layer
+  preserves a consumer-edited live `commit-reviewer-a.md` (an edit the
+  adopter made and `update` keeps), the shipped seats run on that file, so
+  the copy is derived from it instead and re-derived from it on every
+  update: a declared seat and a shipped seat always receive the same prompt
+  body, never one from the corpus and one from the edit. A live leaf prompt
+  the update keeps but that cannot serve as the source — unreadable,
+  malformed (no closed frontmatter block at byte zero, or a body that opens
+  with a fence once the blank lines, spaces, tabs or byte-order mark in
+  front of it are trimmed — OpenCode trims a `{file:}` prompt that way
+  before it delivers it, so they do not keep the fence from opening the
+  prompt), or deleted after the harness rendered it (a deletion
+  `update` also keeps) — is refused by name before anything is written;
+  `update --dry-run` previews the refusal and `doctor` reports it as a
+  `managed-drift` FAIL, and the text names the way out (repair the file, or
+  withdraw the declaration, let `accept-platform` put the rendered leaf
+  prompt back, and declare the seat again). A hand edit of a copy the
+  harness generated is overwritten. No copy is written for an install with
+  no declared seat. The directory is inert for
+  OpenCode — nothing under `.opencode/config/` is loaded as an agent,
+  command, skill, plugin or tool — so the file is reachable only through the
+  reference.
+
+  A file already at that path that the harness did NOT generate (nothing in
+  the origin-hash ledger vouches for it) is never overwritten, and no
+  declared seat is ever registered against whatever it contains: `update`
+  (and `update --dry-run`) fails before writing anything, naming the path and
+  the two ways out — remove or move the file aside by hand and re-run
+  `update`, or adopt the harness's bytes in place with
+  `vh-agent-harness accept-platform .opencode/config/commit-reviewer-leaf-prompt.md`
+  or with `vh-agent-harness accept-platform --all`: batch mode enumerates the
+  effective managed set of the render — generated files included — so the
+  documented sequence (refuse, `accept-platform --all`, `update`) works for
+  this path too. `doctor` reports the same condition, in the same words, as a
+  `managed-drift` FAIL. With no declared seat such a file is simply left
+  alone — `accept-platform --all` neither lists nor touches it.
+
+  Raising that path to `project_owned` in
+  `.vh-agent-harness/harness-ownership.yml` is accepted, and it means what
+  the class says: `update` never overwrites a file there (a hand edit stands
+  across updates; `update --dry-run` lists it under PRESERVE), seeds the copy
+  once when the path is absent, and records no origin hash for it; `doctor`
+  stays HEALTHY and counts it among its `project-preserved (ownership
+  override)` paths; `accept-platform` names it out of scope. The declared
+  seat then runs on whatever the file holds — your bytes, not the leaf prompt
+  the shipped seats load — so from then on a declared seat and a shipped seat
+  no longer receive the same prompt body. The foreign-file refusal above does
+  not apply to it (the file is yours by declaration); an entry that is not a
+  regular file is still refused. The override is known to a render only while
+  a seat is declared — with none, nothing is staged at the path, and
+  `update` and `doctor` reject the same override as an unknown path — so drop
+  it together with the declaration.
+
+  The copy is never removed automatically. With no declared seat in the
+  compiled roster (the capability unselected, the mode disabled, or no seat
+  declared), `update` derives nothing and leaves a copy the harness generated
+  exactly as it is — not refreshed, not scanned, the live leaf prompt not
+  read — and carries its origin-hash record forward: `update --dry-run` says
+  once that the file is retained, `doctor` stays PASS with one informational
+  `review-roster` line, `guide` shows one `State:` line, and `diff` and
+  `preflight` never report it as unexpected (another stray file under
+  `.opencode/config/` still is). Declaring a seat again makes the copy
+  active: the next `update` re-derives it from the live leaf prompt — never
+  a foreign-file refusal — unless the record was lost in between, in which
+  case the refusal above applies and `accept-platform` adopts the copy.
+  Removing a dormant copy is the operator's, by hand, once nothing references
+  it. `uninstall` retains the copy the same way — active or dormant, with or
+  without `--force` — and names it in one note: a config it preserves (an
+  `opencode.jsonc` raised to `project_owned`) may still reference the copy
+  through a `{file:}` path, and a missing target fails the whole config load.
+  An entry at the path that is not a regular file (a directory, a
+  symbolic link, a named pipe) is refused while a seat is declared — by
+  `update`, and by `doctor` as a `managed-drift` FAIL under its one rule for
+  every managed path — naming the path, the kind of entry and the one remedy,
+  removal by hand (`accept-platform` has nothing to adopt into it and refuses
+  it the same way, under every form — it never writes through a symbolic
+  link). Neither opens the entry to find out, so a named pipe there is
+  reported, never blocked on. With no declared seat it is left
+  alone. The same rule covers the entry at the SOURCE leaf prompt,
+  `.opencode/agents/commit-reviewer-a.md`, while a seat is declared: one that
+  is not a regular file is refused as what it is — never opened (a named pipe
+  is reported, not blocked on) and never followed (a symbolic link is the
+  link, whatever it points at) — by `update`, by `update --dry-run` and by
+  `doctor` as the same FAIL, naming the path, the kind and the remedy: remove
+  or move the entry aside by hand and put the leaf prompt back as a regular
+  file.
 - `opencode.jsonc` — one agent block per declared seat with the shipped
   leaves' read-only permissions and deny-all `task`, plus a
-  `commit-reviewer → <id>` delegate edge. Every declared seat runs the SAME
-  managed leaf prompt; only its description varies.
+  `commit-reviewer → <id>` delegate edge. Every declared seat's `prompt`
+  references the generated body-only leaf prompt above, so it runs the same
+  prompt body as the shipped seats; only its description varies.
 
 Apply and preview: edit a declaration file, then run `vh-agent-harness update`
 (`make update` in this repo). `update --dry-run` prints the compiled roster
@@ -942,16 +1101,6 @@ Known limits in this release:
   "Runtime acceptance canary" above). Still unverified: prompt absorption,
   autonomous orchestration, review quality, a real model's refusal of a
   corrupted artifact, and disclosure of the inherited model.
-- Declared seats receive raw YAML frontmatter at the head of their system
-  prompt; the shipped seat receives the body only. Observed by the canary's
-  mock log, which records for every leaf request whether the system prompt
-  starts with `---`: both declared seats' requests opened with the prompt
-  file's frontmatter, while none of the shipped seat's did (the receipt's
-  "Product observations" line). The canary only REPORTS this — no check
-  fails on it, and the seat prompt is still delivered (the markers are body
-  lines). Read as a `{file:}` substitution artifact in the generated agent
-  block; the root cause is not established here. Not fixed in this release —
-  a fix is scheduled separately.
 - A legacy `.opencode/repo-configs/review-tiers.json` beside an active
   compiler draws a warning; the compiler never reads or writes it. Once a
   compiled roster is on disk, a live review no longer reads it, so it no
@@ -2114,11 +2263,11 @@ export default function transform({ context }) {
   `updated_at`, then `created_at`. If an owner or a claim time is still
   missing, the card becomes `ready` and `activateCoordinationTask` refuses it
   as new dispatch. That `ready` is a read projection only: plain saves,
-  metadata update, ready and research-contract repair refuse to persist it as
-  `ready`. Resume with `/resume-task <id>` from a bound session (pause
-  disengaged, current `f3_design_readiness` envelope, complete research
-  contract for research tasks); `/task-repair` is not recovery, and a card
-  `/resume-task` refuses needs operator recovery. A `working`->`working`
+  metadata update, ready, research-contract repair and the recurrence merge
+  refuse to persist it as `ready`. Resume with `/resume-task <id>` from a bound
+  session (pause disengaged, current `f3_design_readiness` envelope, complete
+  research contract for research tasks); `/task-repair` is not recovery, and a
+  card `/resume-task` refuses needs operator recovery. A `working`->`working`
   resume, or a forced takeover, of a card that is still `working` after
   normalization (valid owner and claim time) is continuation and is not gated.
   Deliberately NOT blocked at the
@@ -2526,7 +2675,16 @@ export default function transform({ context }) {
   examples in `docs/coordination/README.md` → "Complexity dispositions". This
   is the staged advisory hybrid: complexity is advisory
   evidence, never transition authority.
-  `vh-agent-harness diff` shows drift vs. the corpus.
+  `vh-agent-harness diff` shows drift vs. the corpus. A managed path that
+  holds an entry which is not a regular file (a symbolic link, a directory, a
+  named pipe, a socket or a device) is listed by path and kind as
+  `non-regular-entry` and is never opened by the drift readers — `diff`,
+  `doctor`'s `managed-drift` and `accept-platform --all --stale-only`'s
+  enumeration, which the same drift computation feeds — because each inspects
+  a managed entry before it reads it; so to them a named pipe at a managed
+  path is reported, never blocked on — it is neither read nor compared, so it
+  is never counted as drifted or missing, and the summary carries its count
+  only when there is one.
 - **Machine-readable doctor:** `vh-agent-harness doctor --json` replaces the
   human report with a pure JSON envelope on stdout (schema: `schema_version`,
   `checks[]` with `name`/`tier`/`class`/`detail`, `unclassified[]`,

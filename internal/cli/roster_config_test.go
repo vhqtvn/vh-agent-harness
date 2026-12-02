@@ -82,9 +82,18 @@ func TestSeamRoster_DeclaredSlotRegistersDynamicAgent(t *testing.T) {
 	blocks := readAgentBlocks(t, root)
 	leaf := mustBlock(t, blocks, "commit-reviewer-a")
 	declared := mustBlock(t, blocks, "commit-reviewer-sec-audit")
-	if declared.Prompt != leaf.Prompt || declared.Prompt != sharedLeafPromptRef {
-		t.Errorf("declared seat must reference the ONE shared leaf prompt; got %q (leaf %q)", declared.Prompt, leaf.Prompt)
+	// The shipped seat is a file-loaded agent: it references the leaf file
+	// and opencode hands it the BODY. A declared seat is a config block whose
+	// {file:} reference opencode substitutes with the RAW file, so it points
+	// at the generated body-only twin of that leaf: same bytes as the body
+	// the shipped seat receives.
+	if leaf.Prompt != "{file:"+resolver.LeafPromptSourceRelPath+"}" {
+		t.Errorf("the shipped seat must reference the leaf prompt file; got %q", leaf.Prompt)
 	}
+	if declared.Prompt != sharedLeafPromptRef || sharedLeafPromptRef != "{file:"+resolver.LeafPromptRelPath+"}" {
+		t.Errorf("declared seat must reference the ONE body-only leaf prompt; got %q", declared.Prompt)
+	}
+	assertLeafPromptIsLeafBody(t, root)
 	if declared.Mode != "subagent" || !declared.Hidden {
 		t.Errorf("declared seat must be a hidden subagent: %+v", declared)
 	}
@@ -302,10 +311,14 @@ func TestSeamRoster_ModelBindings(t *testing.T) {
 // leaf body ever diverged, a declared seat would silently run a different
 // review than the shipped seat beside it.
 func TestSeamRoster_SharedLeafPromptBodiesAreIdentical(t *testing.T) {
-	// Fixture guard: the shared reference must name seat a, the file whose
-	// body every other leaf is compared against.
-	if sharedLeafPromptRef != "{file:.opencode/agents/commit-reviewer-a.md}" {
-		t.Fatalf("fixture guard: the shared prompt reference must name seat a; got %q", sharedLeafPromptRef)
+	// Fixture guard: the body-only file a declared seat references is
+	// derived from seat a, the file whose body every other leaf is compared
+	// against.
+	if sharedLeafPromptRef != "{file:"+resolver.LeafPromptRelPath+"}" {
+		t.Fatalf("fixture guard: the shared prompt reference must name the body-only leaf prompt; got %q", sharedLeafPromptRef)
+	}
+	if resolver.LeafPromptSourceRelPath != ".opencode/agents/commit-reviewer-a.md" {
+		t.Fatalf("fixture guard: the body-only leaf prompt must be derived from seat a; got %q", resolver.LeafPromptSourceRelPath)
 	}
 	body := func(id string) string {
 		t.Helper()
@@ -438,43 +451,83 @@ func TestSeamRoster_FailsClosed(t *testing.T) {
 
 // TestSeamRoster_UnreadableProfileFailsClosed (H2) pins the profile-read
 // branch that used to degrade to "mode unset": a harness profile that exists
-// but cannot be read (here a directory at the path) aborts the render with a
-// diagnostic naming the profile, instead of compiling — or silently skipping
-// — a roster on a mode nobody could read.
+// but cannot serve as one aborts the render with a diagnostic naming the
+// profile, instead of compiling — or silently skipping — a roster on a mode
+// nobody could read. Two fixtures, one contract — fail closed, NEUTRAL
+// `harness profile:` prefix, never the roster's, no artifact:
+//
+//   - an entry at the path that is not a regular file (a directory): refused
+//     as what it is. The profile is inspected before anything opens it, so
+//     the seam's own typed refusal is what surfaces — it names the path, the
+//     kind and the remedy. (Before the profile was inspected, this fixture
+//     reached the roster's mode reader as a failed open; a named pipe there
+//     would have blocked it.)
+//   - a regular file the process cannot read (mode 0000): "exists but cannot
+//     be read", from the mode reader. Skipped as root.
 func TestSeamRoster_UnreadableProfileFailsClosed(t *testing.T) {
-	for _, tc := range []struct{ name, caps string }{
-		{"capability selected", "  - core/review-roster\n"},
-		{"capability unselected", "  - core/debate\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			isolateUserRoster(t)
-			seamInstallInto(t, root)
-			writeProfile(t, root, "profile: supervised\ncapabilities:\n"+tc.caps)
-			profilePath := filepath.Join(root, filepath.FromSlash(harnessProfileName))
-			if err := os.Remove(profilePath); err != nil {
-				t.Fatalf("remove the profile file: %v", err)
-			}
-			if err := os.Mkdir(profilePath, 0o755); err != nil {
-				t.Fatalf("plant a directory at the profile path: %v", err)
-			}
-			out, err := seamUpdateOut(t, root)
-			if err == nil {
-				t.Fatalf("an unreadable profile must abort the render:\n%s", out)
-			}
-			// A whole-profile failure carries the NEUTRAL prefix, not the roster's.
-			for _, want := range []string{"harness profile:", harnessProfileName, "cannot be read"} {
-				if !strings.Contains(err.Error(), want) {
-					t.Errorf("error must name %q; got: %v", want, err)
+	for _, fx := range []struct {
+		label      string // sub-test name
+		removeFile bool   // remove the written profile before planting (the directory fixture)
+		plant      func(t *testing.T, path string)
+		wants      []string
+	}{
+		{
+			label:      "a_directory",
+			removeFile: true,
+			plant: func(t *testing.T, path string) {
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatalf("plant a directory at the profile path: %v", err)
 				}
-			}
-			if strings.Contains(err.Error(), "review roster:") {
-				t.Errorf("an unreadable profile is a whole-profile failure and must not carry the roster prefix; got: %v", err)
-			}
-			if rosterArtifactExists(root) {
-				t.Errorf("a refused render must not write the artifact")
-			}
-		})
+			},
+			wants: []string{"harness profile:", harnessProfileName, "is a directory, not a regular file", "Remove or move the entry aside by hand"},
+		},
+		{
+			label: "an_unreadable_file",
+			plant: func(t *testing.T, path string) {
+				if os.Geteuid() == 0 {
+					t.Skip("root reads a mode-0000 file; this fixture needs a non-root user")
+				}
+				if err := os.Chmod(path, 0o0000); err != nil {
+					t.Fatalf("make the profile unreadable: %v", err)
+				}
+			},
+			wants: []string{"harness profile:", harnessProfileName, "cannot be read"},
+		},
+	} {
+		for _, tc := range []struct{ name, caps string }{
+			{"capability selected", "  - core/review-roster\n"},
+			{"capability unselected", "  - core/debate\n"},
+		} {
+			t.Run(fx.label+"/"+tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				isolateUserRoster(t)
+				seamInstallInto(t, root)
+				writeProfile(t, root, "profile: supervised\ncapabilities:\n"+tc.caps)
+				profilePath := filepath.Join(root, filepath.FromSlash(harnessProfileName))
+				if fx.removeFile {
+					if err := os.Remove(profilePath); err != nil {
+						t.Fatalf("remove the profile file: %v", err)
+					}
+				}
+				fx.plant(t, profilePath)
+				out, err := seamUpdateOut(t, root)
+				if err == nil {
+					t.Fatalf("an unreadable profile must abort the render:\n%s", out)
+				}
+				// A whole-profile failure carries the NEUTRAL prefix, not the roster's.
+				for _, want := range fx.wants {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error must name %q; got: %v", want, err)
+					}
+				}
+				if strings.Contains(err.Error(), "review roster:") {
+					t.Errorf("an unreadable profile is a whole-profile failure and must not carry the roster prefix; got: %v", err)
+				}
+				if rosterArtifactExists(root) {
+					t.Errorf("a refused render must not write the artifact")
+				}
+			})
+		}
 	}
 }
 

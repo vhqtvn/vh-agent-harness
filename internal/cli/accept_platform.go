@@ -15,6 +15,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/managedfile"
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
+	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
 
@@ -96,6 +97,13 @@ advance via the sidecar's atomic temp-file + rename); only the named path(s)
 change. Unknown, out-of-scope (not platform-managed), or not-currently-preserved
 paths are rejected with a reason and leave state unchanged.
 
+An entry at the path that is not a regular file (a symbolic link, a directory,
+a named pipe, a socket) is refused under every form — a named path, --all,
+--stale-only — and in --dry-run: the platform bytes are never written through
+a symbolic link or onto a non-regular entry, because that would overwrite
+whatever the entry resolves to, not the named path. Remove or move the entry
+aside by hand first.
+
 The bytes accept-platform writes are byte-identical to what the next
 ` + "`update`" + ` would write (it shares the seam's render front-half), so accepting a
 path and then running ` + "`update`" + ` converges immediately — the path no longer stalls.
@@ -109,10 +117,15 @@ re-applying your changes after each update (runbook: vh-agent-harness docs
 preserved-managed-reconciliation).
 
 Batch mode: --all accepts every drifted/stalled platform-managed path in one
-invocation (no positional paths needed). It enumerates the full platform-managed
-ownership map and accepts every path currently in a preserved state; already-
+invocation (no positional paths needed). It enumerates the EFFECTIVE managed
+set of this render — the full platform-managed ownership map PLUS every
+GENERATED managed path this render staged (a platform_managed output with no
+corpus source file, such as the body-only leaf prompt of a declared reviewer
+seat) — and accepts every path currently in a preserved state; already-
 converged paths are skipped (not failed). Add --stale-only to restrict --all to
-the drifted+missing set ` + "`vh-agent-harness diff`" + ` reports (the VISIBLY stale paths).
+the drifted+missing set ` + "`vh-agent-harness diff`" + ` reports (the VISIBLY stale paths)
+plus the non-regular entries diff lists — those are candidated but never read,
+so the sweep returns the refusal above instead of blocking on them.
 --stale-only is the narrower sweep: unlike --all it does NOT candidate the
 migration-stalled-but-in-sync paths (F6 UnknownBaseline whose live bytes happen
 to match the render — diff reports them OK, not drifted/missing). NOTE:
@@ -143,7 +156,7 @@ func init() {
 	acceptPlatformCmd.Flags().BoolVar(&acceptPlatformAll, "all", false,
 		"accept every drifted/stalled platform-managed path in one invocation (no positional paths needed)")
 	acceptPlatformCmd.Flags().BoolVar(&acceptPlatformStaleOnly, "stale-only", false,
-		"with --all, restrict to the drifted+missing set `vh-agent-harness diff` reports (the visibly stale paths; does NOT candidate the migration-stalled-but-in-sync F6 paths). Selects by render-bytes: a consumer-preserved edit IS included if its live bytes differ from the render; ignored without --all")
+		"with --all, restrict to the drifted+missing set `vh-agent-harness diff` reports (the visibly stale paths; does NOT candidate the migration-stalled-but-in-sync F6 paths; the non-regular entries diff lists are candidated and refused, never read). Selects by render-bytes: a consumer-preserved edit IS included if its live bytes differ from the render; ignored without --all")
 	acceptPlatformCmd.Flags().BoolVar(&acceptPlatformAllowBrokenCohort, "allow-broken-cohort", false,
 		"proceed despite proven cohort-link breakage touching platform-managed files in the prospective tree (all diagnostics printed as warnings; one-shot, not persisted; doctor still reports)")
 }
@@ -217,11 +230,13 @@ func runAcceptPlatform(cmd *cobra.Command, args []string) (err error) {
 	}
 
 	// Expand the candidate set for batch mode (--all / --stale-only). Done AFTER
-	// staging so the expansion can filter through the EFFECTIVE classifier
-	// (ps.cls) — this excludes inactive-capability residue (deselected pilots'
-	// paths are absent from the active ownership map) and respects override-
-	// raised classes, so --all never produces spurious "unknown path" failures
-	// for paths the current selection does not manage.
+	// staging for two reasons: the expansion filters through the EFFECTIVE
+	// classifier (ps.cls) — this excludes inactive-capability residue (deselected
+	// pilots' paths are absent from the active ownership map) and respects
+	// override-raised classes, so --all never produces spurious "unknown path"
+	// failures for paths the current selection does not manage — and the
+	// GENERATED managed paths exist only in what this render staged (ps.staging);
+	// the corpus defaults cannot list them.
 	if acceptPlatformAll {
 		expanded, eerr := expandAcceptAllCandidates(abs, ps, rels)
 		if eerr != nil {
@@ -369,22 +384,31 @@ func normalizeAcceptCandidates(args []string) ([]string, error) {
 // The expansion source is filtered through the EFFECTIVE ownership classifier so
 // only ACTIVE platform-managed paths are candidated:
 //
-//   - --all (no --stale-only): every platform-managed path on the core ownership
-//     map whose effective class is STILL platform-managed. This is the full
-//     stalled/preserved universe — acceptOnePath's preservation check routes the
-//     already-converged ones to the benign-skip bucket. It catches not only
-//     visibly-drifted paths but also migration-stalled paths whose live bytes
-//     happen to match the render yet carry no recorded origin (F6). Inactive-
-//     capability residue (deselected pilots) is excluded: the classifier returns
-//     !ok for those, so --all never produces spurious "unknown path" failures.
+//   - --all (no --stale-only): the EFFECTIVE managed set of this render — the
+//     full platform-managed ownership map of the corpus (its static defaults)
+//     PLUS every GENERATED managed path this render staged (see
+//     generatedManagedPaths), each still effectively platform-managed. This
+//     is the full stalled/preserved universe — acceptOnePath's preservation
+//     check routes the already-converged ones to the benign-skip bucket. It
+//     catches not only visibly-drifted paths but also migration-stalled
+//     paths whose live bytes happen to match the render yet carry no recorded
+//     origin (F6). Inactive-capability residue (deselected pilots) is
+//     excluded: the classifier returns !ok for those, so --all never produces
+//     spurious "unknown path" failures.
 //   - --all --stale-only: restrict the expansion to the drifted+missing set
-//     `vh-agent-harness diff` reports, filtered to platform-managed. This is the
-//     NARROWER sweep: it does NOT candidate the migration-stalled-but-in-sync F6
-//     UnknownBaseline paths (computeSeamDrift reports those OK, not drifted/
-//     missing). The selection is by render-bytes, NOT by origin: a consumer-
-//     preserved edit whose live bytes differ from the render IS in the drifted
-//     set and is candidated (accept-platform is destructive-by-intent — it adopts
-//     the platform bytes; the operator chose to run the sweep).
+//     `vh-agent-harness diff` reports, filtered to platform-managed, plus the
+//     paths diff reports as non-regular-entry (a symbolic link, directory,
+//     named pipe, socket or device at a managed path). Those are candidated
+//     too — not read: computeSeamDrift inspects every live path before
+//     anything opens it, so the enumeration itself never blocks on a named
+//     pipe — and acceptOnePath's step 2b refuses each with the one refusal
+//     every form gives, instead of the sweep hanging before it got there.
+//     This is the NARROWER sweep: it does NOT candidate the migration-stalled-
+//     but-in-sync F6 UnknownBaseline paths (computeSeamDrift reports those OK,
+//     not drifted/missing). The selection is by render-bytes, NOT by origin: a
+//     consumer-preserved edit whose live bytes differ from the render IS in the
+//     drifted set and is candidated (accept-platform is destructive-by-intent
+//     — it adopts the platform bytes; the operator chose to run the sweep).
 //
 // --stale-only is meaningless without --all and is not consulted here otherwise.
 func expandAcceptAllCandidates(target string, ps *seamStaging, positional []string) ([]string, error) {
@@ -400,6 +424,9 @@ func expandAcceptAllCandidates(target string, ps *seamStaging, positional []stri
 		}
 		extra = append(extra, rep.drifted...)
 		extra = append(extra, rep.missing...)
+		for _, e := range rep.nonRegular {
+			extra = append(extra, e.path)
+		}
 	} else {
 		defaults, derr := corpus.CoreOwnershipDefaults()
 		if derr != nil {
@@ -411,6 +438,11 @@ func expandAcceptAllCandidates(target string, ps *seamStaging, positional []stri
 		}
 		sort.Strings(defPaths)
 		extra = defPaths
+		// The corpus walk lists every path with a source file under
+		// templates/core; a GENERATED managed path has none, so the batch
+		// takes it from the render's own decision — the same decision that
+		// put the path in the map the classifier below was built from.
+		extra = append(extra, generatedManagedPaths(ps.roster)...)
 	}
 	out := append([]string(nil), positional...)
 	for _, e := range extra {
@@ -429,6 +461,34 @@ func expandAcceptAllCandidates(target string, ps *seamStaging, positional []stri
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// generatedManagedPaths returns, sorted, every GENERATED managed path this
+// render stages: a platform_managed output with no corpus source file, which
+// the corpus walk behind CoreOwnershipDefaults cannot list (today the
+// body-only leaf prompt of the declared reviewer seats,
+// resolver.LeafPromptRelPath). It is the roster's own decision — exactly the
+// one the render registered the path in its ownership map on
+// (seamOwnershipDefaults) — so the batch and the effective classifier cannot
+// disagree about which generated path exists.
+//
+// The criterion is what the render STAGES, and that is deliberate. A staged
+// copy is one a declared seat wants, and exactly then `update` refuses over
+// a foreign file at the path (foreignLeafPromptError): the batch must adopt
+// it, or the documented recovery — refuse, `accept-platform --all`, `update`
+// — fails on its second step. A path this render did not stage (no declared
+// seat: the capability is unselected, or no seat is declared) is not
+// candidated: there are no platform bytes to adopt for it, and neither
+// update nor the batch has any business there — a copy retained from an
+// earlier declared seat stays exactly as it is while dormant (never
+// removed, never refreshed), and it is not the batch's to accept. The
+// classifier filter in expandAcceptAllCandidates remains the
+// authority on the class (an override-raised path stays excluded).
+func generatedManagedPaths(rc *rosterCompile) []string {
+	if !rc.stagesLeafPrompt() {
+		return nil
+	}
+	return []string{resolver.LeafPromptRelPath}
 }
 
 // acceptResult is the per-path outcome of one accept attempt. On success,
@@ -467,6 +527,12 @@ type acceptResult struct {
 // platform-regenerated and managed canonically by update) is rejected —
 // accept-platform is a focused recovery tool, not a general write tool.
 //
+// A non-regular live entry (a symbolic link, a directory, a named pipe, a
+// socket) is refused before it is read or classified, and the live write
+// never follows a symbolic link (step 2b, step 4 and writeAcceptLiveNoFollow
+// below): accept-platform changes the named path, never anything it resolves
+// to.
+//
 // allowBrokenCohort is the --allow-broken-cohort escape for the prospective
 // cohort-link gate below (O4 Slice 2).
 func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string, dryRun, allowBrokenCohort bool) acceptResult {
@@ -487,6 +553,29 @@ func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string,
 			return acceptResult{rel: rel, reason: "no platform bytes staged for this path (not in the rendered corpus)", ok: false}
 		}
 		return acceptResult{rel: rel, reason: fmt.Sprintf("read staged bytes: %v", serr), ok: false}
+	}
+
+	// 2b. Inspect the live ENTRY itself before anything reads or classifies
+	// it: os.Lstat never follows, where the os.Stat behind step 3 and the
+	// os.WriteFile step 4 used to make both follow a symbolic link. A
+	// non-regular entry — a symbolic link, a directory, a named pipe, a
+	// socket — is refused under every acceptance form (a named path, --all,
+	// --stale-only) and in the dry-run preview, naming the path, the kind of
+	// entry and the remedy. Without this step an unledgered link at the
+	// generated leaf prompt path pointed at the source leaf prompt read as
+	// an unknown-baseline stall (the link's TARGET, hashed as the live file)
+	// and step 4 then wrote the body-only copy THROUGH the link — over the
+	// source prompt, destroying its frontmatter. accept-platform changes
+	// exactly the named path ("only the named path(s) change"); a link is
+	// not that path. The harness never removes or replaces the entry: the
+	// remedy is the operator's, the same one update names for the entry.
+	livePath := filepath.Join(target, filepath.FromSlash(rel))
+	if info, lerr := os.Lstat(livePath); lerr == nil && !info.Mode().IsRegular() {
+		reason := acceptNonRegularReason(rel, info)
+		if dryRun {
+			reason = "WOULD REFUSE (dry-run preview): " + reason
+		}
+		return acceptResult{rel: rel, reason: reason, ok: false}
 	}
 
 	// 3. Compute the current preservation status via the shared classifier.
@@ -556,18 +645,120 @@ func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string,
 	}
 
 	// 4. Apply: write the platform bytes to the live path (live-first), then
-	// advance the in-memory origin entry (persisted once at batch end).
-	livePath := filepath.Join(target, filepath.FromSlash(rel))
+	// advance the in-memory origin entry (persisted once at batch end). The
+	// write itself never follows a symbolic link (writeAcceptLiveNoFollow),
+	// so step 2b is not the only thing between the platform bytes and a
+	// link's target: an entry swapped for a link after the inspection is
+	// refused here just the same, and nothing is written through it.
 	if err := os.MkdirAll(filepath.Dir(livePath), 0o755); err != nil {
 		return acceptResult{rel: rel, reason: fmt.Sprintf("create parent dir: %v", err), ok: false}
 	}
-	if err := os.WriteFile(livePath, stagedBytes, substrate.RenderWriteMode(livePath)); err != nil {
-		return acceptResult{rel: rel, reason: fmt.Sprintf("write platform bytes: %v", err), ok: false}
+	if werr := writeAcceptLiveNoFollow(livePath, stagedBytes, substrate.RenderWriteMode(livePath)); werr != nil {
+		if errors.Is(werr, errAcceptNonRegularEntry) {
+			return acceptResult{rel: rel, reason: acceptNonRegularWriteReason(rel, livePath, werr), ok: false}
+		}
+		return acceptResult{rel: rel, reason: fmt.Sprintf("write platform bytes: %v", werr), ok: false}
 	}
 	// Live write succeeded: advance the origin entry. If the batch-level store
 	// persist later fails, the next `update` self-heals (live == stagedHash).
 	store.OriginHashes[rel] = stagedHash
 	return acceptResult{rel: rel, reason: string(reason), ok: true}
+}
+
+// errAcceptNonRegularEntry marks a write that refused to land platform bytes
+// on anything but a regular file at the live path — a symbolic link at the
+// final component failing the no-follow open, or a non-regular entry at the
+// rename of the portable form. acceptOnePath turns it into the same
+// actionable refusal step 2b issues, so an entry swapped for a link between
+// the inspection and the write is reported the same way (and is still never
+// written through).
+var errAcceptNonRegularEntry = errors.New("non-regular entry at the live path")
+
+// writeAcceptLiveNoFollow is the ONLY write accept-platform performs on the
+// live tree: the platform bytes land AT livePath and never THROUGH a symbolic
+// link. The default is the portable rename form (writeAcceptLiveByRename); a
+// platform whose syscall package carries O_NOFOLLOW replaces it at init with
+// an in-place open that refuses a symbolic link at the final component
+// (accept_platform_write_inplace.go). It is package-scoped (not exported) so
+// only acceptOnePath's live write goes through it. Tests that override it
+// MUST restore the default on cleanup.
+var writeAcceptLiveNoFollow = writeAcceptLiveByRename
+
+// writeAcceptLiveByRename is the portable form of the live write, for
+// platforms whose syscall package has no O_NOFOLLOW: the destination is never
+// opened for writing at all. The bytes go to a temporary file in the same
+// directory (the same filesystem, so the rename is atomic), which is renamed
+// over the destination only while that entry is absent or a regular file; a
+// non-regular entry is refused (errAcceptNonRegularEntry). rename replaces
+// the directory entry itself and never follows a link, so even an entry
+// swapped for a link between the check and the rename can at most lose the
+// link entry, never its target. An existing regular file keeps its permission
+// bits, as os.WriteFile left them; a created file gets perm, set exactly (no
+// umask). The temporary file is removed on every failure.
+func writeAcceptLiveByRename(livePath string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(livePath), ".accept-platform-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			os.Remove(tmpName)
+		}
+	}()
+	mode := perm
+	if info, ierr := os.Lstat(livePath); ierr == nil && info.Mode().IsRegular() {
+		mode = info.Mode().Perm()
+	}
+	if cerr := tmp.Chmod(mode); cerr != nil {
+		tmp.Close()
+		return fmt.Errorf("set temp file mode: %w", cerr)
+	}
+	if _, werr := tmp.Write(data); werr != nil {
+		tmp.Close()
+		return fmt.Errorf("write temp file: %w", werr)
+	}
+	if serr := tmp.Close(); serr != nil {
+		return fmt.Errorf("close temp file: %w", serr)
+	}
+	info, lerr := os.Lstat(livePath)
+	if lerr == nil && !info.Mode().IsRegular() {
+		return errAcceptNonRegularEntry
+	}
+	if lerr != nil && !os.IsNotExist(lerr) {
+		return fmt.Errorf("inspect %s before rename: %w", livePath, lerr)
+	}
+	if rerr := os.Rename(tmpName, livePath); rerr != nil {
+		return fmt.Errorf("rename over the live path: %w", rerr)
+	}
+	committed = true
+	return nil
+}
+
+// acceptNonRegularReason is the one actionable refusal for a non-regular entry
+// at a path accept-platform was asked to accept: the path, the kind of entry
+// (fileKind — the same words update and doctor use for the entry at the
+// generated leaf prompt path), why it is refused, and the remedy. Removal is
+// the operator's, by hand: the harness never removes or replaces an entry on
+// its own, and it has nothing to adopt INTO a link, a directory or a pipe.
+func acceptNonRegularReason(rel string, info os.FileInfo) string {
+	kind := fileKind(info)
+	if kind == "not a regular file" {
+		kind = fmt.Sprintf("not a regular file (mode %s)", info.Mode().Type())
+	}
+	return fmt.Sprintf("refused: %s is %s, and accept-platform never writes through a symbolic link or onto a non-regular entry — doing so would overwrite whatever the entry resolves to, not the named path. Remove or move the entry aside by hand, then re-run `vh-agent-harness accept-platform %s` (or `accept-platform --all`)", rel, kind, rel)
+}
+
+// acceptNonRegularWriteReason is the refusal for the write-time case: the
+// entry passed the step-2b inspection but the no-follow write met a
+// non-regular entry, so it was swapped in between. Nothing was written
+// through it. The entry is inspected again to name its kind.
+func acceptNonRegularWriteReason(rel, livePath string, werr error) string {
+	if info, lerr := os.Lstat(livePath); lerr == nil && !info.Mode().IsRegular() {
+		return acceptNonRegularReason(rel, info)
+	}
+	return fmt.Sprintf("refused: the live entry %s changed under the acceptance and the write refused it (%v); nothing was written through it. Inspect the entry by hand, then re-run `vh-agent-harness accept-platform %s`", rel, werr, rel)
 }
 
 // acceptReadLiveFile is the SEAM over the live-tree read used by

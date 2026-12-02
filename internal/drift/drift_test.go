@@ -3,7 +3,11 @@ package drift
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/vhqtvn/vh-agent-harness/internal/manifest"
 )
@@ -240,5 +244,87 @@ func TestCategory_String(t *testing.T) {
 		if got := c.String(); got != want {
 			t.Errorf("%d.String() = %q, want %q", c, got, want)
 		}
+	}
+}
+
+// --- live entries that are not regular files: the reader inspects first ----
+
+// computeTimeout bounds each Compute run over a tracked path that holds a
+// named pipe. Opening a pipe blocks until a writer appears, so a reader that
+// opens the entry before inspecting it never returns; the test then fails on
+// the timeout instead of hanging the run.
+const computeTimeout = 20 * time.Second
+
+// mkfifo plants a named pipe at path, skipping the test where the platform
+// cannot create one.
+func mkfifo(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Mkfifo is Unix-only")
+	}
+	if err := syscall.Mkfifo(path, 0o644); err != nil {
+		t.Skipf("Mkfifo unsupported on this platform/sandbox (%v); cannot exercise a named pipe", err)
+	}
+	if info, lerr := os.Lstat(path); lerr != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("fixture guard: a named pipe must sit at %s; err=%v mode=%v", path, lerr, info)
+	}
+}
+
+// bounded runs fn in its own goroutine and fails the test when it has not
+// returned within computeTimeout. A timeout is the hang these tests exist to
+// rule out: a live entry was opened instead of inspected.
+func bounded(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(computeTimeout):
+		t.Fatalf("%s did not return within %s: a live entry was opened instead of inspected (an open on a named pipe blocks until a writer appears)", what, computeTimeout)
+	}
+}
+
+// TestCompute_NonRegularEntry_ReturnsPromptly pins the inspect-first rule on
+// the legacy manifest path: a named pipe at a tracked path is never opened —
+// Compute returns promptly and fails closed, naming the path and the kind —
+// where the plain read it used would block until a writer appeared. The
+// control runs first: with the regular file in place the path is ok, and a
+// path that is simply absent is still missing (not an error).
+func TestCompute_NonRegularEntry_ReturnsPromptly(t *testing.T) {
+	root := t.TempDir()
+	const rel = ".opencode/agents/build.md"
+	writeFiles(t, root, map[string]string{rel: "body\n"})
+	m := manifestFor(t, root, []string{rel})
+	if r, err := Compute(root, m); err != nil || r.Counts[OK] != 1 {
+		t.Fatalf("control: a regular tracked file is ok; err=%v counts=%v", err, r.Counts)
+	}
+	live := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.Remove(live); err != nil {
+		t.Fatalf("remove the tracked file: %v", err)
+	}
+	if r, err := Compute(root, m); err != nil || r.Counts[Missing] != 1 {
+		t.Fatalf("control: an absent tracked file is missing, not an error; err=%v counts=%v", err, r.Counts)
+	}
+	mkfifo(t, live)
+
+	var r *Report
+	var err error
+	bounded(t, "Compute over a named pipe at a tracked path", func() { r, err = Compute(root, m) })
+	if err == nil {
+		t.Fatalf("Compute must fail closed on a non-regular entry; counts=%v", r.Counts)
+	}
+	for _, want := range []string{rel, "is a named pipe, not a regular file"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error must state %q; got %v", want, err)
+		}
+	}
+	if r != nil {
+		t.Errorf("no report is returned alongside the error; got counts=%v", r.Counts)
+	}
+	if info, lerr := os.Lstat(live); lerr != nil || info.Mode()&os.ModeNamedPipe == 0 {
+		t.Errorf("the named pipe must be left as planted; err=%v mode=%v", lerr, info)
 	}
 }

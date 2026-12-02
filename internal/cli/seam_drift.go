@@ -23,10 +23,24 @@ type seamDriftReport struct {
 	drifted    []string // present but bytes differ from the re-rendered corpus
 	missing    []string // classified managed path absent from the live tree
 	unexpected []string // live file under .opencode/ not produced by the corpus
+	// nonRegular holds platform-controlled paths whose live entry is not a
+	// regular file (a symbolic link, a directory, a named pipe, a socket or a
+	// device). The entry is inspected, never opened — an open on a named pipe
+	// blocks — so nothing was read and nothing is known about its bytes: it
+	// is reported by path and kind, apart from drifted/missing, and counts as
+	// a problem like they do.
+	nonRegular []nonRegularLiveEntry
+}
+
+// nonRegularLiveEntry is one managed path whose live entry is not a regular
+// file: the slash path and the kind readLiveEntry named.
+type nonRegularLiveEntry struct {
+	path string
+	kind string
 }
 
 func (r *seamDriftReport) hasProblems() bool {
-	return len(r.drifted)+len(r.missing)+len(r.unexpected) > 0
+	return len(r.drifted)+len(r.missing)+len(r.unexpected)+len(r.nonRegular) > 0
 }
 
 // isPlatformDriftClass reports whether a class is byte-controlled by the
@@ -54,7 +68,9 @@ var seamUnexpectedSkip = map[string]bool{
 
 // computeSeamDrift re-renders the corpus + overlays and categorizes every
 // platform-controlled path against the live tree, plus discovers unexpected
-// files under .opencode/. The returned lists are sorted. It is read-only.
+// files under .opencode/. The returned lists are sorted. It is read-only, and
+// every live path is read through readLiveEntry: a non-regular entry at a
+// managed path is reported in nonRegular by path and kind, never opened.
 func computeSeamDrift(target string) (*seamDriftReport, error) {
 	staging, eff, _, inactive, err := seamInventory(target)
 	if err != nil {
@@ -69,22 +85,27 @@ func computeSeamDrift(target string) (*seamDriftReport, error) {
 		if !isPlatformDriftClass(entry.Class) {
 			continue
 		}
-		staged, sok := liveBytes(staging, rel)
-		if !sok {
-			// A classified managed path the renderer did not write is a
-			// platform/template bug; surface it as drift rather than hide it.
+		staged := readLiveEntry(staging, rel)
+		if staged.state != liveEntryRegular {
+			// A classified managed path the renderer did not write as a
+			// regular file is a platform/template bug; surface it as drift
+			// rather than hide it.
 			rep.drifted = append(rep.drifted, rel)
 			continue
 		}
-		live, lok := liveBytes(target, rel)
-		if !lok {
+		live := readLiveEntry(target, rel)
+		switch live.state {
+		case liveEntryRegular:
+			if bytes.Equal(live.bytes, staged.bytes) {
+				rep.ok = append(rep.ok, rel)
+			} else {
+				rep.drifted = append(rep.drifted, rel)
+			}
+		case liveEntryNotRegular:
+			rep.nonRegular = append(rep.nonRegular, nonRegularLiveEntry{path: rel, kind: live.kind()})
+		default:
+			// Absent, or a regular file that could not be read.
 			rep.missing = append(rep.missing, rel)
-			continue
-		}
-		if bytes.Equal(live, staged) {
-			rep.ok = append(rep.ok, rel)
-		} else {
-			rep.drifted = append(rep.drifted, rel)
 		}
 	}
 	rep.unexpected = findSeamUnexpected(target, expected, inactive)
@@ -93,6 +114,7 @@ func computeSeamDrift(target string) (*seamDriftReport, error) {
 	sort.Strings(rep.drifted)
 	sort.Strings(rep.missing)
 	sort.Strings(rep.unexpected)
+	sort.Slice(rep.nonRegular, func(i, j int) bool { return rep.nonRegular[i].path < rep.nonRegular[j].path })
 	return rep, nil
 }
 

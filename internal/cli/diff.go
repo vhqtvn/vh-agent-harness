@@ -31,16 +31,24 @@ active overlays and byte-compares every platform-controlled path. On an older
 legacy-manifest install it falls back to comparing against the manifest hashes.
 
 Categories reported (one line per non-ok file):
-  ok          on disk, identical to the re-rendered corpus
-  drifted     on disk, differs from the corpus (file was edited)
-  missing     the corpus produces this path, but it is not on disk
-  unexpected  on disk under .opencode/ but not produced by the corpus
+  ok                   on disk, identical to the re-rendered corpus
+  drifted-vs-render    on disk, differs from the corpus (file was edited)
+  missing              the corpus produces this path, but it is not on disk
+  unexpected           on disk under .opencode/ but not produced by the corpus
+  non-regular-entry    the path holds a symbolic link, directory, named pipe,
+                       socket or device: reported by kind, never opened
 
 platform_armed (schema-merged), project_owned, and external_generated files are
 intentionally NOT flagged — they are preserved/merged by design (doctor lints
 armed files; project content is yours). Runtime-state subtrees (.opencode/state,
 .opencode/plans, .opencode/runs, .opencode/sessions, .opencode/node_modules) are
 not flagged as unexpected.
+
+A non-regular entry at a managed path is inspected before anything opens it —
+an open on a named pipe blocks — and listed with its kind (it is neither read
+nor compared, so it is never counted as drifted or missing). Remove the entry
+by hand, then re-run ` + "`vh-agent-harness update`" + `. The summary line carries its
+count only when there is one.
 
 Exit code is non-zero when any non-ok category is present, so this command can
 gate CI. For seam installs this mirrors doctor's managed-drift verdict.`,
@@ -115,8 +123,17 @@ func runSeamDiff(cmd *cobra.Command, target string) error {
 	for _, p := range rep.unexpected {
 		fmt.Fprintf(out, "%-17s %s\n", "unexpected", p)
 	}
-	fmt.Fprintf(out, "summary: %d ok, %d drifted-vs-render, %d missing, %d unexpected\n",
+	for _, e := range rep.nonRegular {
+		fmt.Fprintf(out, "%-17s %s (is %s; not read)\n", "non-regular-entry", e.path, e.kind)
+	}
+	fmt.Fprintf(out, "summary: %d ok, %d drifted-vs-render, %d missing, %d unexpected",
 		len(rep.ok), len(rep.drifted), len(rep.missing), len(rep.unexpected))
+	// The non-regular count rides the summary only when there is one, so the
+	// in-sync line (and everything that matches on it) is unchanged.
+	if len(rep.nonRegular) > 0 {
+		fmt.Fprintf(out, ", %d non-regular-entry", len(rep.nonRegular))
+	}
+	fmt.Fprintln(out)
 
 	if rep.hasProblems() {
 		return errSilent{}

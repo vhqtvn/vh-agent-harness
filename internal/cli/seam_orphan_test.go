@@ -374,45 +374,72 @@ func captureStderr(t *testing.T, fn func()) string {
 	return string(data)
 }
 
-// TestSeamOrphan_ManifestSkipped_OnTrackedSkillWriteFailure (ship-review blocker
-// #1, option c): when a TRACKED overlay-skill destination's live write fails
-// inside Apply, the rendered-outputs manifest must NOT be advanced — the prior
-// manifest is left byte-for-byte intact and a warning is emitted. This guards
-// the provenance contract: the manifest records what was rendered AT PERSIST
-// TIME, so persisting a fresh manifest that claims success while a tracked skill
-// write silently failed would make the manifest lie. Apply's return semantics are
-// UNCHANGED (it still returns nil) — only the manifest persist is gated.
+// assertUpdateRefusedBeforeAnyWrite runs an update the destination preflight
+// must refuse and pins what the refusal means for the manifest: a non-nil
+// error carrying every wanted fragment, no manifest or generation warning on
+// stderr (no write ran, so no gate fired), and the prior manifest
+// byte-for-byte intact.
+func assertUpdateRefusedBeforeAnyWrite(t *testing.T, root string, wants ...string) {
+	t.Helper()
+	manifestPath := renderstate.FilePath(root)
+	beforeBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read manifest bytes before the refused update: %v", err)
+	}
+	var out string
+	var uerr error
+	stderr := captureStderr(t, func() {
+		out, uerr = seamUpdateOut(t, root)
+	})
+	if uerr == nil {
+		t.Fatalf("update must refuse before any write; out=%q", out)
+	}
+	for _, want := range wants {
+		if !strings.Contains(uerr.Error(), want) {
+			t.Errorf("the refusal must contain %q; got:\n%s", want, uerr.Error())
+		}
+	}
+	for _, silent := range []string{"manifest NOT persisted", "did not fully apply"} {
+		if strings.Contains(stderr, silent) {
+			t.Errorf("no write ran, so no manifest or generation warning may fire on stderr; found %q in:\n%s", silent, stderr)
+		}
+	}
+	afterBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read manifest bytes after the refused update: %v", err)
+	}
+	if !bytes.Equal(beforeBytes, afterBytes) {
+		t.Errorf("manifest must be byte-for-byte intact after a refused update (before=%d after=%d)", len(beforeBytes), len(afterBytes))
+	}
+	dests := manifestDestSet(t, root)
+	if dests[".opencode/skills/second-skill/SKILL.md"] {
+		t.Error("manifest must not record second-skill after a refused update")
+	}
+	if !dests[".opencode/skills/ghost-skill/SKILL.md"] {
+		t.Error("baseline ghost-skill record must remain in the untouched prior manifest")
+	}
+}
+
+// TestSeamOrphan_ManifestUntouched_OnTrackedSkillDestinationRefused (ship-review
+// blocker #1, option c — re-targeted): the fixture that once induced a FAILED
+// tracked-skill write inside Apply — the rendered skill directory replaced by a
+// regular file, so MkdirAll for its SKILL.md failed — is now refused BEFORE any
+// plan is built and any write is attempted (preflightApplyDestinations, which
+// seamApply runs for install, update and the dry-run preview alike). The
+// provenance contract the original test protected — the manifest never claims
+// a generation whose writes did not all land — is kept the stronger way:
+// nothing is written at all and the prior manifest is byte-for-byte intact.
 //
-// Decisiveness: a SECOND skill is added so a successful persist would be
-// observable (the manifest gains second-skill's entry). The gate firing means
-// second-skill is NOT recorded even though Apply wrote it to disk.
-//
-// Locking the byte-intact guarantee: the test asserts BOTH the decoded entry
-// set (second-skill absent, ghost-skill retained) AND that the RAW manifest
-// bytes are byte-for-byte unchanged across the failing update — a decoded-set
-// check alone could not detect a successful_render_id bump or a reformat that
-// left the entries identical. It also captures stderr and asserts the
-// "manifest NOT persisted" warning fires AND names the failed destination.
-//
-// Subsumption note (P1-SUBSTRATE-001 generation-wide gate): this test still
-// PASSES unchanged because the generation-wide gate is a STRICT SUPERSET of
-// the v1.1 tracked-overlay-skill gate it originally targeted — a failed tracked
-// skill write still fails the generation (GenerationFullyApplied=false) and so
-// still gates the manifest. The companion test
-// TestSeamOrphan_ManifestGated_OnNonSkillWriteFailure below exercises the NEW
-// ground the generation-wide gate covers (a failed NON-skill managed write),
-// which the v1.1 scope let through. This test is retained to lock the original
-// tracked-skill byte-intact guarantee; it is NOT redundant under the
-// generation-wide gate (it asserts the specific tracked-skill-failure path and
-// its stderr contract, distinct from the non-skill path).
-func TestSeamOrphan_ManifestSkipped_OnTrackedSkillWriteFailure(t *testing.T) {
+// The write failure that remains reachable after the preflight (a regular
+// destination the write cannot complete on) and the manifest gate it trips are
+// covered by TestSeamUpdate_PartialWriteFailure_AfterThePreflight.
+func TestSeamOrphan_ManifestUntouched_OnTrackedSkillDestinationRefused(t *testing.T) {
 	root := renderBaseline(t) // manifest = {ghost-skill/SKILL.md}
-	// A second tracked skill whose write will succeed. If the manifest persists,
-	// it gains this entry; if the gate fires, it does not.
+	// A second tracked skill: were the apply to run, it would be written to
+	// disk and recorded in the manifest.
 	writeTestSkillPack(t, root, "second-skill", "# second-skill\n")
-	// Deterministically break the tracked ghost-skill live write (NOT chmod): the
-	// rendered dir is replaced by a regular FILE, so MkdirAll for its SKILL.md
-	// fails inside Apply.
+	// The layout the preflight refuses: the rendered dir replaced by a regular
+	// FILE, so a managed file (SKILL.md) would be written INTO a non-directory.
 	ghostDir := renderedSkillDir(root, "ghost-skill")
 	if err := os.RemoveAll(ghostDir); err != nil {
 		t.Fatalf("remove ghost-skill rendered dir: %v", err)
@@ -420,89 +447,41 @@ func TestSeamOrphan_ManifestSkipped_OnTrackedSkillWriteFailure(t *testing.T) {
 	if err := os.WriteFile(ghostDir, []byte("BLOCKER"), 0o644); err != nil {
 		t.Fatalf("plant blocker file at ghost-skill dir path: %v", err)
 	}
+	beforeTree := harnessTreeDigest(t, root)
 
-	// Snapshot the RAW manifest bytes immediately before the failing update. The
-	// gate must leave the prior manifest byte-for-byte intact — not merely decode
-	// to the same entry set. A regression that bumped successful_render_id, or
-	// rewrote the manifest with the same entries but different bytes, would slip
-	// past a decoded-set check but fail a raw byte-equality check.
-	manifestPath := renderstate.FilePath(root)
-	beforeBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest bytes before failing update: %v", err)
-	}
+	assertUpdateRefusedBeforeAnyWrite(t, root,
+		"seam: refusing to apply: ",
+		".opencode/skills/ghost-skill is a regular file, not a directory (a managed file would be written into it)",
+		"nothing was written",
+		"Remove or move it aside by hand",
+	)
 
-	// The gate warning is written to os.Stderr (not the cobra buffer seamUpdateOut
-	// captures), so wrap the update in captureStderr to assert it fires.
-	var out string
-	var uerr error
-	stderr := captureStderr(t, func() {
-		out, uerr = seamUpdateOut(t, root)
-	})
-	if uerr != nil {
-		t.Fatalf("update must succeed (Apply returns nil on live-write failure): %v (out=%q)", uerr, out)
+	// Nothing was written: second-skill never reached the disk, the blocker
+	// still stands, and the whole managed tree is byte-identical.
+	if pathExists(t, filepath.Join(root, ".opencode", "skills", "second-skill", "SKILL.md")) {
+		t.Error("second-skill must NOT be written when the apply is refused before any write")
 	}
-
-	// The gate fired: prior manifest intact, second-skill NOT recorded.
-	dests := manifestDestSet(t, root)
-	if dests[".opencode/skills/second-skill/SKILL.md"] {
-		t.Errorf("manifest must NOT persist when a tracked skill write failed (second-skill was recorded → gate did not fire)")
+	if got, err := os.ReadFile(ghostDir); err != nil || string(got) != "BLOCKER" {
+		t.Errorf("the planted blocker must be left exactly as it was; got %q err=%v", got, err)
 	}
-	// ghost-skill remains recorded (the baseline manifest was left untouched).
-	if !dests[".opencode/skills/ghost-skill/SKILL.md"] {
-		t.Errorf("baseline ghost-skill record must remain in the untouched prior manifest")
-	}
-	// Apply DID run and DID write second-skill to disk (its write succeeded) —
-	// confirming the failure was specific to ghost-skill and Apply returned nil.
-	if !pathExists(t, filepath.Join(root, ".opencode", "skills", "second-skill", "SKILL.md")) {
-		t.Error("second-skill live file must exist on disk (Apply ran and wrote it; only the manifest persist was gated)")
-	}
-
-	// Byte-intact guarantee: the prior manifest must be left EXACTLY as it was
-	// (the gate returns before NextManifest/Write, so the file is never touched).
-	// This is the property the test's leading comment promises — a decoded-set
-	// check alone could not detect a successful_render_id bump or a reformat.
-	afterBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest bytes after failing update: %v", err)
-	}
-	if !bytes.Equal(beforeBytes, afterBytes) {
-		t.Errorf("manifest must be byte-for-byte intact after a tracked skill write failure (gate must skip persist entirely); bytes differ (before=%d after=%d)\n--- before ---\n%s\n--- after ---\n%s",
-			len(beforeBytes), len(afterBytes), beforeBytes, afterBytes)
-	}
-
-	// The gate must emit a stderr warning naming the failed tracked destination,
-	// so an operator can see the manifest was deliberately not advanced.
-	if !strings.Contains(stderr, "manifest NOT persisted") {
-		t.Errorf("update must emit the \"manifest NOT persisted\" warning on stderr; got:\n%s", stderr)
-	}
-	if !strings.Contains(stderr, ".opencode/skills/ghost-skill/SKILL.md") {
-		t.Errorf("the manifest-NOT-persisted warning must name the failed tracked destination path (.opencode/skills/ghost-skill/SKILL.md); got:\n%s", stderr)
+	if afterTree := harnessTreeDigest(t, root); afterTree != beforeTree {
+		t.Errorf("the managed tree must be byte-identical after a refused update (digest %s before, %s after)", beforeTree, afterTree)
 	}
 }
 
-// TestSeamOrphan_ManifestGated_OnNonSkillWriteFailure (P1-SUBSTRATE-001): the
-// generation-wide manifest gate. A failed NON-skill managed destination NOW
-// gates the manifest too — superseding the v1.1 narrow scope (which gated only
-// on tracked overlay-skill destinations). The rationale: the manifest
-// correlates with lineage's last_successful_update_id, and lineage now gates on
-// ANY live-write failure (a generation that did not fully apply does not
-// advance). Persisting the manifest with fresh skill records against the PRIOR
-// lineage's render id would make the manifest claim a render id for a
-// generation whose writes did not all land. So the manifest must NOT persist
-// whenever the generation did not fully apply, regardless of WHICH file failed.
-//
-// This test flips the v1.1 assertion (which required a non-skill failure to NOT
-// gate): under the generation-wide gate, a failed agent write gates the
-// manifest exactly as a failed skill write does.
-func TestSeamOrphan_ManifestGated_OnNonSkillWriteFailure(t *testing.T) {
+// TestSeamOrphan_ManifestUntouched_OnNonSkillDestinationRefused
+// (P1-SUBSTRATE-001 fixture — re-targeted): the companion layout, a NON-skill
+// managed destination (the rendered agent file) turned into a DIRECTORY so its
+// WriteFile failed with EISDIR, is likewise refused before any write. The
+// generation-wide manifest gate this fixture once tripped (a failed write of
+// ANY managed destination suppresses the manifest persist) is still exercised,
+// after the preflight, by TestSeamUpdate_PartialWriteFailure_AfterThePreflight;
+// here the stronger property is pinned: with a non-regular destination nothing
+// runs at all.
+func TestSeamOrphan_ManifestUntouched_OnNonSkillDestinationRefused(t *testing.T) {
 	root := renderBaseline(t)
 	writeTestSkillPack(t, root, "second-skill", "# second-skill\n")
-	// Deterministically break a NON-skill managed write: turn a rendered agent
-	// file into a DIRECTORY so its WriteFile fails (EISDIR). This makes the
-	// generation partially fail (one non-skill write fails; tracked skill writes
-	// succeed), which under the generation-wide gate must suppress the manifest
-	// persist.
+	// The layout the preflight refuses: a directory where a managed file belongs.
 	agentFile := filepath.Join(root, ".opencode", "agents", "build.md")
 	if err := os.RemoveAll(agentFile); err != nil {
 		t.Fatalf("remove agent file: %v", err)
@@ -510,54 +489,25 @@ func TestSeamOrphan_ManifestGated_OnNonSkillWriteFailure(t *testing.T) {
 	if err := os.MkdirAll(agentFile, 0o755); err != nil {
 		t.Fatalf("plant blocker dir at agent file path: %v", err)
 	}
+	beforeTree := harnessTreeDigest(t, root)
 
-	// Snapshot the raw manifest bytes before the failing update; the gate must
-	// leave the prior manifest byte-for-byte intact (not merely decode to the
-	// same entry set).
-	manifestPath := renderstate.FilePath(root)
-	beforeBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest bytes before failing update: %v", err)
-	}
+	assertUpdateRefusedBeforeAnyWrite(t, root,
+		"seam: refusing to apply: ",
+		".opencode/agents/build.md is a directory, not a regular file",
+		"nothing was written",
+		"Remove or move it aside by hand",
+	)
 
-	var out string
-	var uerr error
-	stderr := captureStderr(t, func() {
-		out, uerr = seamUpdateOut(t, root)
-	})
-	if uerr != nil {
-		t.Fatalf("update must succeed (Apply returns nil on live-write failure; partial application is not a hard error): %v (out=%q)", uerr, out)
+	// Nothing was written: second-skill never reached the disk, build.md is
+	// still a directory, and the whole managed tree is byte-identical.
+	if pathExists(t, filepath.Join(root, ".opencode", "skills", "second-skill", "SKILL.md")) {
+		t.Error("second-skill must NOT be written when the apply is refused before any write")
 	}
-
-	// Generation-wide gate fired: the freshly-rendered second-skill is NOT
-	// recorded (the manifest was not persisted).
-	dests := manifestDestSet(t, root)
-	if dests[".opencode/skills/second-skill/SKILL.md"] {
-		t.Errorf("manifest must NOT persist when the generation did not fully apply (second-skill was recorded → gate did not fire)")
+	if info, err := os.Lstat(agentFile); err != nil || !info.IsDir() {
+		t.Errorf("the planted blocker must be left exactly as it was; got info=%v err=%v", info, err)
 	}
-	// ghost-skill remains recorded (the baseline manifest was left untouched).
-	if !dests[".opencode/skills/ghost-skill/SKILL.md"] {
-		t.Errorf("baseline ghost-skill record must remain in the untouched prior manifest")
-	}
-	// Byte-intact guarantee: the prior manifest is left exactly as it was.
-	afterBytes, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatalf("read manifest bytes after failing update: %v", err)
-	}
-	if !bytes.Equal(beforeBytes, afterBytes) {
-		t.Errorf("manifest must be byte-for-byte intact after a partially-failed generation (gate must skip persist entirely); bytes differ (before=%d after=%d)", len(beforeBytes), len(afterBytes))
-	}
-	// The non-skill write really did fail: build.md is still a directory.
-	info, err := os.Stat(agentFile)
-	if err != nil || !info.IsDir() {
-		t.Errorf("precondition check failed: non-skill write should have failed (build.md still a dir); got info=%v err=%v", info, err)
-	}
-	// The generation-wide warning fires on stderr and names the failed path.
-	if !strings.Contains(stderr, "did not fully apply") {
-		t.Errorf("update must emit the generation-did-not-fully-apply warning on stderr; got:\n%s", stderr)
-	}
-	if !strings.Contains(stderr, filepath.ToSlash(".opencode/agents/build.md")) {
-		t.Errorf("the generation warning must name the failed managed path; got:\n%s", stderr)
+	if afterTree := harnessTreeDigest(t, root); afterTree != beforeTree {
+		t.Errorf("the managed tree must be byte-identical after a refused update (digest %s before, %s after)", beforeTree, afterTree)
 	}
 }
 
