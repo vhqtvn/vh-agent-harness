@@ -194,7 +194,7 @@ Overrides at both user and repository levels utilize a sparse exception vocabula
 ### Thin Runner Scope & Guarantees:
 Although designated "thin", the multi-repo update runner performs genuine per-repository file operations under strict safety guarantees:
 - **Target Previews:** Must support `--dry-run` preview across the fleet.
-- **Preflight Compatibility Checks:** Validates repo profile versions and cleanliness before mutating.
+- **Preflight Compatibility Checks:** Validates repo profile versions and cleanliness before mutating. [Reading recorded 2026-12-03: implemented as harness compatibility, not a VCS work-tree check; see Section 21.2]
 - **Per-Repo Outcome Reporting:** Emits granular per-repository success, skip, or failure records.
 - **Preservation of Local Exceptions:** Respects repo-specific overrides and `disabled` modes.
 - **Aggregate Non-Success:** Any failure in any target repo halts promotion and yields a non-zero exit code.
@@ -275,7 +275,7 @@ Phase Overview:
 2. **Gate G2 (H2 Runtime Canary Acceptance):** [Superseded on 2026-11-28; see Section 19.1]
    - H2 must implement the **named-ID runtime canary**: dispatching two project-named reviewer agents sharing a common suffix under OpenCode 1.19.6.
    - *Requirement:* The canary must demonstrate successful parallel dispatch, correct prompt absorption, and independent finding attribution without collision.
-3. **Gate G3 (Fleet Delivery Handoff):**
+3. **Gate G3 (Fleet Delivery Handoff):** [H3-thin delivered 2026-12-03 on the working basis recorded in Section 21.3]
    - The thin fleet runner (H3-thin) is authorized **only if**:
      1. Gate G2 (named-ID runtime canary) is proven and accepted.
      2. The handoff engineering budget is reconciled.
@@ -366,7 +366,7 @@ The actual delivery sequence proceeds across five discrete slices as the working
 2. **H2 Core (Consumers & Attribution):** Landed in `9dfe70f366d3d637a7bda55887521e7292c9fe82` (`9dfe70f`) on 2026-11-28 `[re-derived]`. Realigned orchestrator prompt and reference cascade loader, removed suffix-uniqueness gate, activated full-ID attribution, enabled live fallback with by-seat disclosure, and updated result-key formats.
 3. **H2 Diagnostics and Docs:** In flight `[reported]`. Updates `doctor` (provenance and drift classification), `guide`, examples, README, core documentation, decision record amendments, and checkpoint addenda.
 4. **H2 Canary:** Pending `[reported]`. Pinned OpenCode v1.19.6 container running scripted mock model to satisfy amended Gate G2.
-5. **H3 Thin Fleet Runner:** Pending `[reported]`. Bounded allowlisted existing-update runner, gated on single-repo named-ID runtime acceptance under Gate G2.
+5. **H3 Thin Fleet Runner:** [Landed 2026-12-03 in `5727db1`; see Section 21.1] Pending `[reported]`. Bounded allowlisted existing-update runner, gated on single-repo named-ID runtime acceptance under Gate G2.
 
 ### 19.3 Decision 2.2: Shared Leaf Prompt via Injected Agent Blocks
 Original Decision 2.2 stated that each declared seat compiles into a distinct agent declaration file (e.g., `.opencode/agents/commit-reviewer-<slot>.md`). That formulation is **superseded**:
@@ -416,7 +416,7 @@ H2 Core landed on 2026-11-28 in commit `9dfe70f366d3d637a7bda55887521e7292c9fe82
 - **Authority Note:** Decision 7's runtime acceptance remains outstanding until the Gate G2 canary executes; Decision 9 remains `lean`. Neither `lean` status is upgraded.
 
 ### 19.11 Release Notes Owed & Parked Quirks
-*(Extended on 2026-12-02 with H2 adopter-impact items; see Section 20.3.)*
+*(Extended on 2026-12-02 with H2 adopter-impact items; see Section 20.3. Extended on 2026-12-03 with H3 adopter-impact items; see Section 21.4.)*
 - **Release Notes Owed (for Release Lane):**
   1. *Fallback Capability Live:* Greenfield full installations carry `core/review-session-model-fallback`. It was inert in H1; post-H2 core, unresolved seats inherit the session model with explicit disclosure.
   2. *Result-Key Format:* Review results now key on full agent IDs (`tier1_commit-reviewer-b` rather than `tier1_b`). Lightweight picks retain the tier key while naming the full ID in `leaf`.
@@ -480,3 +480,48 @@ For installs that never opted into `core/review-roster`, rendering is unchanged 
 | Decision 2.2 now targets `.opencode/config/commit-reviewer-leaf-prompt.md` | `git show f9d1686 -- README.agent.md` + `docs/checkpoints/2026-12-02-h2-landed.md` | yes | `[re-derived]` |
 | Gate G2 binding run `20261202T220013Z-1486984` 31/31 (**scripted model, real runtime**) | `tmp/agent-runs/config-minimal/receipts/h2-fixes-verification.md` | yes | `[reported]` |
 | Decisions 7 and 9 remain `lean`; amended Gate G2 stays coordinator reading | Frontmatter, Section 0, Section 19.1, Section 20.2 preserved without upgrade | yes | `[re-derived]` |
+
+---
+
+## 21. Amendments (2026-12-03 — Handoff H3 Landed)
+
+This section records the landing of Handoff H3 (the thin allowlisted fleet runner, Decision 9's first-release shape) in one commit on `main` (`5727db1`) `[re-derived]`, records the reading of Decision 9's preflight that the implementation carries, states the basis on which Gate G3 was satisfied, and appends H3 adopter-impact release notes. Earlier text is preserved. **No status is upgraded**: Decision 9 remains `lean`, Decision 7 remains `lean`, the amended Gate G2 remains the coordinator's reading, and full fleet management (H3-Full) remains deferred. H3 makes no runtime model claim. Evidence tiers as in `docs/checkpoints/2026-12-03-h3-landed.md`: `[re-derived]` marks what was verified from git in the docs session that wrote this section; `[reported]` marks what originates from the build receipt or the gate's review and was not independently checked.
+
+### 21.1 Landed Status of Handoff H3 (`5727db1`)
+- Commit `5727db1296dc5bf91611d8824210ba6a1f6eaa12` (`5727db1`), parent `b2b0adc` (the H2 closeout), subject `feat(cli): add fleet updates over an operator allowlist`, 19 files, +7341/−176; reachable from `main` (`git merge-base --is-ancestor 5727db1 main` → exit 0) and `HEAD` of `main` when this section was written `[re-derived]`.
+- **The thin runner is Decision 9's first-release shape.** `vh-agent-harness fleet` with `list`, `preview`, and `apply` is a thin, allowlisted, sequential runner over the existing in-process per-repository `update`. The allowlist is an operator-authored `fleet.json` under the user-level configuration directory (the resolution rule of Section 10, item 5), which the harness never writes. The fleet has no write of its own (its report is stdout); `fleet apply` writes exactly what a plain `update` writes per repository `[reported]`.
+- **Decision 9's thin-runner guarantees, as delivered** `[reported]`: target previews (`fleet preview` runs the update dry-run per repository and writes nothing persistent); per-repository outcome reporting (each `REPO` line carries a status and its outcome counters, and a refusal or failure carries a reason and a remedy); aggregate non-success (a non-zero exit when any repository is refused, failed, or incomplete); safe reruns (an idempotent rerun reports `unchanged`); restart guidance (every live-apply outcome names the repositories to restart, a write failure after live writes included). Preservation of local exceptions is not a fleet behavior of its own: the fleet invokes the per-repository `update` and adds no writer, so a repository-level declaration keeps the protection `update` already gives it, and the smoke's refusing repository (a foreign leaf prompt) stayed byte-identical.
+- **Durable receipt:** `docs/checkpoints/2026-12-03-h3-landed.md` (canonical commands with exit status, zero-config counters and `doctor`, the `runUpdate` A/B, and the seventeen `behavioral-closure` fences copied verbatim from `tmp/agent-runs/config-minimal/receipts/h3-verification.md`) `[reported]`. All 19 slice digests of that receipt were recomputed over the landed commit's blobs and match 19/19 `[re-derived]`.
+- **Ceiling:** the smoke exercised two healthy repositories; a real fleet of ten or more repositories was not exercised (the commit body states "A real large fleet was not exercised.") `[re-derived]`.
+
+### 21.2 Decision 9 Reading: "Cleanliness" Is Harness Compatibility, Not a VCS Check
+Decision 9's thin-runner scope says the preflight "Validates repo profile versions and cleanliness before mutating" (Section 11). As implemented, that preflight is a **harness-compatibility** check `[reported]`: a valid harness profile, an initialized repository (a regular lineage record), a non-stale source checkout, and — through the update's own destination preflight and project-input inspection — the regular-file state of every path the update would write or read. The fleet never runs git and never refuses a repository for uncommitted changes; `fleet list` reports each repository's compatibility on its `REPO` line (`compat=ok` and `compat=missing` were observed) and counts `ok` and `incompatible` in its summary. This is the reading the landed implementation carries, recorded so the word "cleanliness" is not read as a work-tree check; the ratified wording of Section 11 is left as it is, with a dated pointer.
+
+### 21.3 Gate G3 Basis & Status Preservation
+- **Gate G3 rests on the coordinator's recorded reading of the amended Gate G2** (Section 19.1; Section 20.2), which this record keeps open to explicit operator confirmation or rejection, and on the handoff-count waiver read the same way (Section 19.2). H3 was delivered on that working basis, not on an operator-confirmed G2. The Gate G2 mechanics it leans on are proven only under the label **scripted model, real runtime** (binding run `20261202T220013Z-1486984`, 31/31) `[reported]`.
+- **No status is upgraded.** Decision 9 remains `lean` (medium confidence); Decision 7 remains `lean`; neither the amended Gate G2 nor the handoff-count waiver is confirmed by this section. H3 itself makes no runtime model claim.
+- **Full fleet management (H3-Full) remains deferred**, per Decision 9's ratified second paragraph: reconsider expansion after thin-runner acceptance identifies a concrete fleet requirement beyond its bounded scope. The trigger is that concrete requirement; it has not fired, and this section records none.
+
+### 21.4 Release Notes Owed — H3 Adopter Impact Additions (Extends §19.11 and §20.3)
+Items 10–15 are owed to the release notes alongside Section 19.11 items 1–4 and Section 20.3 items 5–9 `[reported]`. For an install that never opted into `core/review-roster`, rendering is unchanged by `5727db1`: no `templates/core/` file changed `[re-derived]`, `runUpdate`'s success-path report and written trees are byte-identical to the pre-fix binary on the A/B fixtures, and this repo's zero-config counters report 0 overwrites `[reported]`. The refusals in items 11–13 are new for every repository, opted in or not.
+10. *New `fleet` Command (`5727db1`):* `vh-agent-harness fleet list`, `fleet preview`, and `fleet apply` run the existing in-process `update` sequentially over an operator-authored `fleet.json` under the user-level configuration directory (`$XDG_CONFIG_HOME/vh-agent-harness/fleet.json`, else `~/.config/vh-agent-harness/fleet.json`; optional, not seeded, never written by the harness). The fleet has no write of its own — the report is stdout, which an operator redirects to keep it. Per-repository outcomes carry a reason and a remedy; every live-apply outcome carries restart guidance; the exit is non-zero when any repository is refused, failed, or incomplete. `fleet preview` writes nothing persistent.
+11. *Inspect-First Reads of Live Project Inputs:* `update` (live and `--dry-run`), `fleet preview`, and `fleet apply` read `.vh-agent-harness/AGENTS.mission.md`, `.vh-agent-harness/docs-overrides.yml`, and `.vh-agent-harness/project.config.json` only through an inspect-first reader. A non-regular entry there (a FIFO, a directory, or a symbolic link to anything but a regular file) refuses the whole run before anything is written, naming the path, the kind, and the remedy; a link to a regular file is still followed. A non-regular entry at `opencode.jsonc` is never opened: the destination preflight refuses first.
+12. *Selector References Confined to the Repository:* one validator confines agent-model `{file:}` selector references to the repository-local directory. A reference that would leave the repository is never read and never created by `update` or the fleet; the fleet names absolute, traversal, and escaping-parent references on a `rejected:` line, while `update` stays silent about a reference it does not recognize as a selector.
+13. *Destination Preflight Covers Post-Apply Destinations:* `install` and `update` refuse, before any write (`--dry-run` previews the refusal), a non-regular entry at a path written after the managed files — the always-on context documents and every directory on the way to them, the composed `AGENTS.md` (when the mission source resolves to a regular file), the proposals ledger, and the rendered-outputs manifest. The context documents, the composed `AGENTS.md`, and the run-shape seed are written through the shared no-follow writer after an `os.Lstat` inspection. The proposals ledger is a preflight destination only: its append is not a no-follow write.
+14. *Partial Apply Report Preserved:* a write that fails after live writes landed is reported with the landed writes in its outcome accounting (`status=failed`, `restart=required`) instead of being discarded; no panic.
+15. *Known Limits Shipped with the Command:* `fleet preview`'s restart hint covers only the writes the seam's dry-run reports; for a target that is itself a source checkout the corpus-freshness comparison is a plain read (a FIFO under its `templates/core/` hangs `fleet list`); the update path's stderr warnings are not masked under the fleet. These are documented in `README.agent.md`, not fixed.
+
+### 21.5 Verification Table
+
+| Claim | Verifying command/output | Verified | Evidence Tier |
+|---|---|---|---|
+| Commit `5727db1` (H3) reachable from `main` and `HEAD` when this section was written | `git merge-base --is-ancestor 5727db1296dc5bf91611d8824210ba6a1f6eaa12 main` → exit 0; `git log -4 --format=%h%x20%s main` → `5727db1` first | yes | `[re-derived]` |
+| Parent, subject, and diffstat of `5727db1` (19 files, +7341/−176) | `git show --stat --format=%H%n%s%n%b 5727db1`; `git log -1 --format=%P 5727db1` → `b2b0adc8…` | yes | `[re-derived]` |
+| Receipt digests equal the landed blobs (19/19) | `git show 5727db1:<path> \| sha256sum` for each of the 19 paths vs `tmp/agent-runs/config-minimal/receipts/h3-verification.md` §1 → identical | yes | `[re-derived]` |
+| `fleet.go` carries no write call | `git show 5727db1:internal/cli/fleet.go \| grep -cE "<write-call pattern>"` → 0; every `os.` reference is a read | yes | `[re-derived]` |
+| No `templates/core/` path in the commit | `git show --stat 5727db1` | yes | `[re-derived]` |
+| Canonical checks, zero-config counters, `runUpdate` A/B, 17 fences | `docs/checkpoints/2026-12-03-h3-landed.md` Section 4, copied from `h3-verification.md` | yes | `[reported]` |
+| End-to-end at two repositories; no real fleet of ten or more | `h3-verification.md` §3b and its honesty ceiling; the commit body ("A real large fleet was not exercised.") | yes | `[reported]` |
+| Gate review `approve` (four leaves, Spec axis evaluated) | The coordinator's handoff brief; `.git/commit-gate/closeouts.log:200` records the commit entry only | no (not independently checked) | `[reported]` |
+| Decision 9's "cleanliness" is harness compatibility | `h3-verification.md` §7; checkpoint Section 8 | yes | `[reported]` |
+| Decisions 7 and 9 remain `lean`; amended Gate G2 stays coordinator reading; full fleet management stays deferred | Frontmatter, Section 0, Section 11, Section 16, Section 19.1, Section 19.2, Section 20.2, Section 21.3 preserved without upgrade | yes | `[re-derived]` |
