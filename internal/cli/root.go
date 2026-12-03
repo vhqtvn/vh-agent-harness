@@ -52,6 +52,7 @@ and repo-relative.
 Lifecycle
   install              install/adopt the harness (preview with --dry-run)
   update               re-render the corpus after a config or binary change (--dry-run)
+  fleet                run the existing update over an allowlist of repositories (fleet list / preview / apply)
   accept-platform      adopt the platform's version of a preserved/stalled managed file (re-baseline)
   uninstall            remove the harness from the current project
   overlay              discover/list/docs/new overlay packs (overlay list, overlay docs, overlay new)
@@ -142,6 +143,7 @@ func init() {
 		// installation lifecycle
 		installCmd,
 		updateCmd,
+		fleetCmd,
 		uninstallCmd,
 		acceptPlatformCmd,
 		// orientation (agent-facing entry point)
@@ -198,7 +200,7 @@ func init() {
 	// titled group so the help surface reads as Lifecycle / Orientation /
 	// Health & Diagnostics / Runtime instead of one alphabetical flat list.
 	assignGroup(groupLifecycle,
-		installCmd, updateCmd, uninstallCmd, acceptPlatformCmd, selfUpdateCmd, overlayCmd, releaseCmd)
+		installCmd, updateCmd, fleetCmd, uninstallCmd, acceptPlatformCmd, selfUpdateCmd, overlayCmd, releaseCmd)
 	assignGroup(groupOrientation,
 		guideCmd, exampleCmd, docsCmd, sysPromptCmd, helpCmd)
 	assignGroup(groupHealth,

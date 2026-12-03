@@ -53,14 +53,23 @@ type projectConfigDoc struct {
 // when the file is absent or unreadable (the greenfield default — an empty doc,
 // so every token resolves empty) OR when it is malformed (a warning is written
 // to stderr and the doc is ignored, never failing the caller).
-func readProjectConfig(target string) (projectConfigDoc, bool) {
+//
+// The input goes through the inspect-first reader (readProjectInput): only a
+// regular file is opened (a symbolic link to one included), so a named pipe at
+// the path never blocks. An entry that is not a regular file is the one
+// failure returned — the typed refusal naming the path, the kind and the
+// remedy. A caller with an error channel surfaces it; on install/update the
+// apply's input inspection refuses before any write.
+func readProjectConfig(target string) (projectConfigDoc, bool, error) {
 	if target == "" {
-		return projectConfigDoc{}, false
+		return projectConfigDoc{}, false, nil
 	}
-	path := filepath.Join(target, runshape.DirName, "project.config.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return projectConfigDoc{}, false // absent/unreadable: greenfield default
+	raw, present, err := readProjectInput(target, projectConfigRel)
+	if rerr := asNonRegularInput(err); rerr != nil {
+		return projectConfigDoc{}, false, rerr
+	}
+	if !present {
+		return projectConfigDoc{}, false, nil // absent/unreadable: greenfield default
 	}
 	var doc struct {
 		Project struct {
@@ -71,15 +80,15 @@ func readProjectConfig(target string) (projectConfigDoc, bool) {
 		} `json:"project"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: ignoring unparseable %s: %v\n", path, err)
-		return projectConfigDoc{}, false
+		fmt.Fprintf(os.Stderr, "warning: ignoring unparseable %s: %v\n", filepath.Join(target, runshape.DirName, "project.config.json"), err)
+		return projectConfigDoc{}, false, nil
 	}
 	return projectConfigDoc{
 		MissionSummary:      doc.Project.MissionSummary,
 		ArchitectureSummary: doc.Project.ArchitectureSummary,
 		DBUser:              doc.Project.DBUser,
 		DBName:              doc.Project.DBName,
-	}, true
+	}, true, nil
 }
 
 // projectConfigAnswers reads the target's .vh-agent-harness/project.config.json
@@ -101,9 +110,14 @@ func readProjectConfig(target string) (projectConfigDoc, bool) {
 // fills it BEFORE install so the seeded CLAUDE.md/Makefile pick up the values.
 // An absent file is the greenfield default (empty map -> tokens resolve empty).
 // A present-but-malformed file warns and is ignored (never fails the render).
+// This is a LENIENT reader: an entry at the path that is not a regular file
+// (or a file that cannot be read) reads as the absent config — the empty map —
+// and never blocks; the refusal is the apply's input inspection to give
+// (refuseNonRegularProjectInputs), before this reader is reached on
+// install/update.
 func projectConfigAnswers(target string) map[string]string {
 	out := map[string]string{}
-	p, ok := readProjectConfig(target)
+	p, ok, _ := readProjectConfig(target)
 	if !ok {
 		return out
 	}
@@ -223,7 +237,17 @@ func warnUnresolvedProjectConfigTokens(w io.Writer, target string) {
 	// render map, which omits N/A sentinels by design). This is what lets a
 	// blessed N/A count as resolved while a blank or literal-{{...}} value still
 	// warns.
-	doc, parsed := readProjectConfig(target)
+	doc, parsed, perr := readProjectConfig(target)
+	if perr != nil {
+		// An entry at the path that is not a regular file (a named pipe, a
+		// directory, ...): inspected, never read. That is not "the config is
+		// missing" — the file was skipped, not found empty — and the
+		// UNRESOLVED block below would misname it, so it gets its own notice.
+		// Non-fatal here like the rest of this warning; `install` and `update`
+		// refuse the entry before any write (refuseNonRegularProjectInputs).
+		warnNonRegularProjectInput(w, perr)
+		return
+	}
 	statuses := map[string]projectFieldStatus{}
 	if parsed {
 		statuses["mission_summary"] = classifyProjectValue(doc.MissionSummary)
@@ -278,5 +302,17 @@ func warnUnresolvedProjectConfigTokens(w io.Writer, target string) {
 	fmt.Fprintln(w, "  be set to a blessed N/A sentinel (none / n/a / null / na; string form only —")
 	fmt.Fprintln(w, "  write \"null\", not bare JSON null) — it renders empty and silences this notice.")
 	fmt.Fprintln(w, "  This warning is non-fatal — the render proceeded, but the output is incomplete.")
+	fmt.Fprintln(w, "--------------------------------------------------------------------------------")
+}
+
+// warnNonRegularProjectInput writes the notice for a project input that holds
+// an entry which is not a regular file: the refusal's own text (the path, the
+// kind, the remedy) inside the same warning frame as the UNRESOLVED block, and
+// the one consequence that matters here — the input was skipped, and the
+// commands that write refuse it before writing anything.
+func warnNonRegularProjectInput(w io.Writer, err error) {
+	fmt.Fprintln(w, "--------------------------------------------------------------------------------")
+	fmt.Fprintf(w, "vh-agent-harness WARNING: a project input was NOT read: %v\n", err)
+	fmt.Fprintln(w, "  This notice is non-fatal; `install` and `update` refuse such an entry before writing anything.")
 	fmt.Fprintln(w, "--------------------------------------------------------------------------------")
 }

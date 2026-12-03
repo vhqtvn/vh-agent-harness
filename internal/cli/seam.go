@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -279,7 +280,22 @@ type SeamApplyOptions struct {
 	// of assembling an ownership map of its own. It is left nil when
 	// prepareSeamStaging fails.
 	EffectiveClassifier **substrate.Classifier
+	// CohortDiagOut is an optional error-output sink for the cohort-link
+	// preflight diagnostic (emitSeamCohortDiagnostics). nil means os.Stderr,
+	// where the update path has always written it; a caller that needs to
+	// classify a would-refuse preview (the fleet) passes a buffer instead.
+	// It carries that diagnostic only — no other seam output is routed here.
+	CohortDiagOut io.Writer
 }
+
+// seamApplyFaultHook is a TEST seam for the failure-after-live-writes path:
+// when non-nil, seamApply runs it on the live branch after every preflight
+// has passed (the destination preflight included) and right before the live
+// apply. That is the one point at which a fault planted in the live tree is
+// reached by a write AFTER the managed writes instead of being refused
+// before them, so a regression for "the seam failed after its writes landed"
+// needs no permission bits and runs as root too. Production leaves it nil.
+var seamApplyFaultHook func(target string)
 
 // seamApply renders, classifies, and applies the embedded core corpus into
 // target (see prepareSeamStaging). bootstrap is the optional greenfield
@@ -296,6 +312,20 @@ type SeamApplyOptions struct {
 // the state cannot be proven (no ConsumerEdit stalls, unreadable inputs).
 func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) {
 	target := opts.Target
+
+	// Project-input inspection. The three project-owned inputs the update
+	// path reads by a plain read (see refuseNonRegularProjectInputs) are
+	// inspected before anything is rendered: an entry that is not a regular
+	// file refuses the whole apply with the path, the kind and the remedy,
+	// for install, update and the dry-run preview alike, with nothing
+	// written. `update` and the fleet reach the apply through
+	// executeRepoUpdate, which runs the same inspection first so the refusal
+	// precedes every other line the update path prints; install reaches the
+	// apply directly, so the apply carries the inspection too.
+	if ierr := refuseNonRegularProjectInputs(target); ierr != nil {
+		return nil, nil, fmt.Errorf("seam: refusing to apply: %w", ierr)
+	}
+
 	ps, cleanup, err := prepareSeamStaging(target, opts.Answers, opts.Bootstrap)
 	if err != nil {
 		return nil, nil, err
@@ -331,7 +361,12 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// observes each destination through calls that follow a link and open
 	// what they find (a named pipe at a destination blocks the plan itself
 	// until a writer appears, so no guard placed after it would ever run),
-	// and the write is a plain write onto the path. An entry that is not a
+	// and the managed write is a plain write onto the path. That is every
+	// staged path, the lineage record, the origin-hash store, AND every path
+	// a step after the managed files writes (postApplyWrites: the always-on
+	// context documents, the composed AGENTS.md, the proposal ledger, the
+	// rendered-outputs manifest) — whose writers, left to themselves, sent a
+	// write through a link standing at one of them. An entry that is not a
 	// regular file where a file belongs, or not a directory where a
 	// directory belongs, refuses the whole apply with the path, the kind and
 	// the remedy — for install, update and the dry-run preview alike, so the
@@ -454,7 +489,11 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	if cerr != nil {
 		return nil, nil, cerr
 	}
-	if emitSeamCohortDiagnostics(os.Stderr, cohort, opts.DryRun, opts.AllowBrokenCohort) {
+	cohortDiagOut := opts.CohortDiagOut
+	if cohortDiagOut == nil {
+		cohortDiagOut = os.Stderr
+	}
+	if emitSeamCohortDiagnostics(cohortDiagOut, cohort, opts.DryRun, opts.AllowBrokenCohort) {
 		return nil, nil, fmt.Errorf("seam: refusing to apply: %d proven broken cohort link(s) touch platform-managed files (full diagnostic above; recovery: %s; override: --allow-broken-cohort): %w",
 			len(cohort.Refuse), cohortDocsPointer, errCohortRefusal)
 	}
@@ -499,11 +538,24 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 		// outcome plan with WriteNotAttempted states and zero writes).
 		report = plan
 	} else {
+		if seamApplyFaultHook != nil {
+			seamApplyFaultHook(target)
+		}
 		applyOpts.DryRun = false
 		report, err = substrate.Apply(ps.renderer, applyOpts)
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("seam: apply: %w", err)
+		// The plan IS nil here (Apply returns no plan alongside an error), so
+		// only the report can carry anything — and after a LIVE apply it is
+		// the partial report: Apply returns it populated when it fails AFTER
+		// its managed writes landed (the origin-hash store or the lineage
+		// record could not be persisted), carrying every write state reached
+		// before the failure. It is returned WITH the error, never discarded:
+		// a caller that accounts for live bytes (the fleet, which compares a
+		// pre-snapshot against the planned writes) must see which writes
+		// landed to finish its accounting instead of dereferencing a nil
+		// report. Before any write the report is nil, exactly as before.
+		return report, nil, fmt.Errorf("seam: apply: %w", err)
 	}
 
 	// Stale-preserve cohort-skew capture (origin-hash both-moved). This MUST
@@ -801,40 +853,363 @@ func (c overlaySkillSourceChecker) CheckSource(rec renderstate.Record) rendersta
 }
 
 // agentModelRefRe matches the per-agent model-file references opencode.jsonc
-// carries. The `[^}<]` class skips the literal `<name>` example in the file's
-// header comment.
-var agentModelRefRe = regexp.MustCompile(`\{file:\./(\.local/config/agent-model/[^}<]+)\}`)
+// carries. It admits EVERY spelling below the selector directory, a selector
+// legally named with "<" or ">" included; the literal `<name>` example is
+// excluded by the validator (fileRefRel), not here.
+var agentModelRefRe = regexp.MustCompile(`\{file:\./(\.local/config/agent-model/[^}]+)\}`)
+
+// agentModelDirRel is the repository-relative directory every per-agent model
+// selector lives under: a {file:} reference is a selector only BELOW it.
+const agentModelDirRel = ".local/config/agent-model"
 
 // seedAgentModelDefaults creates each .local/config/agent-model/<agent> file
-// referenced by the rendered opencode.jsonc that does not yet exist, as an EMPTY
+// referenced by the live opencode.jsonc that does not yet exist, as an EMPTY
 // file. These are project-local, gitignored, operator-managed model selections;
 // seeding them empty keeps OpenCode's config load working (no missing-file
-// error) while leaving the actual model choice to the operator. Existing files
-// are never overwritten.
+// error) while leaving the actual model choice to the operator.
+//
+// opencode.jsonc is a PRESERVED file in two states (project_owned by override,
+// or unknown-baseline before its origin entry exists), so its references are
+// consumer input, not harness output. Only a reference the matcher admits
+// (agentModelRefRe: the {file:./.local/config/agent-model/…} spelling) is a
+// selector here; every other {file:} reference — an absolute path, a path
+// outside the selector directory, one spelled without the leading "./" — is
+// passed over in silence: never created, never named, no warning. A selector
+// is validated first (fileRefRel), and one that would leave the repository —
+// a ".." segment, or a parent that is a symbolic link to a location outside
+// it — is skipped and named on stderr. It is never created, and nothing is
+// read for it.
+// The file itself is read through the inspect-first reader: a non-regular entry
+// at its path yields nothing here (the apply's destination preflight refused it
+// with its own message before any write), so a named pipe is never opened.
+//
+// An entry of ANY kind already at a selector path is left alone: an existing
+// selector is never overwritten, and a link at the path is not followed either
+// (existence is Lstat), so a dangling link cannot direct the write elsewhere.
 func seedAgentModelDefaults(target string) error {
-	data, err := os.ReadFile(filepath.Join(target, "opencode.jsonc"))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("read opencode.jsonc: %w", err)
+	e := readLiveEntry(target, opencodeJSONCRel)
+	switch e.state {
+	case liveEntryAbsent, liveEntryNotRegular:
+		return nil
+	case liveEntryUnreadable:
+		return fmt.Errorf("read %s: %w", opencodeJSONCRel, e.err)
 	}
 	seen := map[string]bool{}
-	for _, m := range agentModelRefRe.FindAllSubmatch(data, -1) {
-		rel := string(m[1])
-		if seen[rel] {
+	for _, m := range agentModelRefRe.FindAllSubmatch(e.bytes, -1) {
+		raw := string(m[1])
+		if seen[raw] {
 			continue
 		}
-		seen[rel] = true
+		seen[raw] = true
+		rel, refusal, isRef := fileRefRel(target, raw, agentModelDirRel)
+		switch {
+		case !isRef:
+			continue // the literal <name> example, or an empty capture
+		case refusal != "":
+			fmt.Fprintf(os.Stderr, "seam: warning: %s references %s, which the harness refuses to seed (%s); nothing was created for it — repair the reference by hand\n",
+				opencodeJSONCRel, fileRefDisplay(raw), refusal)
+			continue
+		case rel == "":
+			continue // never a path to create
+		}
 		p := filepath.Join(target, filepath.FromSlash(rel))
-		if _, err := os.Stat(p); err == nil {
-			continue // operator's file present — never overwrite
+		if _, err := os.Lstat(p); err == nil {
+			continue // something is already there — never overwritten, never followed
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
 		if err := os.WriteFile(p, nil, 0o644); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// fileRefDisplay returns a {file:} reference in ONE canonical spelling for a
+// report, whatever the operator wrote and whichever matcher found it (the
+// selectors' matcher captures the path without the leading "./", doctor's
+// with it): `{file:./<path>}` for a relative reference, `{file:<path>}` for
+// an absolute one. One spelling is what lets two collectors of the same
+// reference dedupe it.
+func fileRefDisplay(raw string) string {
+	s := strings.TrimPrefix(raw, "./")
+	if filepath.IsAbs(filepath.FromSlash(s)) {
+		return "{file:" + s + "}"
+	}
+	return "{file:./" + s + "}"
+}
+
+// fileRefExample is the literal example of a selector reference that the
+// opencode.jsonc template's header comment carries
+// (`{file:./.local/config/agent-model/<name>}`). It is a placeholder, not a
+// reference: nothing reads, creates, tracks, or reports it. (The renderer
+// drops that comment, so it reaches the validator only when it is written
+// into a live config by hand — which is exactly the case the exact-token
+// rule below must not confuse with a selector legally named with "<".)
+const fileRefExample = "<name>"
+
+// fileRefRel validates ONE {file:} capture of the live opencode.jsonc for a
+// caller that would join it to target and read, or create, what it names. It
+// returns the repository-relative path of a valid reference, or a refusal that
+// names the rule the reference broke. isRef is false when the capture is not a
+// reference at all — an empty capture, or the header comment's literal
+// `<name>` example — and the caller skips it: nothing is read, created,
+// tracked, or reported for it. `under` ("" for none) additionally confines
+// the reference to one repository-relative directory.
+//
+// The rules, in order — a reference that breaks any one is refused, which
+// means it is never read and never created:
+//   - separators normalize (`/` and `\` both name the same path);
+//   - an absolute path is refused, and so is ANY ".." segment, whatever the
+//     cleaned path would come to (a lexical `..` filter is not enough: it
+//     judges the spelling, not the directory the reference resolves to);
+//   - the cleaned path must be strictly under `under` when one is given;
+//   - the reference's EXISTING ancestry must resolve to the repository root or
+//     below it (fileRefParentInside): a symbolic link anywhere along the way
+//     sends the reference wherever it points, and that is refused.
+//
+// Only the exact `<name>` token is the example. A selector legally named with
+// "<" — `<build>`, say — is a reference like any other: it is seeded, tracked,
+// or refused by name, never silently dropped. (A ".." segment is refused
+// before the example is recognised, so a spelling that merely cleans to the
+// example is still named.)
+//
+// It opens nothing: only os.Lstat, filepath.EvalSymlinks and string rules.
+func fileRefRel(target, raw, under string) (rel, refusal string, isRef bool) {
+	if raw == "" {
+		return "", "", false
+	}
+	s := strings.TrimPrefix(raw, "./")
+	if filepath.IsAbs(filepath.FromSlash(s)) {
+		return "", "it is an absolute path", true
+	}
+	for _, sep := range []string{"/", `\`} {
+		for _, seg := range strings.Split(s, sep) {
+			if seg == ".." {
+				return "", `its path contains a ".." segment`, true
+			}
+		}
+	}
+	clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(s)))
+	if clean == fileRefExample || clean == agentModelDirRel+"/"+fileRefExample {
+		return "", "", false // the literal <name> example of the header comment
+	}
+	if clean == "." {
+		return "", "it names no file under the repository", true
+	}
+	if under != "" && !strings.HasPrefix(clean, under+"/") {
+		return "", "it is not under " + under + "/", true
+	}
+	if reason := fileRefParentInside(target, clean); reason != "" {
+		return "", reason, true
+	}
+	return clean, "", true
+}
+
+// fileRefParentInside refuses a reference whose existing ancestry resolves
+// outside the repository. The nearest EXISTING ancestor of the reference's
+// PARENT (by os.Lstat; nothing is opened) is resolved with EvalSymlinks and
+// must be the repository root itself or below it. Because that ancestor is the
+// first one that exists, a symbolic link on the way down — the parent itself,
+// or a directory above it — is always part of the resolved chain, so a link to
+// a location outside the repository is caught whatever its depth. (On a fresh
+// install the selector directory does not exist yet and the ancestor is the
+// root itself, which is allowed.) An ancestor that exists but cannot be
+// resolved, or cannot be inspected, is refused too.
+func fileRefParentInside(target, rel string) string {
+	root, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "the repository root cannot be resolved"
+	}
+	cur := filepath.Dir(filepath.Join(target, filepath.FromSlash(rel)))
+	for {
+		if _, lerr := os.Lstat(cur); lerr == nil {
+			resolved, rerr := filepath.EvalSymlinks(cur)
+			if rerr != nil {
+				return "its parent directory cannot be resolved"
+			}
+			if resolved != root && !pathUnder(resolved, root) {
+				return "its parent directory is a symbolic link to a location outside the repository"
+			}
+			return ""
+		} else if !errors.Is(lerr, fs.ErrNotExist) {
+			return "its parent directory cannot be inspected"
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "its parent directory cannot be resolved"
+		}
+		cur = parent
+	}
+}
+
+// pathUnder reports whether path p lies strictly inside directory dir, by
+// spelling (both are cleaned; neither is resolved). p == dir is NOT "under".
+func pathUnder(p, dir string) bool {
+	if p == "" || dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(dir, p)
+	if err != nil || rel == "." || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// --- project inputs: inspected before they are opened -------------------------
+//
+// Three project-owned inputs are read on the update path by what used to be a
+// plain os.ReadFile: .vh-agent-harness/AGENTS.mission.md (composeAgentsMdBytes,
+// below), .vh-agent-harness/docs-overrides.yml (readDocsOverrides) and
+// .vh-agent-harness/project.config.json (readProjectConfig). os.ReadFile opens
+// first, so a named pipe at any of them blocked `update` — and the fleet's
+// sequential loop behind it — until a writer appeared, with no guard placed
+// before the read to stop it. None of the three is a destination the apply
+// writes, so the apply's destination preflight never saw them; two of them
+// are read again AFTER the live writes have landed (the mission source by the
+// composer, the overrides by the context-doc materializer), where a refusal
+// would come too late to keep the tree unchanged.
+//
+// They now go through the inspect-first reader like every managed path
+// (readLiveEntry): os.Lstat decides what sits at the path, and only a regular
+// file is opened. A project input is an OPERATOR file, not a managed path, and
+// it has always been read through a symbolic link (a dotfiles manager keeps
+// the real file elsewhere) — that is the one difference from a managed path,
+// where a link is refused as what it is: the link's target is inspected
+// (os.Stat, which resolves the chain and opens nothing) and read only when it
+// is a regular file. Everything else that is not a regular file — a named
+// pipe, a socket, a device, a directory, or a link to one — is refused by kind
+// and never opened.
+//
+// The refusal is given BEFORE any write (refuseNonRegularProjectInputs), so
+// `update` and the fleet fail closed with nothing written. An absent input and
+// an unreadable one keep the behavior each reader always had: absence is the
+// greenfield default, and a read that fails for any other reason is the
+// reader's own existing error (the composer) or its existing ignore (the
+// overrides and the project config).
+//
+// The scope is these three inputs plus the managed core source beside the
+// mission (the same reader, so doctor's composition check cannot block on it
+// either). The target FILE a docs override points at is still read by a plain
+// read (resolveDocBody).
+
+// The project inputs, repository-relative and slash-separated.
+const (
+	agentsMissionRel = runshape.DirName + "/AGENTS.mission.md"
+	agentsCoreRel    = runshape.DirName + "/AGENTS.core.md"
+	docsOverridesRel = runshape.DirName + "/docs-overrides.yml"
+	projectConfigRel = runshape.DirName + "/project.config.json"
+)
+
+// projectInputRels are the inputs refuseNonRegularProjectInputs inspects, in
+// the order the refusal names them. The managed core source (AGENTS.core.md)
+// is deliberately not listed: it is a managed destination the apply writes,
+// so the destination preflight already refuses every non-regular entry there
+// (a symbolic link included) before any write; and when it is only READ — by
+// the composer and by doctor's composition check — that read is already
+// inspect-first (readProjectInput in composeAgentsMdBytes), so a non-regular
+// entry there is never opened either way.
+var projectInputRels = []string{agentsMissionRel, docsOverridesRel, projectConfigRel}
+
+// errNonRegularInput is the sentinel behind the refusal of a project input
+// path that holds an entry which is not a regular file, so a caller can
+// classify the refusal with errors.Is whatever wraps it.
+var errNonRegularInput = errors.New("a project input path holds an entry that is not a regular file")
+
+// nonRegularInputError is the refusal for a project input path occupied by an
+// entry that is not a regular file (a named pipe, a socket, a device, a
+// directory, or a symbolic link to one): it names the path, the kind, and the
+// one remedy. The path is repository-relative, so the message never carries a
+// resolved path.
+type nonRegularInputError struct {
+	path string // repository-relative, slash-separated
+	kind string // what sits at the path, in the words every surface prints
+}
+
+func (e *nonRegularInputError) Error() string {
+	return fmt.Sprintf("%s is %s, not a regular file; the project input is inspected before it is opened and an entry that is not a regular file is never read (an open on a named pipe blocks until a writer appears). Remove or move the entry aside by hand, then re-run the command", e.path, e.kind)
+}
+
+func (e *nonRegularInputError) Unwrap() error { return errNonRegularInput }
+
+// asNonRegularInput returns err when it is the typed refusal (wrapped or not)
+// and nil otherwise, for the readers that have no use for a read error beyond
+// the behavior they always had.
+func asNonRegularInput(err error) error {
+	var nr *nonRegularInputError
+	if errors.As(err, &nr) {
+		return err
+	}
+	return nil
+}
+
+// readProjectInput inspects the repository-relative project input rel under
+// target and reads it only when it is a regular file. It returns the bytes and
+// true for a regular file (a symbolic link to one included) and nothing and
+// false for an absent input (a dangling link reads as absent, as it always
+// has). Everything else is an error: the typed refusal for an entry that is
+// not a regular file, and the read's own error wrapped as "read <rel>" for an
+// input that could not be inspected or read — the same text a plain read
+// returned for the composer's sources. Nothing here writes or prints.
+func readProjectInput(target, rel string) (raw []byte, present bool, err error) {
+	if target == "" {
+		return nil, false, nil
+	}
+	e := readLiveEntry(target, rel)
+	switch e.state {
+	case liveEntryAbsent:
+		return nil, false, nil
+	case liveEntryRegular:
+		return e.bytes, true, nil
+	case liveEntryUnreadable:
+		return nil, false, fmt.Errorf("read %s: %w", rel, e.err)
+	}
+	if e.info.Mode()&os.ModeSymlink == 0 {
+		return nil, false, &nonRegularInputError{path: rel, kind: e.kind()}
+	}
+	// A symbolic link: the input has always been read through it, so the
+	// target is inspected — os.Stat resolves the chain and opens nothing —
+	// and read only when it is a regular file. The link and the target are
+	// two syscalls apart, the same exposure the plain read always had.
+	live := filepath.Join(target, filepath.FromSlash(rel))
+	resolved, serr := os.Stat(live)
+	switch {
+	case serr == nil && resolved.Mode().IsRegular():
+		raw, rerr := os.ReadFile(live)
+		if rerr != nil {
+			return nil, false, fmt.Errorf("read %s: %w", rel, rerr)
+		}
+		return raw, true, nil
+	case errors.Is(serr, fs.ErrNotExist):
+		return nil, false, nil
+	case serr != nil:
+		return nil, false, fmt.Errorf("read %s: %w", rel, serr)
+	}
+	kind := liveEntry{state: liveEntryNotRegular, info: resolved}.kind()
+	return nil, false, &nonRegularInputError{path: rel, kind: e.kind() + " to " + kind}
+}
+
+// refuseNonRegularProjectInputs inspects, before any plan is built and any
+// write is attempted, every project input the update path reads (projectInputRels).
+// An entry that is not a regular file at one of them refuses the whole run,
+// naming the path, the kind and the remedy and stating that nothing was
+// written — for install, update and the dry-run preview alike, so the preview
+// is the refusal the live run gives. It runs for `update` and the fleet at
+// the top of executeRepoUpdate and again at the top of every apply
+// (seamApply), which is where install meets it. Nothing is opened to find
+// out: the kind comes from os.Lstat alone (os.Stat for a link's target). An
+// input that is absent or could not be read is not this inspection's to
+// report — each reader keeps its own behavior for those.
+func refuseNonRegularProjectInputs(target string) error {
+	if target == "" {
+		return nil
+	}
+	for _, rel := range projectInputRels {
+		if _, _, err := readProjectInput(target, rel); err != nil {
+			if rerr := asNonRegularInput(err); rerr != nil {
+				return fmt.Errorf("nothing was written: %w", rerr)
+			}
 		}
 	}
 	return nil
@@ -858,6 +1233,11 @@ func seedAgentModelDefaults(target string) error {
 // becomes a generated artifact regenerated on every install/update, so its
 // generic half always tracks the platform while the mission half stays
 // project-owned.
+// composedAgentsRel is the repository-relative path of the AGENTS.md the seam
+// composes at the root: the one spelling the composer, the apply's
+// destination preflight and the update path's accounting share.
+const composedAgentsRel = "AGENTS.md"
+
 func composeAgentsMd(target string) error {
 	body, present, err := composeAgentsMdBytes(target)
 	if err != nil {
@@ -866,8 +1246,12 @@ func composeAgentsMd(target string) error {
 	if !present {
 		return nil // opt-in: no mission source → leave AGENTS.md alone
 	}
-	if err := os.WriteFile(filepath.Join(target, "AGENTS.md"), body, 0o644); err != nil {
-		return fmt.Errorf("write composed AGENTS.md: %w", err)
+	// writePostApply, never a plain write: a symbolic link or any other
+	// non-regular entry at the path is refused, never truncated onto. The
+	// apply's destination preflight refuses it before any write; this is the
+	// second line for an entry that changed under the run.
+	if err := writePostApply(target, composedAgentsRel, body); err != nil {
+		return fmt.Errorf("compose AGENTS.md: %w", err)
 	}
 	return nil
 }
@@ -881,24 +1265,26 @@ func composeAgentsMd(target string) error {
 // It returns (nil, false, nil) when the mission source is absent (opt-in: the
 // project has not adopted the core/mission split) OR the core source is absent,
 // matching composeAgentsMd's no-op conditions exactly. A read/template error is
-// returned as the error value. The returned bytes are NOT written to disk; the
-// caller decides (composeAgentsMd writes them, checkAgentsComposition compares
-// them against the live root AGENTS.md).
+// returned as the error value — including the refusal of a source that holds
+// an entry which is not a regular file (readProjectInput; an entry that is not
+// a regular file is never opened, here or in doctor's composition check). The
+// returned bytes are NOT written to disk; the caller decides (composeAgentsMd
+// writes them, checkAgentsComposition compares them against the live root
+// AGENTS.md).
 func composeAgentsMdBytes(target string) ([]byte, bool, error) {
-	srcDir := filepath.Join(target, runshape.DirName)
-	mission, err := os.ReadFile(filepath.Join(srcDir, "AGENTS.mission.md"))
+	mission, present, err := readProjectInput(target, agentsMissionRel)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil // opt-in: no mission source → not composed
-		}
-		return nil, false, fmt.Errorf("read .vh-agent-harness/AGENTS.mission.md: %w", err)
+		return nil, false, err
 	}
-	core, err := os.ReadFile(filepath.Join(srcDir, "AGENTS.core.md"))
+	if !present {
+		return nil, false, nil // opt-in: no mission source → not composed
+	}
+	core, present, err := readProjectInput(target, agentsCoreRel)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, false, nil // no generic core to compose with
-		}
-		return nil, false, fmt.Errorf("read .vh-agent-harness/AGENTS.core.md: %w", err)
+		return nil, false, err
+	}
+	if !present {
+		return nil, false, nil // no generic core to compose with
 	}
 
 	// Feature-gate the core half before composition. AGENTS.core.md carries Go
@@ -1030,18 +1416,24 @@ exec_sandbox:
 // (managed writes and/or a prior lineage write create it). Under a partially-
 // failed generation (P1-SUBSTRATE-001) Apply may NOT write lineage, but the
 // managed writes that did land + earlier runs keep the dir present; if the dir
-// is nonetheless absent, os.WriteFile fails (this seed does NOT mkdir-parent
+// is nonetheless absent, the write fails (this seed does NOT mkdir-parent
 // the dir) and the function returns an error the caller warns on — the seed is
 // best-effort. A present file is preserved byte-for-byte (S4 is project_owned).
+//
+// "Present" is decided by os.Lstat, so an entry of ANY kind at the path — a
+// symbolic link, a DANGLING one included — is left alone: os.Stat would have
+// read a dangling link as absent and the write would then have created the
+// link's target through it. The write itself is writePostApply (no-follow).
 func seedRunShapeDefault(target string) error {
-	rsPath := filepath.Join(target, runshape.DirName, runshape.FileName)
-	if _, err := os.Stat(rsPath); err == nil {
-		return nil // project instance present — never clobber (project_owned)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("stat run-shape: %w", err)
+	rel := filepath.ToSlash(filepath.Join(runshape.DirName, runshape.FileName))
+	rsPath := filepath.Join(target, filepath.FromSlash(rel))
+	if _, err := os.Lstat(rsPath); err == nil {
+		return nil // something is already there — never clobber (project_owned), never followed
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("inspect run-shape: %w", err)
 	}
-	if err := os.WriteFile(rsPath, []byte(defaultRunShapeSeed), 0o644); err != nil {
-		return fmt.Errorf("write run-shape seed: %w", err)
+	if err := writePostApply(target, rel, []byte(defaultRunShapeSeed)); err != nil {
+		return fmt.Errorf("seed run-shape: %w", err)
 	}
 	return nil
 }

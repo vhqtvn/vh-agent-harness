@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -81,7 +82,14 @@ func runDocs(cmd *cobra.Command, args []string) error {
 		}
 		target = cwd
 	}
-	overrides := readDocsOverrides(target)
+	overrides, err := readDocsOverrides(target)
+	if err != nil {
+		// A docs-overrides.yml that is not a regular file (a named pipe,
+		// a directory, ...): inspected, never opened. Loud, like an override
+		// that points at an unreadable file.
+		fmt.Fprintln(errOut, "error:", err)
+		return err
+	}
 
 	if len(args) == 0 {
 		printDocsList(out, index, keys, overrides)
@@ -138,31 +146,52 @@ var contextDocKeys = []string{"opencode-session-workflow"}
 // and it is outside .opencode/ so the drift scanner never flags it.
 const contextDocsSubdir = "docs"
 
+// contextDocRel is the repository-relative (slash) path the always-on context
+// document key is materialized at: .vh-agent-harness/docs/<key>.md. It is the
+// one spelling the writer, the apply's destination preflight and the update
+// path's accounting all name the document by.
+func contextDocRel(key string) string {
+	return filepath.ToSlash(filepath.Join(runshape.DirName, contextDocsSubdir, key+".md"))
+}
+
 // materializeContextDocs writes each always-on context doc (contextDocKeys)
 // into <target>/.vh-agent-harness/docs/<key>.md, resolving content
 // override-first (so this repo's dogfood copy tracks the live templates/docs/
 // source on every update) then embed-fallback. Called by install/update after
 // a real (non-dry-run) apply. Returns the relative paths written.
+//
+// The write is writePostApply, never a plain one: the destination must be
+// absent or a regular file, and the directory it sits in a real directory —
+// a symbolic link at either is refused, never written onto or through. The
+// apply's destination preflight (preflightApplyDestinations) refuses the same
+// entries before any write; this is the second line for an entry that
+// changed under the run, reached with the managed writes already landed.
 func materializeContextDocs(target string) ([]string, error) {
 	index, _, err := docsIndex()
 	if err != nil {
 		return nil, err
 	}
-	overrides := readDocsOverrides(target)
-	dir := filepath.Join(target, runshape.DirName, contextDocsSubdir)
+	overrides, err := readDocsOverrides(target)
+	if err != nil {
+		// On install/update the apply's input inspection refused this
+		// entry before any write; reaching it here means the entry changed
+		// under the run, and the error reports it after the live writes.
+		return nil, err
+	}
 	var written []string
 	for _, key := range contextDocKeys {
 		body, berr := resolveDocBody(target, key, index, overrides)
 		if berr != nil {
 			return nil, berr
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, err
+		rel := contextDocRel(key)
+		if derr := ensureRealDir(target, path.Dir(rel)); derr != nil {
+			return nil, derr
 		}
-		if err := os.WriteFile(filepath.Join(dir, key+".md"), body, 0o644); err != nil {
-			return nil, err
+		if werr := writePostApply(target, rel, body); werr != nil {
+			return nil, werr
 		}
-		written = append(written, filepath.ToSlash(filepath.Join(runshape.DirName, contextDocsSubdir, key+".md")))
+		written = append(written, rel)
 	}
 	return written, nil
 }
@@ -221,22 +250,31 @@ type docsOverridesFile struct {
 // readDocsOverrides loads .vh-agent-harness/docs-overrides.yml under target.
 // An absent file is the normal case (empty map -> embedded copies are served).
 // A present-but-malformed file warns to stderr and is ignored (never fatal),
-// matching the project.config.json tolerance model.
-func readDocsOverrides(target string) map[string]string {
+// matching the project.config.json tolerance model — and so is a file that
+// could not be read, as it always was. The input goes through the
+// inspect-first reader (readProjectInput): only a regular file is opened, so
+// a named pipe at the path never blocks, and an entry that is not a regular
+// file is the one failure returned — the typed refusal naming the path, the
+// kind and the remedy. On install/update the apply's input inspection
+// refuses before any write; here the same refusal reaches `docs`, which has
+// no apply to refuse for it.
+func readDocsOverrides(target string) (map[string]string, error) {
 	if target == "" {
-		return nil
+		return nil, nil
 	}
-	path := filepath.Join(target, runshape.DirName, "docs-overrides.yml")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil // absent/unreadable: no overrides
+	raw, present, err := readProjectInput(target, docsOverridesRel)
+	if rerr := asNonRegularInput(err); rerr != nil {
+		return nil, rerr
+	}
+	if !present {
+		return nil, nil // absent/unreadable: no overrides
 	}
 	var doc docsOverridesFile
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: ignoring unparseable %s: %v\n", path, err)
-		return nil
+		fmt.Fprintf(os.Stderr, "warning: ignoring unparseable %s: %v\n", filepath.Join(target, runshape.DirName, "docs-overrides.yml"), err)
+		return nil, nil
 	}
-	return doc.Overrides
+	return doc.Overrides, nil
 }
 
 // printDocsList prints each doc key with a one-line purpose (its first doc

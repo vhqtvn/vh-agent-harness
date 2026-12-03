@@ -674,14 +674,18 @@ func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string,
 // written through).
 var errAcceptNonRegularEntry = errors.New("non-regular entry at the live path")
 
-// writeAcceptLiveNoFollow is the ONLY write accept-platform performs on the
-// live tree: the platform bytes land AT livePath and never THROUGH a symbolic
-// link. The default is the portable rename form (writeAcceptLiveByRename); a
-// platform whose syscall package carries O_NOFOLLOW replaces it at init with
-// an in-place open that refuses a symbolic link at the final component
-// (accept_platform_write_inplace.go). It is package-scoped (not exported) so
-// only acceptOnePath's live write goes through it. Tests that override it
-// MUST restore the default on cleanup.
+// writeAcceptLiveNoFollow is the harness's ONE no-follow write onto the live
+// tree: the bytes land AT livePath and never THROUGH a symbolic link. Two
+// callers go through it — acceptOnePath's live write (accept-platform), and
+// every step the apply writes after its managed files (writePostApply: the
+// always-on context documents, the composed AGENTS.md, the run-shape seed)
+// — so a link at the final component is refused the same way wherever the
+// write comes from. The default is the portable rename form
+// (writeAcceptLiveByRename); a platform whose syscall package carries
+// O_NOFOLLOW replaces it at init with an in-place open that refuses a
+// symbolic link at the final component (accept_platform_write_inplace.go).
+// It is package-scoped (not exported) so only those two writes go through
+// it. Tests that override it MUST restore the default on cleanup.
 var writeAcceptLiveNoFollow = writeAcceptLiveByRename
 
 // writeAcceptLiveByRename is the portable form of the live write, for

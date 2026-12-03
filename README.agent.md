@@ -50,6 +50,10 @@ vh-agent-harness doctor           # lint the result
 To see what changed in a release and how to migrate, inspect its migration note
 (see "Common tasks" → "Inspect migration notes for a release").
 
+Across many repositories, run the same loop once over an allowlist instead of
+once per checkout: `vh-agent-harness fleet preview`, then `fleet apply`, then
+`fleet list` to confirm (see "Common tasks" → "Refresh & migration").
+
 ## Golden rules
 
 1. **Preview before applying.** `install --dry-run` / `update --dry-run` print
@@ -88,40 +92,78 @@ To see what changed in a release and how to migrate, inspect its migration note
      the path and the kind. The leaf prompt's source is inspected before it
      is read: an entry there that is not a regular file is refused while a
      seat is declared — never opened, never followed (the review-roster
-     section below). `update` and `install` refuse the whole run before
-     anything is written into the target when a destination of the apply's
-     plan — a path it stages to write, create, seed or preserve, the lineage
-     record, the origin-hash store, or a directory the plan would write into
-     — is not a regular file (or a directory where one belongs) (`update
-     --dry-run` previews the refusal), naming each path, its kind and the
-     remedy. The harness profile (`.vh-agent-harness/vh-harness-profile.yml`)
+      section below). `update` and `install` refuse the whole run before
+      anything is written into the target when a destination of the apply's
+      plan — a path it stages to write, create, seed or preserve, the lineage
+      record, the origin-hash store, a directory the plan would write into,
+      or a path a step AFTER the managed files writes: the always-on context
+      documents under `.vh-agent-harness/docs/` (and that directory), the
+      composed `AGENTS.md` at the root (exactly when the project adopted the
+      mission split), the proposal ledger and the rendered-outputs manifest —
+      is not a regular file (or a directory where one belongs) (`update
+      --dry-run` previews the refusal), naming each path, its kind, what
+      would have been written there and the remedy. A symbolic link is such
+      an entry wherever it points, inside the repository or out: the preflight
+      never follows one. The writes made after the managed files — the
+      context documents, the composed `AGENTS.md`, the run-shape seed — are
+      themselves no-follow writes (the one `accept-platform` uses), so a
+      link swapped in at the final component after that inspection is refused
+      too, never written through; the run-shape seed and the agent-model
+      seeds are written only where nothing is (existence by `os.Lstat`), so
+      an entry at one of them is left alone. The harness profile
+      (`.vh-agent-harness/vh-harness-profile.yml`)
      is inspected before it is opened by the readers `update`,
      `update --dry-run`, `doctor`, `diff` and `accept-platform` use: an
      entry there that is not a regular file — a symbolic link included,
      which is never followed — refuses the command, naming the path, the
-     kind and the remedy. Known limits, listed here as follow-ups and NOT
-     guarantees: the destination preflight inspects the lineage record and
-     the origin-hash store only after `update` has already read both with
-     ordinary reads (and `install` the origin-hash store), and
-     `project.config.json` and the ownership overrides are read the same
-     way before it; `doctor`'s other checks (armed schema, skills, packs and
+      kind and the remedy. The update path's project-owned inputs —
+      `.vh-agent-harness/AGENTS.mission.md`,
+      `.vh-agent-harness/docs-overrides.yml`, and
+      `.vh-agent-harness/project.config.json` — are inspected the same way
+      before they are opened: an entry there that is not a regular file (a
+      directory, a named pipe, a socket, a device) is never read — `update`
+      (live and `--dry-run`), the fleet, `install` (inside its apply) and
+      `docs` refuse before writing anything, naming the path, the kind and
+      the remedy; `guide` warns and proceeds; `doctor`'s `agents-composition`
+      skips. For those three inputs a symbolic link is followed only when
+      its target is a regular file (a dotfiles manager may link it) and is
+      refused otherwise. The managed `.vh-agent-harness/AGENTS.core.md`
+      beside the mission is a different case: the composition and reporting
+      reader reads it through the same inspect-first reader and likewise
+      follows a link to a regular file (`doctor`'s `agents-composition` reads
+      it that way), but it is a managed DESTINATION, so the apply's
+      destination preflight refuses EVERY symbolic link there before any
+      write — `update` and `install` refuse the whole apply (`update
+      --dry-run` previews the refusal) and never reach that read with a link
+      in place. Known limits, listed here as follow-ups and NOT
+      guarantees: the destination preflight inspects the lineage record and
+      the origin-hash store only after `update` has already read both with
+      ordinary reads (and `install` the origin-hash store), and
+      the ownership overrides are read the same
+      way before it; the target a `docs` override names, and the root
+      `AGENTS.md` `doctor` compares, are read with ordinary reads;
+      `doctor`'s other checks (armed schema, skills, packs and
      config) read their inputs with ordinary reads; `install`, `overlay new`,
-     `overlay list` and `guide` read the profile with an ordinary read; the
-     files `update` and `install` write after a successful apply beside the
-     plan (the proposal ledger, the run-shape seed, the composed `AGENTS.md`,
-     the agent-model seeds under `.local/`, the rendered-outputs manifest
-     and the context docs) are not inspected; and every inspection is a step
-     of its own ahead of the read or write it guards, so an entry swapped in
-     between the two can still be opened or written through — `update`'s and
-     `install`'s write is a plain write onto the path; a symbolic link
-     swapped in before `accept-platform`'s write is never written through
-     (`O_NOFOLLOW` fails it; the rename replaces the link itself), but a
-     named pipe swapped in before an `O_NOFOLLOW` open still blocks it, and
-     for `accept-platform` a symbolic link in a parent directory is the
-     adopter's layout, written into as before (`update` inspects every
-     directory below the target root). Remove or move the entry aside by
-     hand first; where `update` then keeps the removed path absent as a
-     deletion, `accept-platform <path>` puts the platform bytes back.
+      `overlay list` and `guide` read the profile with an ordinary read;
+      and every inspection is a step
+      of its own ahead of the read or write it guards, so an entry swapped in
+      between the two can still be opened or written through — the managed
+      write of `update` and `install` is a plain write onto the path; the
+      proposal ledger is opened append-only onto the path; the rendered-outputs
+      manifest and the origin-hash store are renamed into place (the rename
+      replaces the entry itself); a symbolic link
+      swapped in before `accept-platform`'s write, or before the writes made
+      after the managed files, is never written through
+      (`O_NOFOLLOW` fails it; the rename replaces the link itself), but a
+      named pipe swapped in before an `O_NOFOLLOW` open still blocks it, and
+      for `accept-platform` a symbolic link in a parent directory is the
+      adopter's layout, written into as before (`update` inspects every
+      directory below the target root, and re-inspects the context
+      documents' directory component by component before it writes there).
+      Remove or move the entry aside by
+      hand first; where `update` then keeps the removed path absent as a
+      deletion, `accept-platform <path>` puts the platform bytes back; a path
+      written after the managed files is written again by the next `update`.
      You do NOT
      edit `origin-hashes.json` (it is binary-owned). Deleting the file alone
      will NOT work (a deleted managed file is also preserved as
@@ -179,11 +221,17 @@ real target locations.
 | `docs/coordination/LANES.yaml`, `docs/coordination/ROLES.md` | Coordination lanes/roles — define project-specific ones or keep the generic set. |
 | `.local/cleared-assumptions.yaml` | Operator-state ledger of cleared assumptions (usually operator-maintained). |
 
-Not in that table because it lives outside the repo: the review-roster
-compiler's user-level declaration file
-`~/.config/vh-agent-harness/review-roster.json` (user layer). It shares the
-schema — and the shipped recipe — of the repo-level file above; the harness
-never writes or seeds either one; see "Review roster compiler" below.
+Not in that table because they live outside the repo — the user-level
+configuration files (under `$XDG_CONFIG_HOME/vh-agent-harness/` when that
+variable is set to an absolute path, else `~/.config/vh-agent-harness/`):
+
+| User-level file | Role |
+|---|---|
+| `review-roster.json` | (optional; not seeded) The review-roster compiler's user-level declaration file (user layer; read only in `inherit` mode). It shares the schema — and the shipped recipe — of the repo-level file above. |
+| `fleet.json` | (optional; not seeded) The `fleet` allowlist: the repositories `fleet list` / `preview` / `apply` may run over (see "Run the update across many repositories"). Strict JSON; see that section for the schema. |
+
+The harness never writes or seeds either one; see "Review roster compiler" and
+the `fleet` section below.
 
 Do **not** edit: `lineage.yml` (binary-owned), `origin-hashes.json` (binary-
 owned: records per-file origin hashes for the three-way update sync — use
@@ -558,7 +606,10 @@ Inputs (later wins per key; omit a key to inherit it):
 1. the shipped base `.opencode/config/review-tiers.json` (managed);
 2. `~/.config/vh-agent-harness/review-roster.json` — or
    `$XDG_CONFIG_HOME/vh-agent-harness/review-roster.json` when that variable
-   is set to an absolute path (operator-local; the harness never writes it);
+   is set to an absolute path (operator-local; the harness never writes it).
+   A user-level edit reaches every repository at once with
+   `vh-agent-harness fleet preview` then `fleet apply` (see "Refresh &
+   migration");
 3. `.opencode/repo-configs/review-roster.json` (operator-owned; the harness
    never writes or seeds it).
 
@@ -1108,9 +1159,32 @@ Known limits in this release:
   it still carries into `.opencode/repo-configs/review-roster.json` and run
   `update`. The file is yours to keep or remove; the harness never writes it.
 - Empty `.local/config/agent-model/<id>` selector files are seeded, never
-  deleted and never overwritten. Under the fallback an unresolved seat
-  references no selector at all; a selector seeded before the fallback was
-  selected simply stays unreferenced.
+  deleted and never overwritten. The seed follows only the `{file:}`
+  references of a REGULAR live `opencode.jsonc` that are spelled
+  `{file:./.local/config/agent-model/…}`; `update` reads that file
+  inspect-first (a directory, named pipe, or socket there is never opened —
+  the destination preflight refuses the apply with its own message). Two
+  boundaries are drawn here, and they differ. `update`'s seeder recognizes
+  only that spelling, so any other `{file:}` reference — an absolute path,
+  a path outside `.local/config/agent-model/`, or one spelled without the
+  leading `./` — is not a selector to it: it is neither seeded nor named,
+  and NO warning is printed. Of the references the seeder does recognize,
+  one that would leave the repository — a `..` segment, or a parent that is
+  a symbolic link to a location outside it — is never read and never seeded,
+  and a live `update` names it in a warning on stderr. The fleet, by
+  contrast, judges every `{file:}` reference by where it resolves, whatever
+  directory it names: `fleet preview` and `fleet apply` accept each reference
+  that resolves inside the repository (`apply` snapshots it) and name each
+  one that would leave it — an absolute path, a `..` segment, or a parent
+  that is a symbolic link to a location outside it — on a `rejected:` line,
+  and nothing reads or seeds a named reference. `doctor` `config-refs` is
+  unchanged by either: it examines every `{file:}` reference as before. For
+  `update` and the fleet the template's literal `<name>` example is not a
+  reference at all: it is neither seeded nor named. A selector whose name
+  itself contains angle brackets (for example `<build>`) is a reference like
+  any other. Repair such a reference by hand. Under the fallback an
+  unresolved seat references no selector at all; a selector seeded before
+  the fallback was selected simply stays unreferenced.
 - BOTH committed outputs carry user-layer model literals: `opencode.jsonc`
   (reviewer agent blocks) and `.opencode/config/effective-review-roster.json`.
   A `model` string from either declaration file is compiled verbatim into
@@ -2336,6 +2410,194 @@ export default function transform({ context }) {
 - **Refresh after a new binary or config change:** `vh-agent-harness update`
   (preview with `--dry-run`). Armed-file conflicts are recorded — list them with
   `vh-agent-harness proposals`.
+- **Run the update across many repositories — `vh-agent-harness fleet`:**
+  `fleet list` / `fleet preview` / `fleet apply` run the EXISTING in-process
+  update (the same apply as `update --target <repo>`), sequentially and in
+  allowlist order, over the repositories named in an operator-written
+  allowlist. It is a thin runner, not a new resolver, a preference writer, or
+  a daemon: every `update` safeguard still applies per repository.
+  - **Allowlist:** `$XDG_CONFIG_HOME/vh-agent-harness/fleet.json` when that
+    variable is set to an absolute path, else
+    `~/.config/vh-agent-harness/fleet.json`. The harness NEVER creates or
+    writes it (when it is absent, `fleet` prints the masked expected path and a
+    template, and exits 1). Strict JSON — `version` (required, `1`) and
+    `repos` (required array, may be empty) of `{ "path", "enabled"?, "note"? }`
+    entries; unknown keys, a `null` document or entry, and duplicate resolved
+    paths are refused before any repository is touched. `path` is absolute,
+    `~/...`, or relative to the allowlist's DIRECTORY; `$VAR`, globs, and
+    backticks are never expanded and `~user` is refused. The file is an
+    operator input, not a managed path: it is inspected before it is opened (a
+    directory, named pipe, or socket there is refused), and a symbolic link is
+    followed only when its target is a regular file (a dotfiles manager may
+    link it).
+  - **Fence:** no repository outside the allowlist is ever written, and
+    nothing persistent is written to target repositories or operator
+    configuration by `fleet list` or `fleet preview` (the update dry-run
+    stages under the system temp directory and removes it). The fence is
+    about writes: the allowlist and the user-level roster are READ, as every
+    `update` reads them. The fleet has NO write of its own: its report is
+    stdout — the per-repository lines and the summary line — and an
+    operator who wants to keep it redirects it to a file, for example
+    `vh-agent-harness fleet apply > fleet-$(date +%F).log`. `fleet apply`
+    writes exactly what a plain `vh-agent-harness update` writes per
+    repository (the managed overwrites, armed merges, and seed-once files of
+    the seam apply, including the seed-once `.local/config/agent-model/*`
+    selectors and the regenerated
+    `.opencode/repo-configs/allowed-commands.js`); the fleet has no
+    equivalent of `--prune-orphans`, `--allow-stale-corpus`,
+    `--allow-broken-cohort`, or `-f`/`--force` — nothing is pruned, no
+    refusal is overridden, and no uninitialized target is adopted. Nothing
+    writes `.opencode/repo-configs/review-roster.json` (the repo-level roster
+    declaration), the legacy `.opencode/repo-configs/review-tiers.json`, the
+    user-level roster, or the allowlist. `--only <path>`
+    (repeatable) selects a subset by raw allowlist path or resolved absolute
+    path; an EMPTY value, wherever it appears, is a usage error raised before
+    the allowlist is read, and an unmatched value is a usage error raised
+    after the allowlist loads and before any repository is processed. A
+    missing or
+    non-directory target, or a directory without a harness profile, is a
+    per-repo failure — the fleet never adopts or scaffolds. `enabled: false`
+    skips the entry without touching disk. Every repository is named on
+    `REPO` and header lines and in the duplicate-path error by its RAW
+    allowlist spelling (never a resolved absolute path). Masking is scoped to
+    the fleet's own output: it masks the resolved repository root, while a
+    warning the update path writes directly to stderr (the
+    selector-reference warning above, for example) is not masked.
+  - **`fleet list`** validates the allowlist and inspects each repository
+    read-only (no render, no writes):
+    `state=<enabled|excluded> compat=<ok|missing|not-dir|uninitialized|invalid-profile|stale-source-checkout|non-regular-lineage> roster_cap=<yes|no|-> roster_mode=<inherit|repo-only|disabled|unset|-> version=<template.ref|none|unreadable|->`.
+    `version` is the template ref recorded in the lineage file; it is `-`
+    while the repository is still incompatible (the lineage record is read
+    only for a compatible repository), `none` when there is no lineage file,
+    and `unreadable` when the lineage file cannot be read or carries no ref.
+    Exit non-zero when any enabled repository is not `ok`.
+  - **`fleet preview`** runs the compatibility check plus the update dry-run
+    per repository. Nothing persistent is written to target repositories or
+    operator configuration: the update dry-run stages under the system temp
+    directory and removes it.
+    `status=<would-change|unchanged|skipped|refused|failed> restart=<likely|no|->`.
+    A stale source checkout only warns here (the preview shows the BINARY's
+    corpus). A repository whose LIVE update would be refused by the
+    cohort-link preflight is reported as `refused` here too, with its remedy
+    (the fleet has no `--allow-broken-cohort`; run `update --target <repo>`
+    there to read the full diagnostic and decide). `would-change` counts an
+    armed merge of `vh-harness-profile.yml` even when the merged bytes would
+    equal the live file (a profile is rarely byte-identical to the platform
+    default), so a steady-state repository can preview as `would-change` yet
+    apply as `unchanged` — only apply decides by bytes. Exit non-zero on any
+    `refused` or `failed`.
+  - **`fleet apply`** previews each repository first, then applies it (no
+    confirmation prompt, no `--yes`; the explicit allowlist, the required
+    valid profile, the per-repo preview, and the existing `update` refusals
+    are the safeguards):
+    `status=<updated|unchanged|skipped|refused|failed|incomplete> restart=<required|no|->`.
+    `updated` means at least one TRACKED path's bytes changed during this
+    run; `unchanged` means none did. Tracked paths are: every path the update
+    reports written (managed overwrites, seeded files, armed merges), the
+    paths the update writes after its seam apply (the always-on context
+    documents under `.vh-agent-harness/docs/`, the composed `AGENTS.md`, the
+    seeded run-shape file, the seeded `.local/config/agent-model/*`
+    selectors), and the paths snapshotted before the apply (`opencode.jsonc`,
+    the roster artifact, every `{file:}`-referenced path). The composed
+    `AGENTS.md` is tracked only while `.vh-agent-harness/AGENTS.mission.md`
+    is itself a regular file: a symbolic link there is followed by the
+    composer, but the composed output is then outside the tracked set, so a
+    change confined to it can report `unchanged`. A tracked path
+    absent before the apply counts as changed. Per-run records (lineage, the
+    rendered-outputs manifest, the origin store, the proposals ledger) are
+    not tracked: their bytes change on every apply by design. So a clean
+    rerun reports `unchanged`, and a documentation-only change reports
+    `updated` with `restart=no`. A stale source checkout is `refused` here
+    (run `make update` there). `restart=required` means THIS run changed an
+    OpenCode input — `opencode.jsonc`, a `{file:}`-referenced path, the
+    roster artifact, or a skill the update wrote — and is reported even when
+    the repository then ends `failed` or `incomplete` after live writes
+    landed; `restart=no` means it did not. After the loop, such repositories
+    are listed under a restart notice — the harness cannot restart running
+    OpenCode sessions. Exit non-zero on any `refused`, `failed`, or
+    `incomplete`.
+  - **Refusals are preserved per repository:** the destination preflight, the
+    cohort-link refusal, a non-regular profile entry, a non-regular project
+    input (`.vh-agent-harness/AGENTS.mission.md`, `docs-overrides.yml`, or
+    `project.config.json`), a roster render error,
+    and the raise-only ownership rule (a downgrade, an unknown path, a class
+    that is not hand-overridable, or an invalid class) surface as `refused`
+    with the update path's own message (which carries its remedy); anything
+    else is `failed`. A refused repository is left byte-identical; so is one
+    that fails before its first write. A repository that fails AFTER its live
+    writes landed is still accounted for — the writes that landed appear in
+    its `outcomes=`, the update path's error is its `reason`, the restart it
+    requires is reported, and the run
+    continues (`--keep-going`, the default: non-zero exit at the end) or
+     stops (`--fail-fast`; passing both is a usage error). Every verb ends
+     with `fleet <verb> summary: total=… …`.
+  - **Nothing is written outside the allowlist, through a link either:** the
+     destination preflight covers the paths `update` writes after its managed
+     files — the always-on context documents under
+     `.vh-agent-harness/docs/` (and that directory), the composed `AGENTS.md`
+     at the repository root (when the mission source is there), the proposal
+     ledger and the rendered-outputs manifest — beside every path of the
+     plan. A symbolic link or any other non-regular entry at one of them,
+     wherever it points (into another repository, which may be outside the
+     allowlist, or anywhere else), refuses that repository as `refused` under
+     `preview` and `apply` alike before anything is written, naming the path,
+     the kind, what would have been written there and the remedy; the
+     repository is left byte-identical and the link's target is never
+     touched. The context documents, the composed `AGENTS.md` and the
+     run-shape seed are no-follow writes as well, so a link swapped in after
+     the inspection is refused by the writer, never written through.
+  - **`{file:}` references that would leave the repository are named, not
+    run:** a `{file:}` reference in a preserved `opencode.jsonc` that names
+    an absolute path, a `..` segment, or a parent that is a symbolic link
+    to a location outside the repository (see "Empty … selector files are
+    seeded" under the reviewer roster) is never read by the fleet, never
+    seeded, and named on a `rejected:` line under its `REPO` line by
+    `preview` and `apply` alike. The fleet judges a reference by where it
+    resolves, whatever directory it names: a repository-relative reference
+    outside `.local/config/agent-model/` is NOT rejected — `update` simply
+    does not seed it, because it is not a selector. This is not a refusal
+    of the repository: its update proceeds.
+  - **Project inputs are inspected before they are opened:** the update
+    path's three project-owned inputs — `.vh-agent-harness/AGENTS.mission.md`
+    (read after the live writes, to compose `AGENTS.md`),
+    `.vh-agent-harness/docs-overrides.yml` (read by `docs` and after the live
+    writes), and `.vh-agent-harness/project.config.json` (read before the
+    apply) — are inspected first by `update` (live and `--dry-run`), `fleet
+    preview`, and `fleet apply`: an entry there that is not a regular file (a
+    directory, a named pipe, a socket, a device) refuses the whole run before
+    anything is written, naming the path, the kind, and the remedy, and the
+    fleet reports that repository as `refused`. A symbolic link is followed
+    only when its target is a regular file (a dotfiles manager may link it);
+    a link to anything else is refused the same way. `docs` and `guide` read
+    through the same reader, so they never open such an entry either.
+  - **`--verbose`** (preview/apply; off by default) prints the update path's
+    captured report indented under the repository's `REPO` line, labelled by
+    phase: `update-report [preview]:` is the dry-run plan (preserved and
+    diverged paths with their reasons, orphan-skill guidance);
+    `update-report [apply]:` is the live report (outcomes, the
+    compiled-roster preview, the lineage line). The resolved repository root
+    never appears in it; it is shown as the raw allowlist spelling.
+  - One header line (`fleet: === <path> [preview|apply] ===`) is printed before
+    each repository's update work, so the warnings the update path writes to
+    stderr stay attributable in a multi-repo run.
+  - **Known limits of the fleet loop** (follow-ups, NOT guarantees): two
+     reads on the loop are still plain reads, not inspect-first — the corpus
+     freshness comparison (`compareCorpus` in
+     `internal/cli/corpus_freshness.go`), which reads each file of the
+     target's `templates/core/` and runs only for a target that is itself a
+     source checkout (one carrying both `corpus.go` and `templates/core/`);
+     and the rendered-outputs manifest read (`renderstate.Read` in
+     `internal/renderstate/manifest.go`), which the seam apply — dry-run and
+     live alike — reads for its orphan report before it writes (the
+     destination preflight refuses a non-regular entry at the manifest path
+     before that read, so what remains is the window between the two). The restart
+    hint of `fleet preview` is likewise narrower than the apply's: it
+    covers only the writes the seam's dry-run REPORTS, and a selector the
+    update seeds AFTER the seam apply (a missing
+    `.local/config/agent-model/*` file the config references) is not among
+    them, so such a repository can show `restart=no` in the preview and
+    `restart=required` in the apply that follows — only apply decides by
+    bytes.
 - **Cohort-link preflight (refusal + `--allow-broken-cohort`):** before any
   write, `install` and `update` scan the EFFECTIVE `.opencode/` JS tree the
   apply would leave behind (advancing files at staged bytes, preserved/diverged

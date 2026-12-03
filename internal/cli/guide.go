@@ -214,7 +214,13 @@ func nextSteps(st harnessState) []string {
 				"(import builders from ./forbidden-patterns.core.js; every rule needs a `why`).",
 			"After editing config or installing a new binary: `vh-agent-harness update` (preview with "+
 				"`vh-agent-harness update --dry-run`; managed files refreshed, project-owned preserved; "+
-				"armed-file conflicts are recorded — see `vh-agent-harness proposals`).",
+				"armed-file conflicts are recorded — see `vh-agent-harness proposals`). "+
+				// The allowlist location is the masked display form resolved from the
+				// binary's own user-config resolver (resolver.UserConfigDisplayPath,
+				// via fleetAllowlistDisplay): $XDG_CONFIG_HOME/... or ~/.config/...,
+				// never a raw home directory.
+				"Across many repositories: `vh-agent-harness fleet preview` then `fleet apply` over the "+
+				fmt.Sprintf("allowlist at %s (never written by the harness).", fleetAllowlistPathDisplay()),
 			"Stale project_owned seed (CLAUDE.md/Makefile)? They are seeded ONCE then preserved, so `update` "+
 				"will NOT push a template fix into an existing copy. Re-seed manually: `rm <file>` then "+
 				"`vh-agent-harness update` (warning: this loses local edits — back the file up first).",

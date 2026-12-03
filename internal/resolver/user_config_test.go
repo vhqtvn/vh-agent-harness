@@ -69,6 +69,88 @@ func TestUserRosterDisplayPath_NeverExposesHome(t *testing.T) {
 	}
 }
 
+// TestUserConfigFilePath_FleetAllowlist pins the fleet allowlist location
+// beside the user-level roster file under the SAME XDG convention (Handoff
+// H3). Only paths are resolved; nothing is written to either location.
+func TestUserConfigFilePath_FleetAllowlist(t *testing.T) {
+	cases := map[string]struct{ xdg, home string }{
+		"home":  {home: "/home/nobody"},
+		"xdg":   {xdg: "/xdg/config", home: "/home/nobody"},
+		"rel":   {xdg: "relative/config", home: "/home/nobody"},
+		"empty": {xdg: "", home: "/home/nobody"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", c.xdg)
+			t.Setenv("HOME", c.home)
+			roster, err := UserRosterPath()
+			if err != nil {
+				t.Fatalf("UserRosterPath: %v", err)
+			}
+			fleet, err := UserConfigFilePath(UserFleetFileName)
+			if err != nil {
+				t.Fatalf("UserConfigFilePath(%q): %v", UserFleetFileName, err)
+			}
+			if got, want := filepath.Base(fleet), UserFleetFileName; got != want {
+				t.Fatalf("base name = %q, want %q", got, want)
+			}
+			if filepath.Dir(fleet) != filepath.Dir(roster) {
+				t.Fatalf("fleet allowlist %q must sit beside the roster file %q", fleet, roster)
+			}
+			if !filepath.IsAbs(fleet) {
+				t.Fatalf("fleet allowlist path must be absolute: %q", fleet)
+			}
+			// The roster helpers stay thin delegates of the generic pair.
+			if generic, err := UserConfigFilePath(UserRosterFileName); err != nil || generic != roster {
+				t.Fatalf("UserRosterPath %q diverged from UserConfigFilePath: %q %v", roster, generic, err)
+			}
+			if UserRosterDisplayPath(roster) != UserConfigDisplayPath(roster) {
+				t.Fatalf("the roster display helper must delegate to UserConfigDisplayPath")
+			}
+			// The display form never carries an absolute home path.
+			display := UserConfigDisplayPath(fleet)
+			if c.xdg != "" && filepath.IsAbs(c.xdg) {
+				if display != "$XDG_CONFIG_HOME/"+UserHarnessConfigDir+"/"+UserFleetFileName {
+					t.Fatalf("display path under XDG = %q", display)
+				}
+			} else if display != "~/.config/"+UserHarnessConfigDir+"/"+UserFleetFileName {
+				t.Fatalf("display path under HOME = %q", display)
+			}
+		})
+	}
+}
+
+func TestUserConfigDisplayPath_NeverExposesHome(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "/home/secret-operator")
+	p, err := UserConfigFilePath(UserFleetFileName)
+	if err != nil {
+		t.Fatalf("UserConfigFilePath: %v", err)
+	}
+	for _, in := range []string{p, filepath.Join(filepath.Dir(p), "nested", "x.json")} {
+		display := UserConfigDisplayPath(in)
+		if strings.Contains(display, "secret-operator") || strings.Contains(display, "/home/") {
+			t.Fatalf("the display path leaked the home directory: %q", display)
+		}
+	}
+	if display := UserConfigDisplayPath(p); display != "~/.config/vh-agent-harness/fleet.json" {
+		t.Fatalf("display = %q", display)
+	}
+	// A path outside the config base is returned unchanged (slash-normalized).
+	if display := UserConfigDisplayPath("/elsewhere/x.json"); display != "/elsewhere/x.json" {
+		t.Fatalf("outside-base display = %q", display)
+	}
+	// An unresolvable base degrades to the bare file name, never to a guess.
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "relative/config")
+	if display := UserConfigDisplayPath("/home/secret-operator/.config/vh-agent-harness/fleet.json"); display != UserFleetFileName {
+		t.Fatalf("unresolvable-base display = %q", display)
+	}
+	if _, err := UserConfigFilePath(UserFleetFileName); err == nil {
+		t.Fatalf("an unresolvable base must be an error")
+	}
+}
+
 func TestLegacySelectorNonEmpty(t *testing.T) {
 	root := t.TempDir()
 	const id = "commit-reviewer-a"

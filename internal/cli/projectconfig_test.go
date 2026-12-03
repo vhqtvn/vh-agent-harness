@@ -405,9 +405,9 @@ func TestBlessedNASentinelsContract(t *testing.T) {
 		root := t.TempDir()
 		// db_user is a bare JSON null (NOT the string "null"); db_name is real.
 		writeProjectConfig(t, root, `{"project":{"db_user":null,"db_name":"real"}}`)
-		doc, ok := readProjectConfig(root)
-		if !ok {
-			t.Fatal("readProjectConfig returned ok=false for a present, well-formed config")
+		doc, ok, err := readProjectConfig(root)
+		if err != nil || !ok {
+			t.Fatalf("readProjectConfig returned ok=false for a present, well-formed config (err=%v)", err)
 		}
 		if doc.DBUser != "" {
 			t.Errorf("bare JSON null must unmarshal into the string field as \"\", got %q", doc.DBUser)

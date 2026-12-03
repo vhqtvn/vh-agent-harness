@@ -25,42 +25,59 @@ import (
 // A RELATIVE XDG_CONFIG_HOME is ignored (XDG spec §1.4). The convention is
 // implemented explicitly rather than via os.UserConfigDir (which varies by
 // GOOS) so the path is identical to the established harness convention.
+//
+// The error prefix is caller-neutral ("user config base"): this base serves
+// every user-level harness config file — the review roster, the fleet
+// allowlist — and a caller that needs more context wraps the error itself.
 func userConfigBase() (string, error) {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" && filepath.IsAbs(xdg) {
 		return xdg, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("review roster: resolve user config base: %w", err)
+		return "", fmt.Errorf("user config base: %w", err)
 	}
 	if home == "" {
-		return "", fmt.Errorf("review roster: resolve user config base: HOME is empty and XDG_CONFIG_HOME is unset or relative")
+		return "", fmt.Errorf("user config base: HOME is empty and XDG_CONFIG_HOME is unset or relative")
 	}
 	return filepath.Join(home, ".config"), nil
 }
 
-// UserRosterPath resolves the user-level declarations file:
+// UserFleetFileName is the file name of the `fleet` allowlist under the
+// user-level harness config directory. The harness NEVER creates or writes
+// it: it is an operator-owned input that `fleet list|preview|apply` only
+// reads (Handoff H3).
+const UserFleetFileName = "fleet.json"
+
+// UserConfigFilePath resolves the absolute path of a user-level harness
+// config file by name, under the SAME XDG convention as the redlines
+// registry:
 //
-//	$XDG_CONFIG_HOME/vh-agent-harness/review-roster.json   (XDG set, absolute)
-//	else $HOME/.config/vh-agent-harness/review-roster.json
+//	$XDG_CONFIG_HOME/vh-agent-harness/<name>   (XDG set, absolute)
+//	else $HOME/.config/vh-agent-harness/<name>
 //
-// Existence is not required and nothing is created.
-func UserRosterPath() (string, error) {
+// Existence is not required and nothing is created. name is a bare file
+// name (no separators); callers pass a package constant such as
+// UserRosterFileName or UserFleetFileName.
+func UserConfigFilePath(name string) (string, error) {
 	base, err := userConfigBase()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(base, UserHarnessConfigDir, UserRosterFileName), nil
+	return filepath.Join(base, UserHarnessConfigDir, name), nil
 }
 
-// UserRosterDisplayPath returns a display form of the user-level path that
-// never exposes the operator's home directory (the artifacts and previews
-// record it, and the artifact is a committed file). The config base is
-// replaced by $XDG_CONFIG_HOME when it was set, else by ~/.config.
-func UserRosterDisplayPath(abs string) string {
+// UserConfigDisplayPath returns a display form of a user-level config path
+// that never exposes the operator's home directory: a path inside the
+// user-level config base has that base replaced by $XDG_CONFIG_HOME when it
+// was set, else by ~/.config. Callers pass a path built by UserConfigFilePath,
+// which always lies inside that base. A path outside the base is returned
+// slash-normalized and otherwise unchanged (the caller supplied it); an
+// unresolvable base yields the bare file name.
+func UserConfigDisplayPath(abs string) string {
 	base, err := userConfigBase()
 	if err != nil {
-		return UserRosterFileName
+		return filepath.Base(abs)
 	}
 	if rel, rerr := filepath.Rel(base, abs); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		origin := "~/.config"
@@ -70,6 +87,24 @@ func UserRosterDisplayPath(abs string) string {
 		return filepath.ToSlash(filepath.Join(origin, rel))
 	}
 	return filepath.ToSlash(abs)
+}
+
+// UserRosterPath resolves the user-level declarations file:
+//
+//	$XDG_CONFIG_HOME/vh-agent-harness/review-roster.json   (XDG set, absolute)
+//	else $HOME/.config/vh-agent-harness/review-roster.json
+//
+// Existence is not required and nothing is created.
+func UserRosterPath() (string, error) {
+	return UserConfigFilePath(UserRosterFileName)
+}
+
+// UserRosterDisplayPath returns a display form of the user-level path that
+// never exposes the operator's home directory (the artifacts and previews
+// record it, and the artifact is a committed file). The config base is
+// replaced by $XDG_CONFIG_HOME when it was set, else by ~/.config.
+func UserRosterDisplayPath(abs string) string {
+	return UserConfigDisplayPath(abs)
 }
 
 // RepoRosterPath returns the repo-level declarations file under repoRoot.

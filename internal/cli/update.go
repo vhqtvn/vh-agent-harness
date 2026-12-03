@@ -13,6 +13,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/lineage"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/renderstate"
+	"github.com/vhqtvn/vh-agent-harness/internal/runshape"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
 
@@ -228,6 +229,76 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 		}
 	}
 
+	_, _, err = executeRepoUpdate(repoUpdateOptions{
+		Target:            abs,
+		Out:               out,
+		DryRun:            updateDryRun,
+		AllowBrokenCohort: updateAllowBrokenCohort,
+		PruneOrphans:      updatePruneOrphans,
+	})
+	return err
+}
+
+// repoUpdateOptions carries the per-target inputs of the shared update path
+// (executeRepoUpdate). `update` fills it from its flags after its own guards
+// (target resolution, the stale-corpus guard, the uninitialized-target
+// confirmation) have run; `fleet` fills it per allowlisted repository after
+// its compatibility check, so both verbs render through the SAME code.
+type repoUpdateOptions struct {
+	// Target is the ABSOLUTE directory of the harness project.
+	Target string
+	// Out receives the command's report. The update path's own warnings stay
+	// on os.Stderr and are not routed through Out.
+	Out io.Writer
+	// CohortDiagOut receives the cohort-link preflight diagnostic (nil:
+	// os.Stderr, where the update path writes it itself). The fleet captures
+	// it so it can classify a would-refuse repository.
+	CohortDiagOut io.Writer
+	// DryRun previews the per-file plan without writing anything.
+	DryRun bool
+	// AllowBrokenCohort proceeds despite proven cohort-link breakage.
+	AllowBrokenCohort bool
+	// PruneOrphans deletes byte-identical orphan rendered files whose overlay
+	// source was removed (composes with DryRun).
+	PruneOrphans bool
+}
+
+// executeRepoUpdate is the per-target body of `update`: recover the install
+// render answers from lineage, run the seam apply (dry-run or live) and print
+// the report. It holds no target resolution and no interactive guard — those
+// belong to runUpdate — so a caller that has already validated its target
+// (the fleet runner) can drive exactly the same apply that
+// `vh-agent-harness update --target <repo>` runs.
+//
+// The returned report is valid only when the returned error is nil OR the
+// error was raised after the seam's live writes began: in that case the report
+// is the seam's PARTIAL report (nil before any write), carrying the write state
+// of every path the apply reached, and a caller accounting for live bytes (the
+// fleet) reads it as such. The second return value lists the paths the update
+// path writes AFTER the seam apply — the always-on context documents it
+// materialized, plus the deterministic side-effect paths of updatePostApplyPaths
+// — and is populated on the error path too: a caller accounting for live bytes
+// (the fleet) must see what may have landed before a failure. Paths in it that
+// were not written simply compare equal against a pre-apply snapshot.
+func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string, error) {
+	out := opts.Out
+	abs := opts.Target
+
+	// Project-input inspection, before anything is read by a plain read and
+	// before any other line is printed: the three project-owned inputs the
+	// update path reads (the mission source, the docs overrides, the project
+	// config) refuse the run when one holds an entry that is not a regular
+	// file — for the live run and the dry-run preview alike, with nothing
+	// written. Two of them are read again after the live writes have landed,
+	// so this is the only point at which the refusal keeps the tree unchanged.
+	// The apply carries the same inspection (seamApply) for the routes that
+	// do not pass through here.
+	if ierr := refuseNonRegularProjectInputs(abs); ierr != nil {
+		return nil, nil, fmt.Errorf("update: refusing to run: %w", ierr)
+	}
+
+	post, _ := updatePostApplyPaths(abs)
+
 	// Recover the install-identity render answers from lineage so the re-render
 	// is faithful to the original install (project_name/slug the operator chose).
 	// A missing lineage means the project was never seam-installed; fall back to
@@ -255,16 +326,19 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 	report, stalePreserved, err := seamApply(SeamApplyOptions{
 		Target:              abs,
 		Answers:             answers,
-		DryRun:              updateDryRun,
-		AllowBrokenCohort:   updateAllowBrokenCohort,
+		DryRun:              opts.DryRun,
+		AllowBrokenCohort:   opts.AllowBrokenCohort,
 		RosterPreview:       &rosterPreview,
 		EffectiveClassifier: &applyCls,
+		CohortDiagOut:       opts.CohortDiagOut,
 	})
 	if err != nil {
-		return err
+		// The report travels WITH the error: nil when nothing was written, the
+		// partial report when the seam failed after its live writes landed.
+		return report, post, err
 	}
 
-	if updateDryRun {
+	if opts.DryRun {
 		printDryRunPlan(out, "update", abs, report)
 		printRosterPreview(out, rosterPreview)
 		// --prune-orphans composes with --dry-run: print what the prune WOULD do
@@ -273,14 +347,19 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 		// feature stays contained to update.go. printDryRunPlan's own
 		// preserved-orphan block already lists the orphans; this block states
 		// the per-file prune verdict (would-delete vs refuse) for clarity.
-		if updatePruneOrphans {
+		if opts.PruneOrphans {
 			applyPruneOrphans(out, abs, applyCls, report, true)
 		}
-		return nil
+		return report, nil, nil
 	}
 
-	if _, err := materializeContextDocs(abs); err != nil {
-		return fmt.Errorf("materialize always-on context docs: %w", err)
+	// The seam's live writes have LANDED by now; whatever happens below is
+	// reported with the post-apply paths attached (see the doc comment).
+	latest, _ := updatePostApplyPaths(abs)
+	written, err := materializeContextDocs(abs)
+	post = fleetUnion(post, latest, written)
+	if err != nil {
+		return report, post, fmt.Errorf("materialize always-on context docs: %w", err)
 	}
 
 	fmt.Fprintf(out, "update: seam reconciled %d file(s) in %s\n", len(report.Outcomes), abs)
@@ -310,7 +389,7 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 	//     refuse the hand-edited (DestModified) ones for manual `rm`. A
 	//     project-owned orphan is NEVER deleted even with the flag (safety floor
 	//     mirroring uninstall --force). See applyPruneOrphans for the contract.
-	if updatePruneOrphans {
+	if opts.PruneOrphans {
 		applyPruneOrphans(out, abs, applyCls, report, false)
 	} else if n := len(report.Orphans); n > 0 {
 		fmt.Fprintf(out, "\nPreserved orphan skill file(s) — %d previously-rendered overlay skill file(s) whose source was removed; left in place (report-only, NOT deleted):\n", n)
@@ -331,7 +410,74 @@ func runUpdate(cmd *cobra.Command, _ []string) (err error) {
 		fmt.Fprintln(out, "\nrestart opencode to see newly added/changed skills (opencode caches the skill list per-process; only a restart picks up .opencode/skills/ changes).")
 	}
 	printNextStepsFooter(out, abs)
-	return nil
+	return report, post, nil
+}
+
+// updatePostApplyPaths lists the repository-relative (slash) paths the update
+// path writes AFTER — or beside — the seam apply without reporting them as
+// outcomes: the always-on context documents (materializeContextDocs), the
+// composed root AGENTS.md (only when the project adopted the mission split),
+// the seeded run-shape default, and the agent-model selector files the live
+// opencode.jsonc references. Every one is a deterministic, byte-stable
+// rewrite, so a caller that snapshots them before an apply (the fleet) can
+// tell whether their bytes changed. The per-run records (lineage, the
+// rendered-outputs manifest, the origin store, the proposals ledger) are
+// deliberately NOT listed: their bytes change on every apply by design.
+//
+// The second return names, for a report, every {file:} reference of the live
+// opencode.jsonc that was REFUSED by fileRefRel — one that would leave the
+// repository. A refused reference is not listed among the paths (so nothing
+// downstream reads or snapshots it); the seam's seeder applies the same rule
+// before it creates anything. The header comment's literal `<name>` example
+// is not a reference: it is neither listed nor named.
+//
+// This runs BEFORE the seam's destination preflight, so it inspects before it
+// reads: the live opencode.jsonc goes through the inspect-first reader, which
+// opens it only when it is a regular file. A named pipe at that path is never
+// opened (a plain read would block on it here, and follow a symbolic link,
+// before the documented refusal could run); a non-regular entry yields no
+// selector and the preflight refuses it with its own message. The AGENTS.md
+// condition is Lstat-based and regular-only for the same reason.
+func updatePostApplyPaths(target string) (paths []string, rejected []string) {
+	paths = make([]string, 0, len(contextDocKeys)+3)
+	for _, key := range contextDocKeys {
+		paths = append(paths, filepath.ToSlash(filepath.Join(runshape.DirName, contextDocsSubdir, key+".md")))
+	}
+	paths = append(paths, filepath.ToSlash(filepath.Join(runshape.DirName, runshape.FileName)))
+	if isRegularEntry(filepath.Join(target, runshape.DirName, "AGENTS.mission.md")) {
+		paths = append(paths, "AGENTS.md")
+	}
+	e := readLiveEntry(target, opencodeJSONCRel)
+	if e.state != liveEntryRegular {
+		return paths, nil
+	}
+	seen := map[string]bool{}
+	for _, m := range agentModelRefRe.FindAllSubmatch(e.bytes, -1) {
+		raw := string(m[1])
+		if seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		rel, refusal, isRef := fileRefRel(target, raw, agentModelDirRel)
+		switch {
+		case !isRef:
+			continue // the literal <name> example, or an empty capture
+		case refusal != "":
+			rejected = append(rejected, fileRefDisplay(raw)+" ("+refusal+")")
+		case rel != "":
+			paths = append(paths, rel)
+		}
+	}
+	return paths, rejected
+}
+
+// isRegularEntry reports whether a REGULAR file sits at p. It decides by
+// os.Lstat, so a symbolic link is the link — not the file it points at — and
+// a named pipe, a socket or a directory is never called regular. Nothing is
+// opened.
+func isRegularEntry(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.Mode().IsRegular()
 }
 
 // updateTouchedSkills reports whether the apply actually wrote a file under

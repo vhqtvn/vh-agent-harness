@@ -1476,6 +1476,31 @@ func TestSeamApply_NonRegularDestination_RefusesBeforeAnyWrite(t *testing.T) {
 			symlinkOrSkip(t, moved, live(root, ".opencode/agents"))
 			return moved + "/build.md"
 		}},
+		// opencode.jsonc is read BEFORE the preflight by the update path's
+		// post-apply path listing, so a plain read there used to open the
+		// named pipe (and block: bounded() below would catch it) and follow
+		// the link before this refusal could run. The listing now inspects
+		// first; the preflight's own refusal is what the operator reads.
+		{"a named pipe at opencode.jsonc", "opencode.jsonc is a named pipe, not a regular file", func(t *testing.T, root string) string {
+			if err := os.Remove(live(root, opencodeJSONCRel)); err != nil {
+				t.Fatalf("remove opencode.jsonc: %v", err)
+			}
+			mkfifo(t, live(root, opencodeJSONCRel))
+			return ""
+		}},
+		{"a symbolic link at opencode.jsonc", "opencode.jsonc is a symbolic link, not a regular file", func(t *testing.T, root string) string {
+			// The link's target is a named pipe on purpose: a reader that
+			// FOLLOWS the link opens it and blocks (bounded() catches that),
+			// while the inspect-first reader sees the link itself and opens
+			// nothing. A regular-file target could not tell the two apart.
+			fifo := beside(t, root, "opencode-target.fifo")
+			mkfifo(t, fifo)
+			if err := os.Remove(live(root, opencodeJSONCRel)); err != nil {
+				t.Fatalf("remove opencode.jsonc: %v", err)
+			}
+			symlinkOrSkip(t, fifo, live(root, opencodeJSONCRel))
+			return "" // no sentinel: the target is a pipe, never read by the test either
+		}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
