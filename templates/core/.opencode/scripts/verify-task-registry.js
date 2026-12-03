@@ -3264,6 +3264,50 @@ async function main() {
             );
         }
 
+        // The plain save arm above runs on a sound draft card. On the
+        // claim-less stored-working projection the read says `ready`, so the
+        // save transition validator has no change to refuse and the
+        // stored-working guard is what stops the write, status omitted or
+        // explicit: refused, card file byte-identical, still stored working.
+        const legacyAmbiguousGuardFragment = `Refusing to persist coordination task ${legacyAmbiguous.task.task_id} as ready: the card is stored as working`;
+        expectAtomicRefusal(
+            legacyAmbiguous.task.task_id,
+            "plain save, status omitted, on a claim-less stored-working card",
+            () =>
+                saveCoordinationTask(
+                    coordinatorSessionID,
+                    {
+                        task_id: legacyAmbiguous.task.task_id,
+                        owner_notes: ["Stored-working guard probe."],
+                    },
+                    {
+                        cwd: "/verification",
+                    },
+                ),
+            legacyAmbiguousGuardFragment,
+        );
+        expectAtomicRefusal(
+            legacyAmbiguous.task.task_id,
+            "plain save, explicit ready, on a claim-less stored-working card",
+            () =>
+                saveCoordinationTask(
+                    coordinatorSessionID,
+                    {
+                        task_id: legacyAmbiguous.task.task_id,
+                        status: "ready",
+                    },
+                    {
+                        cwd: "/verification",
+                    },
+                ),
+            legacyAmbiguousGuardFragment,
+        );
+        if (readStoredCard(legacyAmbiguous.task.task_id).status !== "working") {
+            throw new StateError(
+                "Expected the refused plain saves to leave the claim-less stored-working card stored as working.",
+            );
+        }
+
         const listed = listCoordinationTasks(coordinatorSessionID, {
             cwd: "/verification",
             statuses: ["completed", "ready", "draft", "working"],

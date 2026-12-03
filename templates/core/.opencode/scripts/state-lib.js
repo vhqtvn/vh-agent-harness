@@ -4190,9 +4190,9 @@ function applyCoordinationTaskUpdateLocked(taskID, updateFn, options = {}) {
     // after the final normalization, as the last step before the write.
     if (loaded.stored_status === "working" && updated.status === "ready") {
         throw new StateError(
-            `Refusing to persist coordination task ${taskID} as ready: the card is stored as working and only the read projection says ready. ` +
-                `Resume it with /resume-task ${taskID} from a bound session (pause disengaged, current f3_design_readiness envelope, complete research contract for research tasks). ` +
-                `If that refuses, the card needs operator recovery; /task-repair is not recovery.`,
+            `Refusing to persist coordination task ${taskID} as ready: the card is stored as working; the ready is a read projection (an orphan card) or an explicit request, never a transition. ` +
+                `Resume an orphan with /resume-task ${taskID} from a bound session (pause disengaged, current f3_design_readiness envelope, complete research contract for research tasks); if that refuses, it needs operator recovery. ` +
+                `A working card returns to ready only as a ready review verdict on its closeout (/task-closeout, then /task-review); /task-repair is not recovery.`,
         );
     }
     atomicWriteJson(targetPath, updated);

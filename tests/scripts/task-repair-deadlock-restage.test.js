@@ -2622,6 +2622,9 @@ test(
                 {
                     label: "plain save, explicit ready",
                     extra: {},
+                    // The caller passed `ready`, so the refusal must not
+                    // attribute it to the read projection alone.
+                    callerAskedReady: true,
                     args: {
                         operation: "save_coordination_task",
                         task_payload: JSON.stringify({
@@ -2672,7 +2675,7 @@ test(
                     "working",
                     `${arm.label}: raw status before`,
                 );
-                await expectGuardRefusal(
+                const refusal = await expectGuardRefusal(
                     root,
                     id,
                     () =>
@@ -2682,6 +2685,18 @@ test(
                         ),
                     arm.label,
                 );
+                if (arm.callerAskedReady) {
+                    assert.doesNotMatch(
+                        refusal.message,
+                        /only the read projection says ready/,
+                        `${arm.label}: the caller passed ready explicitly`,
+                    );
+                    assert.match(
+                        refusal.message,
+                        /read projection/,
+                        `${arm.label}: the orphan projection is still named`,
+                    );
+                }
                 assert.equal(
                     readRawCard(root, id).status,
                     "working",
@@ -2792,6 +2807,37 @@ test(
                 event: "task_metadata_updated",
                 status: "working",
             });
+
+            // The same claimed card, plain save with an explicit `ready`:
+            // refused atomically before any write. The projection is
+            // `working`, so the save transition validator stops it upstream
+            // of the stored-working guard.
+            const claimedReadyRefusal = await expectAtomicRefusal(
+                root,
+                idWorking,
+                () =>
+                    planStateTool.execute(
+                        {
+                            task_id: idWorking,
+                            operation: "save_coordination_task",
+                            task_payload: JSON.stringify({
+                                title: "claimed explicit ready",
+                                ...ORPHAN_DOR,
+                                status: "ready",
+                            }),
+                        },
+                        context,
+                    ),
+                /Use dedicated lifecycle commands to move coordination tasks from working to ready\./,
+                "claimed working / plain save, explicit ready",
+            );
+            assert.doesNotMatch(claimedReadyRefusal.message, GUARD_REFUSAL);
+            assert.equal(readRawCard(root, idWorking).status, "working");
+            assert.equal(
+                readRawCard(root, idWorking).active_session_alias,
+                GUARD_ACTOR,
+                "claimed working / plain save, explicit ready: the claim is kept",
+            );
 
             // Raw invalid enum on a research card: no valid stored status,
             // so the guard is silent and the degraded-core repair lands.

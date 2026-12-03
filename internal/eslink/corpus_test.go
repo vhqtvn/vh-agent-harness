@@ -568,7 +568,18 @@ func corpusDigest(tree map[string][]byte) string {
 // (every non-pin gate green). Mirrored into the rendered twin by the
 // required make update. Same discipline: re-derived before re-pinning, not
 // a re-pin-to-absorb.
-const pinnedCorpusDigest = "4b95619704a31054d071b0acb01e8b60e0ae904e294cfa0fe344e2e4e76ad537"
+// Re-derived again 2026-11-30 (twenty-first move; content-only) for the
+// stored-working refusal follow-up slice: the guard's StateError message in
+// applyCoordinationTaskUpdateLocked became claim-agnostic, and the shipped
+// verifier gained a plain-save atomic-refusal arm on the claim-less
+// stored-working projection. Message and verifier body only — no new
+// modules, imports, exports, specifiers, or import spans; the 49-row
+// reference ledger matches unchanged; counters and the hub's 74-export
+// surface re-derived IDENTICAL against the new bytes before this pin landed
+// (61/46/15, 49/0/5, 14/3/32, classes 5/3/15, ledger 49). Mirrored into the
+// rendered twin by the required make update. Same discipline: re-derived
+// before re-pinning, not a re-pin-to-absorb.
+const pinnedCorpusDigest = "c414dc963962e6f688d6e9f4566c40f98920dae50d97af7d5dcbbb9743b63841"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the
