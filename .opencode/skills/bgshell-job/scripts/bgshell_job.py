@@ -84,6 +84,11 @@ def read_json(path: Path) -> dict[str, Any]:
 #   indeterminate FS check failure  -> engaged   + report DEGRADED
 # Existence is the authority; content is advisory. A single read is both the
 # existence check and the content read (no stat-then-read TOCTOU).
+#
+# LOCKSTEP covers that contract: whether new work is refused, and whether the
+# refusal is degraded. What the refusal echoes from the sentinel's content is
+# advisory, and deliberately narrower here than the JS contract's echo (see
+# PAUSE_ADVISORY_KEYS, pause_printable and PAUSE_MAX_NESTING_DEPTH).
 # ---------------------------------------------------------------------------
 PAUSE_SENTINEL_FILENAME = "pause-new-work.json"
 
@@ -98,6 +103,22 @@ def pause_sentinel_path() -> Path:
 # PAUSE_ADVISORY_KEYS are the sentinel fields the refusal echoes back. They
 # are advisory only: the refusal is raised whether or not they exist.
 PAUSE_ADVISORY_KEYS = ("reason", "engaged_at")
+
+# PAUSE_MAX_NESTING_DEPTH is how deep JSON containers may nest in a sentinel
+# that is still parsed. The advisory fields are top-level strings, so the
+# sentinel the writer produces is ONE object deep; this leaves room for
+# richer metadata. Deeper is treated like malformed JSON: nothing is echoed,
+# and the parser is never handed the text.
+#
+# The cap is the reader's own, not json.loads'. A parser's nesting limit is
+# no constant. On some interpreters it is a recursion count, which the stack
+# does not change: CPython 3.12.3 stops near 10,000 levels at 8 MiB of stack
+# and at 64 MiB alike. On others it is the process's remaining C stack:
+# CPython 3.14.4 parses 100,000 levels at 16 MiB and fails at 8 MiB. So the
+# same body parses on one machine and fails on the next.
+# pause_nesting_within() answers from the text alone, which makes the
+# refusal the same everywhere.
+PAUSE_MAX_NESTING_DEPTH = 32
 
 # Unicode categories that must never reach a terminal message from the
 # sentinel: control and format characters (escape sequences, bidi overrides),
@@ -114,6 +135,42 @@ def pause_printable(value: str) -> bool:
     return not any(unicodedata.category(char) in _PAUSE_UNSAFE_CATEGORIES for char in value)
 
 
+def pause_nesting_within(raw: str, max_depth: int) -> bool:
+    """Report whether the JSON containers in raw nest no deeper than max_depth.
+
+    One pass over the text, outside string literals, with no recursion, so
+    the answer comes from the text alone: not from the interpreter, its
+    recursion limit, or the stack the process happens to have. The top-level
+    object is depth 1.
+
+    Only an excess of depth returns False. A closing bracket with nothing
+    open is malformed JSON, and the text past it tells nothing: the scan
+    stops there (True) and leaves the rejection to the parser.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > max_depth:
+                return False
+        elif char in "]}":
+            depth -= 1
+            if depth < 0:
+                return True
+    return True
+
+
 def pause_advisory(raw: str) -> dict[str, str]:
     """Pick the advisory fields out of a sentinel body, when they parse safely.
 
@@ -122,7 +179,12 @@ def pause_advisory(raw: str) -> dict[str, str]:
     non-object, a non-string or a multi-line value - yields nothing for that
     field. The result only decorates the refusal, so sentinel content can
     neither weaken the refusal nor break the message layout.
+
+    A body nested deeper than PAUSE_MAX_NESTING_DEPTH counts as malformed
+    here, whatever the parser would have made of it.
     """
+    if not pause_nesting_within(raw, PAUSE_MAX_NESTING_DEPTH):
+        return {}
     try:
         parsed = json.loads(raw)
     except (ValueError, RecursionError):

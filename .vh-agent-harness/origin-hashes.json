@@ -128,7 +128,7 @@
     ".opencode/scripts/verify-task-registry.js": "sha256:853a920566e88b383e1328546430ff4b62886dad46aeca09b01495950f67fa21",
     ".opencode/skills/backlog/SKILL.md": "sha256:511fcc481d2924d9169bae448e5825e53411a8f125f467e8fe2ff6e0719ccfd5",
     ".opencode/skills/bgshell-job/SKILL.md": "sha256:65e9fe00e970be0ddf715d7078b7aa5c10567c75ce153b46c582f8b797c1c5aa",
-    ".opencode/skills/bgshell-job/scripts/bgshell_job.py": "sha256:fb20529fc40eb631b6a8efc0096318d861607bb36e66de605877dccb431bfef6",
+    ".opencode/skills/bgshell-job/scripts/bgshell_job.py": "sha256:5fbe08060d9b89f112d28e46957db0c2e3d56cb7749f2809f60dd0f398c3d154",
     ".opencode/skills/compaction-discipline/SKILL.md": "sha256:1cc7091361f38c5078ec4585d62792961698ad0a04d83c4c3bcf9702ee21f82c",
     ".opencode/skills/debugging-loop/SKILL.md": "sha256:b9db790b93afe5f536b14d6cdf99d9b13969d033e22eab88e21da1e507a21628",
     ".opencode/skills/debugging-loop/references/downgrade-protocol.md": "sha256:1a5e304d6818abb840e988f7173f61a910870197f63949eed9a36e438d4e3d9d",

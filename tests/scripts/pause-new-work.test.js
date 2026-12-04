@@ -1466,6 +1466,12 @@ test("bgshell: refusal echoes only what parses safely, and refuses all of it", (
     const plain = "Pause on new work is ENGAGED.";
     const stamp = "2026-11-25T09:00:00Z";
     const at = `Pause on new work is ENGAGED at ${stamp}.`;
+    // A valid sentinel whose top-level object wraps a "pad" nested `brackets`
+    // deep. The reader counts the top-level object as level 1, so the deepest
+    // container of nested(n) is level n + 1.
+    const nested = (brackets) => `{"reason": "maintenance", "pad": ${"[".repeat(brackets)}${"]".repeat(brackets)}}`;
+    // PAUSE_MAX_NESTING_DEPTH in bgshell_job.py. Pinned here on purpose.
+    const cap = 32;
     const cases = [
         // [label, sentinel body, expected refusal head, expected "reason:" line (null = none)]
         ["reason only", JSON.stringify({ reason: "maintenance" }), plain, "  reason: maintenance"],
@@ -1484,17 +1490,44 @@ test("bgshell: refusal echoes only what parses safely, and refuses all of it", (
         ["a JSON string at the top level", '"maintenance"', plain, null],
         ["a JSON literal at the top level", "null", plain, null],
         ["malformed JSON", '{"reason": "maintenance",}', plain, null],
-        // Valid JSON nested far past any JSON parser's recursion limit. That
-        // limit is about 1,000 levels on some Python builds and several
-        // thousand on others, so this goes to 100,000. json.loads then raises
-        // RecursionError, which is NOT a ValueError. The parse fails as a
-        // whole, so not even the valid reason beside the nesting is echoed.
+        // Nesting has a cap of its own in the reader (PAUSE_MAX_NESTING_DEPTH,
+        // 32), answered by a scan that does not recurse. Deeper than the cap
+        // is treated like malformed JSON: nothing is echoed, and the parser
+        // is never handed the text. The cap, not the parser, is what refuses
+        // these on every interpreter. json.loads' own nesting limit is no
+        // constant. On some interpreters it is a recursion count, which the
+        // stack does not change: CPython 3.12.3 stops near 10,000 levels at
+        // 8 MiB of stack and at 64 MiB alike. On others it is the process's
+        // remaining C stack: CPython 3.14.4 parses 100,000 levels at 16 MiB
+        // and fails at 8 MiB. A case that relied on the parser to fail
+        // passed locally on 3.12 and failed on hosted CI for that reason
+        // (2026-12-04). At and below the cap the body is parsed as usual.
+        ["nesting exactly at the cap (deepest container is level 32)", nested(cap - 1), plain, "  reason: maintenance"],
+        ["nesting one past the cap (level 33)", nested(cap), plain, null],
+        ["nesting far past the cap (100,000 brackets)", nested(100000), plain, null],
+        // Brackets and an escaped quote inside a string are text, not nesting:
+        // a scan that lost track of strings would count these and go silent.
         [
-            "nesting beyond the JSON parser's recursion limit",
-            `{"reason": "maintenance", "pad": ${"[".repeat(100000)}${"]".repeat(100000)}}`,
+            "brackets and an escaped quote inside a string are not nesting",
+            `{"reason": "maintenance", "note": "a \\" then ${"[".repeat(cap * 2)}${"]".repeat(cap * 2)}"}`,
+            plain,
+            "  reason: maintenance",
+        ],
+        // The other direction: a string value that ends in an escaped
+        // backslash closes at its quote. A scan that stayed inside it would
+        // not count the nesting after it, and on an interpreter with stack to
+        // spare (CPython 3.14) the parser would then take the whole body.
+        [
+            "an escaped backslash before the closing quote, then nesting far past the cap",
+            `{"reason": "maintenance", "note": "tail \\\\", "pad": ${"[".repeat(100000)}${"]".repeat(100000)}}`,
             plain,
             null,
         ],
+        // A closing bracket with nothing open is malformed, and it comes
+        // first: the scan stops there and leaves it to the parser, which
+        // rejects the text without recursing into what follows.
+        ["a closing bracket with nothing open", '{"reason": "maintenance"}}', plain, null],
+        ["a closing bracket with nothing open, then nesting far past the cap", `]${nested(100000)}`, plain, null],
     ];
     for (const [label, body, expectedHead, expectedReason] of cases) {
         writeFileSync(sentinel, body);
