@@ -2,14 +2,14 @@
   "schema_version": 1,
   "release_base": {
     "kind": "tag",
-    "value": "v0.30.0"
+    "value": "v0.31.0"
   },
-  "evaluated_commit": "05baae5112c07cb9de1dbec1dfad60b2b7ad4d63",
-  "evaluated_tree": "f57bb92646da439abdc3e8eae9db2ae60a8d7427",
-  "manifest_parent_commit": "05baae5112c07cb9de1dbec1dfad60b2b7ad4d63",
+  "evaluated_commit": "5d04f1756035e55e37a7e00d1fb2362521c21fa8",
+  "evaluated_tree": "21a04e6a14ebd81ea351dcfcf90074e1131281aa",
+  "manifest_parent_commit": "5d04f1756035e55e37a7e00d1fb2362521c21fa8",
   "reconciliation": {
     "status": "release-prep",
-    "scope": "Manifest for v0.31.0 (fresh ceremony, classic N->R->M flow); supersedes the standing v0.30.0 manifest whose handshake pins (evaluated_commit/manifest_parent_commit 26a3f320, evaluated_tree 50688966, base v0.29.0) are stale for this release. Release arc: v0.30.0 (the prior tag; evaluator-derived release_base — the attested release_base.value field is refreshed to v0.30.0 and is advisory by design) through evaluated_commit (the release-prep evaluation point = the readiness-artifact commit R = 05baae5112c07cb9de1dbec1dfad60b2b7ad4d63; intended release v0.31.0). The v0.30.0..R arc carries 15 release-content commits (0 feat / 2 fix / 9 docs / 4 test; zero breaking — no !: subjects, no BREAKING CHANGE footers). Release class MINOR is operator-directed over the patch-class composition (readiness G2 green; G2 blocks only breaking-as-patch, which this arc is not; the divergence is disclosed in the note Summary and Watch-out 3 so the version number is not misread as a feature signal). Consumer coverage independently re-derived by the releaser: exactly two commits (f935c1d fix(commands) task-repair restage routing, 1f4d2c2 docs(core) three-route prose; both templates/core corpus, ship via update); zero Go/binary changes in the arc — fae7238 (release-tag.sh + root README.agent.md + local tests) is dogfood-local, not consumer-shipped. Ceremony chain: N (04eb852eea6096f4a536966799a8bd94759fc360, the v0.31.0 note commit — fresh case; TestMigrationNotes_Canonical PASS receipt -count=1 at e619326 bound to note blob d11548a1; release inject-errata clean no-op — zero staged errata cards; landed via committer after one fail-closed VERR-1 release resolved by a receipt-bearing re-delegation) and R (05baae51, the readiness artifact landed as the artifact-only child of N after the designed re-bind loop — harness-release-readiness re-invoked by the parent orchestrator against N; commit_sha=04eb852, G1-G5 all ready, single-path child of N; the re-bind run also re-confirmed note coverage ADEQUATE and G6 clear). Release-prep evaluator run against the v0.31.0 arc at the release-prep base: classification=clear, fired_total=0, missing_disposition=[] — no card fires on this arc. The 12 records below are the FULL current live transport-pool enumeration under .local/coordinator/tasks/ (all-sources provenance policy: every card the enumerator surfaces gets an explicit committed disposition regardless of provenance), each adjudicated non-release-relevant with a non-blocking disclose; zero override_required, zero blocker, zero errata-class cards.",
+    "scope": "Manifest for v0.32.0 (classic N->R->M flow, driven by a parent orchestrator with a readiness re-bind against the final note commit); supersedes the standing v0.31.0 manifest whose handshake pins (evaluated_commit/manifest_parent_commit 05baae5112c07cb9de1dbec1dfad60b2b7ad4d63, evaluated_tree f57bb92646da439abdc3e8eae9db2ae60a8d7427, base v0.30.0) are stale for this release. Release arc: v0.31.0 (the prior tag; evaluator-derived release_base - the attested release_base.value field is refreshed to v0.31.0 and is advisory by design) through evaluated_commit (the release-prep evaluation point = the readiness-artifact commit R; intended release v0.32.0). The arc carries 43 release-content commits (5 feat / 14 fix / 18 docs / 4 test / 2 chore; zero breaking - no '!:' subjects, no BREAKING CHANGE footers). One of the 14 fixes, 202f5ab, is the hosted-CI fix for the pause-new-work reader cap and is disclosed in the migration note. The ceremony's own commits are: three docs(corpus) note-only commits above the release-prep point 7bc0932 (8546a28, 86d8d55, 9167947), the note correction N' (9eb6c594c38b9c7b53d381cb4c77bcbc8a1aafca, docs(corpus), note-only, the direct parent of R = manifest_parent_commit), R (the readiness artifact, the artifact-only child of N') and M (this manifest, the manifest-only child of R). Release class MINOR matches the arc (feat-bearing: the fleet command, roster-compiler consumption, new refusals). F4-C release-diff-recurrence: with the untagged v0.32.0 note present, both the Go defer-liveness check (doctor) and the release-prep enumerator (--mode=release-prep --since v0.31.0) found six open draft cards whose path_touched target re-fired in the release diff without a disposition: defer-embed-corpus-pycache-managed-output, defer-embed-test-followups-examples-coverage, defer-evaluator-cli-strictness-followups, defer-plain-save-stored-working-lifecycle-projection, defer-research-orphan-activation-lockout and defer-s4-docs-and-diagnostics-residuals. They are disposed here by attested disclose records on the operator's instruction of 2026-12-04 ('Then do the defers'); the evidence for each is in the record's reason. Three of the seven new records are release-relevant (yes) because their subject is a behaviour or a known limit this release ships and the migration note discloses: the stored-working save guard, the research-orphan lockout that guard creates, and the plain managed write behind the destination preflight. The seventh new record, defer-apply-write-no-follow-toctou, did not fire and is recorded for pool completeness. With this manifest content in place the release-prep enumerator returns classification=clear and doctor's defer-liveness check passes. The 19 records below are the FULL current live transport-pool enumeration under .local/coordinator/tasks/ (all-sources provenance policy: every card in the pool gets an explicit committed disposition regardless of provenance): 12 standing records re-attested for this arc and 7 added; zero override_required, zero blocker, zero errata-class cards; no override is authorized for this release. The manifest content was prepared by the build agent and left uncommitted; the releaser recomputed only the three handshake fields and committed M.",
     "handshake_status": null,
     "zero_records_confirmed": false
   },
@@ -20,10 +20,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Re-derive the chunk-timeout-backstop opencode-internal premises on the next opencode version bump (citation-rot guard): the backstop's internal-version citations must be re-checked against the bumped engine before any claim that still holds.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator (--mode=release-prep --since v0.30.0) returned classification=clear with fired_total=0; the card surfaces in the fog/no-trigger advisory class (no opencode version bump occurred this arc). Non-release-relevant: the obligation rides the card's own version-bump trigger; the v0.31.0 arc (task-repair corpus fix + prose, release-gate test pins, checkpoint carriers) neither bumps opencode nor touches the backstop. Disclosed for operator visibility per the all-sources provenance policy. metadata_state=valid (record authored this ceremony from the live card pool).",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0 (standing record carried from the v0.31.0 manifest). Not fired: the card carries no path_touched predicate, so no release diff can fire it (the release-prep enumerator --mode=release-prep --since v0.31.0 reports fired_total=6, none for this card), and no commit in the arc is an opencode version bump or names the backstop (git log v0.31.0..HEAD --grep=backstop -i is empty). Non-release-relevant: the obligation rides the card's own version-bump trigger, and the v0.32.0 arc neither bumps opencode nor touches the backstop. Disclosed for operator visibility per the all-sources provenance policy. metadata_state=valid (card present and readable in the live pool).",
       "source_ref": ".local/coordinator/tasks/defer-008-chunk-timeout-backstop-citation-rot.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -32,10 +32,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Verifier follow-up: schedule the proposal paused-delete / blocked-writer permutation arms (the win combinations not yet exercised) into the state-registry verification matrix.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class — no path_touched target re-touched by this arc). Non-release-relevant: test-matrix scheduling obligation with no shipped-binary defect; nothing in this arc's task-repair corpus fix touches the proposal delete/lock surface. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card), and no commit in the arc touches internal/proposals (git log v0.31.0..HEAD -- internal/proposals is empty). Non-release-relevant: a test-matrix scheduling obligation for the JavaScript proposal store's delete/lock verification arms, with no shipped-binary defect; the migration note's Watch-out 11 discloses the pre-existing swap-in window on proposals.Append as a known limit, and this arc does not change that code. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-017-proposal-delete-wins-permutation.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -44,10 +44,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "M-a S2 pilot: exercise the interaction-reachability gate (doctor #14) against a genuine interaction-touching closeout from a frontend adopter — today's coverage is synthetic fixtures only.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (well-formed card; predicate not met this arc — no frontend-adopter interaction-touching closeout landed). Non-release-relevant: an S2 pilot-evidence obligation gated on external adopter material, not on this release's content; no interaction-touching change rides v0.31.0. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card's trigger:any(path_touched(...)) names two files under templates/overlays/frontend-ui-pilot/skills/interaction-reachability/ and no commit in the arc touches that directory (git log v0.31.0..HEAD on it is empty; the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant: an S2 pilot-evidence obligation gated on an external frontend adopter's interaction-touching closeout; no interaction-touching change rides v0.32.0. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-019-interaction-reachability-real-closeout-pilot.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -55,11 +55,59 @@
       "release_relevance": "no",
       "disposition": "disclose",
       "metadata_state": "valid",
-      "summary": "Verdict-receipt obligation (carried from the v0.30.0 manifest verbatim in substance): capture a verdict-level live-LLM receipt before ANY claim that the v0.27.0 auto-gate misfire class is resolved; no resolution claim is made by v0.31.0.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (well-formed card; the classifier-prompt path was not touched this arc). Non-release-relevant: the card's BLOCK upgrade condition (a resolution claim without a verdict-level receipt) is not met — this release makes NO misfire-resolved claim, and no auto-gate surface changed in the v0.31.0 arc. The live-receipt obligation remains OPEN and rides the next classifier change or the operator rebuild+host-restart trigger. Disclosed for operator visibility. metadata_state=valid.",
+      "summary": "Verdict-receipt obligation: capture a verdict-level live-LLM receipt before ANY claim that the v0.27.0 auto-gate misfire class is resolved; no resolution claim is made by v0.32.0.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card); no commit in the arc mentions the auto-gate or a misfire (git log v0.31.0..HEAD --grep=auto-gate --grep=misfire -i is empty) and no core template plugin or repo-config path changed. Non-release-relevant: the card's BLOCK upgrade condition (a resolution claim without a verdict-level receipt) is not met - v0.32.0 makes no misfire-resolved claim (the migration note does not mention the auto-gate) and changes no auto-gate surface. The live-receipt obligation remains OPEN and rides the next classifier change or the operator rebuild+host-restart trigger. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-021-auto-gate-verdict-level-live-receipt.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-apply-write-no-follow-toctou",
+      "release_relevance": "yes",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Close the destination-preflight TOCTOU window: make the apply's write onto a managed path (and the lineage record) a no-follow, create-new write so an entry swapped in after the preflight cannot be written through.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc; this card is the one member of the live pool the v0.31.0 manifest did not enumerate and is recorded for pool completeness under the all-sources provenance policy. Trigger did not fire: path_touched(internal/substrate/apply.go), and no commit in the arc touches that file (git log v0.31.0..HEAD -- internal/substrate/apply.go is empty; the release-prep enumerator reports fired_total=6, none for this card). Release-relevant and disclosed: v0.32.0 ships update/install with the destination-preflight refusals of the arc (the migration note's refusals row cites f9d1686 and 5727db1) while the managed write itself is still a plain write - the swap-after-preflight race. The migration note states that limit with its TOCTOU qualifier (templates/migrations/v0.32.0.md, Watch-out 11, the bullet naming internal/substrate/apply.go), which satisfies the card's always_before condition on release notes. The deferred redesign (a no-follow, create-new write) needs the portability and semantics decisions the card names and is not landed. Disposition disclose, not block: the limit is documented and the release claims nothing stronger. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-apply-write-no-follow-toctou.json",
+      "studied_at": "2026-12-02T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-embed-corpus-pycache-managed-output",
+      "release_relevance": "no",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Decide how the embedded corpus excludes ignored working-tree caches (__pycache__) so a binary built from a dirty checkout cannot ship them as managed output.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc. Trigger fired on corpus.go (7515084, a pack-comment correction - the arc's only change to that file; the release-prep enumerator reports fired_targets [corpus.go]). Release-binary exposure was examined at 202f5ab and found absent: release binaries are built only by the tag-triggered workflow .github/workflows/release.yml (a fresh actions/checkout, setup-go, a node-only manifest-evaluator step, then GoReleaser whose only before-hook is 'go mod tidy'), so no step runs Python inside the checkout before the build and nothing imports an embedded .py as a module; no *.pyc or __pycache__ path is tracked (git ls-files is empty) and the checkout carries none under templates/. The hazard the card names is therefore confined to binaries built from a dirty local checkout: corpus.go:36 embeds 'all:templates/core', whose all: prefix also sweeps underscore-prefixed ignored caches (corpus_test.go:404-412). It is bounded at verification time by the shipped guard cdf9422 (TestEmbeddedCorpus_NoIgnoredArtifacts over CoreFS, OverlaysFS, InstallFS, OverlaySkeletonFS, DocsFS, SysPromptsFS and MigrationsFS; corpus_test.go:423-435), which the migration note discloses in its Non-consumer changes ('No production filtering and no build refusal'). Non-release-relevant to the release artifacts; the open design question (embed enumeration versus a pre-build guard) stays deferred on the card's own always_before condition, which this release does not meet. Disclosed for operator visibility. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-embed-corpus-pycache-managed-output.json",
+      "studied_at": "2026-11-26T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-embed-test-followups-examples-coverage",
+      "release_relevance": "no",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Embedded-corpus hygiene test follow-ups: cover ExamplesFS (exact-location _pack-skeleton allowance) and settle the five low advisory notes from the cdf9422 review; one solution brief after the next release.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc. Trigger fired (the release-prep enumerator reports fired_targets [corpus.go, corpus_test.go]: cdf9422 added the hygiene test and 7515084 touched corpus.go). Non-release-relevant: test-coverage and review-follow-up debt on an embed-only tree - ExamplesFS (templates/examples) is never rendered into an adopter repo (corpus.go:95-110), so the uncovered ExamplesFS hole and the five low advisory notes change nothing a consumer receives. The shipped guard itself is disclosed in the migration note's Non-consumer changes; the ExamplesFS exclusion is not named there (non-consumer). The card is deliberately sequenced 'after the next release' by the operator's decision of 2026-11-29 (one solution brief first); that timing arrives with this release and the brief is still owed. Disclosed for operator visibility. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-embed-test-followups-examples-coverage.json",
+      "studied_at": "2026-11-29T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-evaluator-cli-strictness-followups",
+      "release_relevance": "no",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Harden the remaining evaluator CLI surfaces: the permissive argument parser in check-s2-holds.mjs, and the release-mode --tasks ignore missing from check-defer-triggers --help.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc. Trigger fired on scripts/release-tag.sh (89cb999; the release-prep enumerator reports fired_targets [scripts/release-tag.sh]); the card's other trigger path, templates/core/.opencode/scripts/check-s2-holds.mjs, is untouched in the arc. Non-release-relevant: hardening debt on release and evaluator tooling. The permissive parser in check-s2-holds.mjs affects only the advisory S2-hold cross-check (a mistaken invocation is evaluated against an unintended commit); the missing --help line is documentation; the wrapper's historical-M anchor check loses a usage-error diagnostic but stays fail-closed, and this release does not exercise the historical-M flow (classic N->R->M). The arc already made check-defer-triggers itself strict (6c73bc4, disclosed as the migration note's Watch-out 7). The remaining gaps are not named in the migration note; they are non-consumer tooling. Disclosed for operator visibility. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-evaluator-cli-strictness-followups.json",
+      "studied_at": "2026-11-26T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -68,10 +116,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Port the harness plugin surface to opencode v2 (plugins + custom tools) when v2 adoption is scheduled.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class — v2 adoption is not scheduled and no plugin-surface port landed). Non-release-relevant: future scheduled-work card; the v0.31.0 arc touches no plugin-surface code. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant: a future scheduled-work card; v2 adoption is not scheduled, no v2 plugin port landed, and the arc's plugin changes are confined to the opt-in session-progress-pilot overlay pack (4849067). Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-opencode-v2-plugin-port.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -80,10 +128,22 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "PARK-FUTURE-WATCH: on the next opencode version bump, re-derive the permission.ask-unreachability premise (the reserve hook deleted by 0a72a57 — verify it has not been reintroduced).",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class — no opencode version bump occurred this arc). Non-release-relevant: watch obligation whose trigger is an opencode bump, not a harness release; v0.31.0 changes no permission-surface code. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant: a watch obligation whose trigger is an opencode version bump; no commit in the arc is one, and none touches internal/permission or internal/permconfig (git log v0.31.0..HEAD on both is empty). Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-permission-ask-reintroduction-watch.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-plain-save-stored-working-lifecycle-projection",
+      "release_relevance": "yes",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Decide whether the plain save path must refuse (or explicitly stamp) re-persisting the read-path projection of a claim-less stored-working card, and assert the normalisation-driven task_updated variant.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc. Trigger fired (the release-prep enumerator reports fired_targets [templates/core/.opencode/scripts/state-lib.js, tests/scripts/task-repair-deadlock-restage.test.js]: 9acf9be, cd605a4, 7bc0932). Release-relevant and disclosed: the card's subject is behaviour v0.32.0 ships. cd605a4 (trailer Task-Card: this card) landed the stored-status guard that refuses stored working -> ready at the save chokepoint for plain save, metadata update, the ready writer, research-contract repair and the recurrence merge. 7bc0932 (same trailer) landed every item the card's next_action still lists as remaining: the claimed-working + explicit-ready arm with the claim-agnostic refusal message, and the shipped verifier plain-save arm (verify-task-registry.js). The README writer-list phrase 'and the recurrence merge' landed in f9d1686 (README.agent.md:2340). The card's own landing record (owner_notes[14], 2026-12-04) states this; its next_action text was last updated 2026-11-29 and is stale. Dispatcher-test arms naming task_taken_over and recurrence_merged exist and task_reclaimed is asserted never reached (tests/scripts/task-repair-deadlock-restage.test.js:3011, 3324, 3448-3451), and the task_repaired history fix is 9acf9be. The migration note discloses the behaviour in its What-changed row and Watch-out 8. The card stays draft because completion and retirement are review-side actions not performed in this run; no code work is known to remain. Disclosed, not blocked. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-plain-save-stored-working-lifecycle-projection.json",
+      "studied_at": "2026-11-25T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -92,10 +152,34 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "release-tag historical-M: a revision-bound production-observation receipt is owed before any result:proven / production-complete claim about the historical-M flow.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class). Non-release-relevant: a claims-obligation (receipt-before-claim) on the historical-M flow, which v0.31.0 does NOT exercise — this ceremony is the CLASSIC flow (HEAD == M at tag time; no post-ceremony commits), and no result:proven claim about historical-M rides this release. The arc's release-tag.sh touch (fae7238, FAIL-preserving capture) is additive hardening of the classic-path G0 arms and makes no historical-M claim. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant: a claims-obligation (receipt-before-claim) on the historical-M flow, which v0.32.0 does not exercise - this ceremony is the CLASSIC flow (HEAD == M at tag time; no post-ceremony commits) - and no result:proven claim about historical-M rides this release. The arc's scripts/release-tag.sh change (89cb999, G0 runs the JS suite) is additive hardening of the classic path and makes no historical-M claim. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-release-tag-production-observation-receipt.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-research-orphan-activation-lockout",
+      "release_relevance": "yes",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Research-orphan lockout: the activation diagnostic recommends /task-repair, which the stored-working guard now refuses, and no operator-recovery route is defined.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc. Trigger fired (the release-prep enumerator reports fired_targets [templates/core/.opencode/scripts/state-lib.js]: cd605a4, 9acf9be, 7bc0932). Release-relevant and disclosed: the lockout is a direct consequence of the stored-status guard v0.32.0 ships (cd605a4). For a research card stored working with no recoverable claim whose research contract is incomplete, /resume-task still refuses with the diagnostic 'Use /task-repair <id> before resuming execution' (coordinationTaskRecommendation returns that command before it looks at the card's status), and the stored-working guard refuses that repair too, so no operator-recovery route is defined. The migration note's Watch-out 8 names this gap as known and deferred: the note correction N' (9eb6c59) added that sentence, where at 9167947 the note gave /resume-task as the recovery without naming the research-orphan case. The card's second shape (an orphan with a missing or stale f3_design_readiness envelope refused by /resume-task as well) is advisory, not reproduced in a test, and is not stated in the note. Disposition disclose, not block: no recovery route is claimed for that shape and the fix needs the one solution brief the card names. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-research-orphan-activation-lockout.json",
+      "studied_at": "2026-11-29T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
+      "override": null
+    },
+    {
+      "defer_id": "defer-s4-docs-and-diagnostics-residuals",
+      "release_relevance": "no",
+      "disposition": "disclose",
+      "metadata_state": "valid",
+      "summary": "Close the S4 residuals: unconditional GitHub mirror in coordination.md, residual exec python spellings, committed pins for the new wording, stale scan-surface comments, doctor's hard-coded reports root, and three wording-precision gaps.",
+      "reason": "New record 2026-12-04 for the v0.32.0 arc. Trigger fired (the release-prep enumerator reports fired_targets [internal/cli/doctor_behavioral_closure.go, templates/core/docs/coordination/README.md]: 326349a, the commit the residuals came from). Non-release-relevant: documentation-precision and diagnostics debt - a mirror wording without its qualifier, two 'exec python' spellings, missing committed pins, stale scan-surface comments, doctor's hard-coded reports root and three wording gaps - with no shipped-behaviour defect. The residuals themselves are not named in the migration note (non-consumer). Triage by the card's resolve-first intake bar is still owed; Item 5 waits on the coordinator_dir decision. Disclosed for operator visibility. metadata_state=valid.",
+      "source_ref": ".local/coordinator/tasks/defer-s4-docs-and-diagnostics-residuals.json",
+      "studied_at": "2026-11-27T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -104,10 +188,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "session-progress-pilot: live-runtime receipts are required before Phase 2 / default-in.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class — no session-progress surface changed this arc). Non-release-relevant: pilot-evidence obligation; the v0.31.0 arc touches no session-progress code and the pilot's default-off posture is unchanged. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant: a pilot-evidence obligation. v0.32.0 does change the opt-in session-progress-pilot overlay pack (4849067, judge failures log HTTP status and class; d915c0f test), but the pilot's ledger decision is unchanged in the arc (its only bootstrap-ledger change, b9c23b0, adds two reviewer-roster entries), no Phase 2 or default-in rides this release, and no live-receipt claim is made. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-session-progress-live-receipts.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -116,10 +200,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Widen degraded-card repair with DoR-field fills (files_in_scope / success_criteria / validation_plan) under stored-status authorization.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class). Non-release-relevant with a v0.31.0 adjacency noted honestly: this arc's task-repair changes (f935c1d restage routing, 1f4d2c2 prose) touch the SAME command surface the widening would extend, but the widening itself (degraded-card DoR-field fills) is NOT implemented by this arc — f935c1d only fixes the restage invocation routing, and the card's widening obligation remains OPEN on its own trigger. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant, with an adjacency noted honestly: the arc's coordination changes (9acf9be task_repaired history, cd605a4 and 7bc0932 stored-working guard) touch the same command surface the widening would extend, but the widening itself (DoR-field fills for degraded cards under stored-status authorization) is not implemented by the arc and remains open on its own trigger. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-taskcard-repair-dor-fill-widening.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -128,10 +212,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Uniform 10000 steps backstop: only-fence claim guard + post-detector retune (the backstop must not be described as more than a fence).",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class — no backstop or steps-budget code changed this arc). Non-release-relevant: claims-discipline and retune obligation; v0.31.0 ships no backstop change and makes no only-fence-adjacent claim. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card); no commit in the arc mentions the backstop (git log v0.31.0..HEAD --grep=backstop -i is empty). Non-release-relevant: a claims-discipline and retune obligation; v0.32.0 ships no backstop change and makes no only-fence-adjacent claim. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-uniform-backstop-only-fence-claim-guard.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -140,10 +224,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Feature candidate (security-sensitive): a scoped project-declared engine-allow seam — allowing projects to declare narrowly-scoped engine allowances.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (well-formed card; predicate not met — no engine-allow seam work landed). Non-release-relevant: an unstarted feature candidate, not an obligation or defect; v0.31.0 ships no permission-engine change. Disclosed for operator visibility per the all-sources provenance policy (this is a non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card's trigger:any(path_touched(...)) names templates/core/.opencode/plugins/shell-guard-core.js and internal/permconfig/dead_grant_lint.go, and no commit in the arc touches either (git log v0.31.0..HEAD on both paths is empty; the release-prep enumerator reports fired_total=6, none for this card). Non-release-relevant: an unstarted feature candidate, not an obligation or defect; v0.32.0 ships no permission-engine change (internal/permission and internal/permconfig are untouched in the arc). Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/scoped-project-engine-allow-seam.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     },
     {
@@ -152,10 +236,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Pin the H compaction contract onto native-engine's compaction wire (P5+): encode the harness's compaction-summary discipline as a contract against the native engine's compaction callback surface.",
-      "reason": "Trigger did not fire on the v0.30.0..R arc: the release-prep enumerator returned classification=clear with fired_total=0 (card in the fog/no-trigger advisory class — no compaction-wire work landed this arc). Non-release-relevant: a P5+ roadmap task; v0.31.0 touches no compaction surface. Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
+      "reason": "Re-attested 2026-12-04 for the v0.31.0..R arc of v0.32.0. Not fired: the card carries no path_touched predicate (the release-prep enumerator reports fired_total=6, none for this card), and no commit in the arc mentions compaction (git log v0.31.0..HEAD --grep=compaction -i is empty). Non-release-relevant: a P5+ roadmap task; v0.32.0 touches no compaction surface. Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/task-2026-10-18t11-11-45-pin-the-h-compaction-contract-onto-native-engine-s-compaction-wire-p5.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-11-23T00:00:00Z",
+      "reviewed_at": "2026-12-04T00:00:00Z",
       "override": null
     }
   ]
