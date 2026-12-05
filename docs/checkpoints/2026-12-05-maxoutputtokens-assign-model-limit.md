@@ -3,6 +3,9 @@
 One bounded implementation slice (`build`). Uncommitted at HEAD `4f60a4e` when
 written; the commit goes through `/commit-review` → `committer`.
 
+> **Update (2026-12-05, later):** the live-path receipt this checkpoint says is
+> still owed is recorded in `docs/checkpoints/2026-12-05-maxoutputtokens-docker-live-check.md`.
+
 Operator decision, verbatim: "min(131072, config value if exists)".
 
 ## Finding
@@ -67,7 +70,7 @@ the seam bookkeeping `.vh-agent-harness/lineage.yml` and
 | Claim | Verifying command/output | Verified |
 |-------|--------------------------|----------|
 | Core seeds 32k before plugins | Read of `refs/opencode/.../provider/transform.ts:18,1395-1397` and `session/llm/request.ts:129` | yes |
-| Old plugin left a 32k seed alone (RED, intended reason) | `vh-agent-harness exec node --test tests/scripts/maxoutputtokens-plugin.test.js` before the fix → 3 failed: `32000 !== 131072`, `32000 !== 64000`, `32000 !== 131072` | yes |
+| Old plugin left a 32k seed alone (RED, intended reason) | `vh-agent-harness exec node --test tests/scripts/maxoutputtokens-plugin.test.js` before the fix → 3 failed: `32000 !== 131072`, `32000 !== 64000`, `32000 !== 131072` (the test file had 3 tests at that point and grew to 21 afterwards; the final 21-test file fails at import — not 3 failing tests — against the `4f60a4e` plugin, because that module lacks the named exports `resolveMaxOutputTokens` / `createChatParamsHook`) | yes |
 | Hook assigns the target (GREEN) | same command (targeted) → 21 / 21 pass | yes |
 | The tests can fail (mutation check) | two in-place mutations, each exactly reverted → 5 and 3 failures, all in the intended groups | yes |
 | Rendered copies match the template | `vh-agent-harness exec make update` → `seam reconciled 216 file(s)`, 1 managed-overwrite | yes |
