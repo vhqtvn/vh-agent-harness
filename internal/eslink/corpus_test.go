@@ -579,7 +579,27 @@ func corpusDigest(tree map[string][]byte) string {
 // (61/46/15, 49/0/5, 14/3/32, classes 5/3/15, ledger 49). Mirrored into the
 // rendered twin by the required make update. Same discipline: re-derived
 // before re-pinning, not a re-pin-to-absorb.
-const pinnedCorpusDigest = "c414dc963962e6f688d6e9f4566c40f98920dae50d97af7d5dcbbb9743b63841"
+//
+// Re-derived again 2026-12-05 (twenty-second move; content-only) for the
+// maxoutputtokens assign-model-limit slice: the chat.params plugin at
+// templates/core/.opencode/plugins/maxoutputtokens.js stopped being
+// ceiling-only (`current > cap → cap`, 65536) and now ASSIGNS, for a model
+// its rule table matches, min(rule default 131072, model.limit.output,
+// OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX). It gained two named exports
+// (resolveMaxOutputTokens, createChatParamsHook) and two module-private
+// helpers, all built from constructs already FIT in this module — no update
+// operator, no new grammar variant. Nothing else in the corpus imports the
+// module: no new imports, edges, specifiers, or import spans, and the 49-row
+// reference ledger matches unchanged. Counters and the hub's 74-export
+// surface re-derived IDENTICAL against the new bytes before this pin landed
+// (every non-pin gate green, gate 4b's raw/rendered 61/46/15, 49/0/5,
+// 14/3/32 included — only this digest check red). The module header's knob
+// paragraph was tightened later in the same slice (comment-only); re-derived
+// a second time with the same result — every non-pin gate green, only this
+// digest check red — before this final pin. Mirrored into the rendered
+// twin by the required make update. Same discipline: re-derived before
+// re-pinning, not a re-pin-to-absorb.
+const pinnedCorpusDigest = "0c7cae03b5c3501a81377fe2a40c30cf2f2233e8082c78c0682741a883a3b179"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

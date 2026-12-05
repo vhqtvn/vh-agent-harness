@@ -129,6 +129,15 @@ Example (domain-free — substitute your provider id):
 - The `maxoutputtokens.js` plugin already lists `chunkTimeout` as defense layer
   #1 ("provider.options.timeout + chunkTimeout — kills stuck streams"). See
   `.opencode/plugins/maxoutputtokens.js`.
+- Defense layer #2 in that plugin (`maxOutputTokens`, via `chat.params`) is a
+  looser bound than its name suggests. OpenCode core seeds `maxOutputTokens`
+  to `min(model.limit.output, 32_000)` before plugins run; for a model matched
+  by the plugin's rule table the plugin assigns the model-declared output
+  limit instead (up to the rule's default cap, and lowered further by
+  `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` when that is a positive integer).
+  A larger cap means a runaway or looping generation runs longer before it
+  stops, so the `chunkTimeout` settings above remain the defense that bounds
+  a stall.
 - The full disposition (observed failure class, root cause with citations, the
   TTFT + unbounded-retry analysis, and the parked backstop items) lives at
   `docs/checkpoints/2026-07-25-stall-disposition-config-first.md`.
