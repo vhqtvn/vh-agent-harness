@@ -190,9 +190,7 @@ func runReleaseTagManifest(t *testing.T, wrapper, msgFile, version string, extra
 	args = append(args, extraArgs...)
 	cmd := exec.Command("bash", args...)
 	cmd.Dir = filepath.Dir(filepath.Dir(wrapper)) // <scratch>
-	cmd.Env = append(os.Environ(),
-		"RELEASE_TAG_MESSAGE_FILE="+msgFile,
-	)
+	cmd.Env = releaseTagWrapperEnv("RELEASE_TAG_MESSAGE_FILE=" + msgFile)
 	var outb, errb strings.Builder
 	cmd.Stdout = &outb
 	cmd.Stderr = &errb
@@ -260,6 +258,52 @@ func TestReleaseTag_Manifest_NoDiscloseRecord_Allows(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "defer-seed") {
 		t.Errorf("stderr must include disclosure print before tag; got:\n%s", stderr)
+	}
+}
+
+// TestReleaseTag_Manifest_InheritedPushOptInDoesNotSteerFixture pins the
+// test-hermeticity half of the G0-hermeticity fix: a fixture wrapper run must
+// not inherit RELEASE_TAG_PUSH from the test process environment.
+//
+// The documented combined release form exports RELEASE_TAG_PUSH=1, and the
+// wrapper's tag-time G0 runs this very suite. Before the fix every fixture
+// inherited the opt-in, took the push branch against a scratch repo that has
+// no `origin`, and failed — so the combined form refused at its own G0. The
+// scratch repo here has no `origin` either: an inherited opt-in would fail
+// the run with "git push failed". The wrapper half (the G0 legs themselves)
+// is pinned by tests/scripts/release-tag-g0-capture.test.js.
+func TestReleaseTag_Manifest_InheritedPushOptInDoesNotSteerFixture(t *testing.T) {
+	spec := manifestSpec{
+		ReleaseBaseKind:     "tag",
+		ReleaseBaseValue:    "v0.1.0",
+		ReconciliationScope: "release arc from v0.1.0 through evaluated_commit",
+		Records:             []manifestRecordSpec{seededNoDiscloseInvalid("defer-seed")},
+	}
+	scratch, wrapper, _, _, _ := setupReleaseTagManifestRepo(t, spec)
+	// Phase C: insert a valid readiness artifact so the readiness gate passes.
+	insertReadinessArtifactCommit(t, scratch, spec, readinessArtifactSpec{})
+	msgFile := filepath.Join(t.TempDir(), "msg.txt")
+	if err := os.WriteFile(msgFile, []byte("release v0.2.0\n\n-test\n"), 0o644); err != nil {
+		t.Fatalf("write msg: %v", err)
+	}
+	// The operator shell of the documented combined form, as seen by go test.
+	t.Setenv("RELEASE_TAG_PUSH", "1")
+	exitCode, result, _, stderr, _ := runReleaseTagManifest(t, wrapper, msgFile, "v0.2.0", nil)
+	if exitCode != 0 {
+		errText := "<nil>"
+		if result.Error != nil {
+			errText = *result.Error
+		}
+		t.Fatalf("an inherited RELEASE_TAG_PUSH must not steer the fixture; want exit 0, got %d\nerror: %s\nstderr:\n%s", exitCode, errText, stderr)
+	}
+	if !result.OK {
+		t.Errorf("expected ok=true; got false (error=%v)", result.Error)
+	}
+	if result.Pushed {
+		t.Errorf("pushed must be false: the fixture never asked the wrapper to push")
+	}
+	if !tagExists(t, scratch, "v0.2.0") {
+		t.Errorf("tag v0.2.0 must exist")
 	}
 }
 
@@ -547,7 +591,9 @@ func TestReleaseTag_Manifest_RefusalsOccurBeforeTagMutation(t *testing.T) {
 			// .opencode/scripts/... and .vh-agent-harness/... relative to root.
 			cmd := exec.Command("bash", append([]string{wrapper, tc.version}, tc.extraArgs...)...)
 			cmd.Dir = filepath.Dir(filepath.Dir(wrapper))
-			cmd.Env = append(os.Environ(),
+			// The push opt-in is supplied EXPLICITLY (never inherited): fixture
+			// environments come from releaseTagWrapperEnv, which strips it.
+			cmd.Env = releaseTagWrapperEnv(
 				"RELEASE_TAG_MESSAGE_FILE="+msgFile,
 				"RELEASE_TAG_PUSH=1",
 			)
@@ -589,9 +635,7 @@ func TestReleaseTag_Manifest_MissingManifestRefusesAfterActivation(t *testing.T)
 	scratch, wrapper, _, msgFile := setupReleaseTagRepo(t)
 	cmd := exec.Command("bash", wrapper, "v0.2.0")
 	cmd.Dir = filepath.Dir(filepath.Dir(wrapper))
-	cmd.Env = append(os.Environ(),
-		"RELEASE_TAG_MESSAGE_FILE="+msgFile,
-	)
+	cmd.Env = releaseTagWrapperEnv("RELEASE_TAG_MESSAGE_FILE=" + msgFile)
 	out, err := cmd.CombinedOutput()
 	exitCode := 0
 	if err != nil {
@@ -1552,9 +1596,7 @@ func TestReleaseTag_G0c_DoctorUnhealthyRefuses(t *testing.T) {
 	}
 	cmd := exec.Command("bash", wrapper, "v0.2.0")
 	cmd.Dir = filepath.Dir(filepath.Dir(wrapper)) // <scratch>
-	cmd.Env = append(os.Environ(),
-		"RELEASE_TAG_MESSAGE_FILE="+msgFile,
-	)
+	cmd.Env = releaseTagWrapperEnv("RELEASE_TAG_MESSAGE_FILE=" + msgFile)
 	var outb, errb strings.Builder
 	cmd.Stdout = &outb
 	cmd.Stderr = &errb

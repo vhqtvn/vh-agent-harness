@@ -268,6 +268,43 @@ func setupReleaseTagRepo(t *testing.T) (scratch, wrapper, tasksDir, msgFile stri
 	return scratch, wrapper, tasksDir, msgFile
 }
 
+// releaseTagWrapperEnv returns the environment for a fixture wrapper run: the
+// test process environment minus the wrapper's two control variables
+// (RELEASE_TAG_PUSH and RELEASE_TAG_MESSAGE_FILE), plus the extra entries
+// ("KEY=VALUE"; a later entry for the same key wins).
+//
+// Every helper in the release-tag suites that spawns scripts/release-tag.sh
+// builds cmd.Env through this function. A fixture run is a hermetic black-box
+// run against a scratch repo, so it must not inherit the operator's inputs to
+// the real wrapper:
+//
+//   - RELEASE_TAG_PUSH=1 — the documented combined release form sets it, and
+//     the wrapper's tag-time G0 runs this very suite. Inherited, it drives each
+//     fixture into the wrapper's push branch, where the scratch repo has no
+//     `origin`, and fails every allow-path test (the wrapper then refuses at
+//     its own G0). A test that wants the push branch supplies the variable
+//     explicitly through extra.
+//   - RELEASE_TAG_MESSAGE_FILE — the create flow reads it. Inherited, it
+//     steers the fixtures that must run WITHOUT it: the push-only suites and
+//     the default-flow refusal test that pins "no message file => refuse".
+//     A create-flow fixture supplies its own message file through extra.
+//
+// The wrapper-side half of the same fix (the G0 legs that execute repository
+// code see neither variable) is pinned by
+// tests/scripts/release-tag-g0-capture.test.js.
+func releaseTagWrapperEnv(extra ...string) []string {
+	base := os.Environ()
+	out := make([]string, 0, len(base)+len(extra))
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "RELEASE_TAG_PUSH=") ||
+			strings.HasPrefix(kv, "RELEASE_TAG_MESSAGE_FILE=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, extra...)
+}
+
 // tagExists checks whether the given tag exists in the scratch repo.
 func tagExists(t *testing.T, scratch, tag string) bool {
 	t.Helper()

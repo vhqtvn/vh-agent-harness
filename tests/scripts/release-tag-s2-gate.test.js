@@ -183,11 +183,22 @@ function setupCeremony(s2) {
     return { root, repo, msgFile };
 }
 
+// A fixture run never INHERITS the wrapper's opt-in push variable
+// (RELEASE_TAG_PUSH): an inherited "1" — the documented combined release form
+// exports it, and the wrapper's G0 JS leg runs this very suite — would drive
+// every allow-path arm into the wrapper's push branch, where the scratch repo
+// has no `origin`, and fail the arm. Same rule as release-tag-g0-capture.test.js.
+function fixtureBaseEnv() {
+    const env = { ...process.env };
+    delete env.RELEASE_TAG_PUSH;
+    return env;
+}
+
 function runReleaseTag(repo, msgFile) {
     const r = spawnSync("bash", [RELEASE_TAG, "v0.1.0"], {
         cwd: repo,
         env: {
-            ...process.env,
+            ...fixtureBaseEnv(),
             RELEASE_TAG_MESSAGE_FILE: msgFile,
             GIT_CONFIG_GLOBAL: "/dev/null",
             GIT_CONFIG_NOSYSTEM: "1",

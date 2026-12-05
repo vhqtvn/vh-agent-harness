@@ -4016,7 +4016,10 @@ suite: both refuse with `release-readiness-gate: G0 make test-js failed`
 suite's own verdict is the gate's verdict: the wrapper unsets
 `NODE_TEST_CONTEXT` for that leg, because a `node --test` runner marks its
 process tree and a nested runner that inherits the mark skips every file and
-exits 0.
+exits 0. The `go test ./...` and `make test-js` legs also run without the
+wrapper's own control variables (`RELEASE_TAG_PUSH`,
+`RELEASE_TAG_MESSAGE_FILE`), because both suites' wrapper fixtures re-invoke
+this wrapper (see "Wrapper flags").
 
 **Eligible historical M — agent-only, no git recovery.** When a concurrent
 commit (an operator chore, a post-ceremony fixup) lands on first-parent AFTER
@@ -4210,7 +4213,18 @@ vh-agent-harness exec bash -c 'RELEASE_TAG_MESSAGE_FILE=tmp/release-tag-msg-<ver
 
 - **`RELEASE_TAG_MESSAGE_FILE=<path>`** (env) — annotated-tag message file
   (required for the create flow; not required for `--push-only`).
-- **`RELEASE_TAG_PUSH=1`** (env, optional) — push the tag after creating it.
+- **`RELEASE_TAG_PUSH=1`** (env, optional) — push the tag to `origin` after
+  creating it (the combined create-and-push form: one invocation runs the
+  full ceremony, cuts the tag, then pushes). The wrapper's own push decision
+  reads this variable; the G0 legs that execute repository code
+  (`go test ./...`, `make test-js`) do not. Both legs run with
+  `RELEASE_TAG_PUSH` and `RELEASE_TAG_MESSAGE_FILE` unset, because the
+  wrapper-test fixtures re-invoke this wrapper and an inherited opt-in would
+  drive them into the push branch. The combined form is therefore supported;
+  it is pinned end-to-end against a fixture remote by the "G0 is hermetic"
+  arms of `tests/scripts/release-tag-g0-capture.test.js` (classic and
+  historical flow). The two-step form (create-only, then `--push-only`)
+  remains valid.
 - **`--push-only`** (positional flag, optional) — push an already-cut local
   tag to origin through the sanctioned wrapper, removing the need for agents
   to fall back to raw `git push` (forbidden by the `git-mutation-bypass`

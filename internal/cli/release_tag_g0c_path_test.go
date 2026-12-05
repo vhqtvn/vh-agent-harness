@@ -65,11 +65,13 @@ func writeDecoyStaleBinary(t *testing.T, dir string) string {
 	return decoy
 }
 
-// envWithPATHFirst builds a cmd.Env slice identical to os.Environ() except PATH
-// is replaced with `first` prepended, so the decoy dir WINS PATH resolution.
+// envWithPATHFirst builds a cmd.Env slice identical to releaseTagWrapperEnv()
+// (the fixture-run environment: os.Environ() minus the wrapper's two control
+// variables) except PATH is replaced with `first` prepended, so the decoy dir
+// WINS PATH resolution.
 func envWithPATHFirst(t *testing.T, first string) []string {
 	t.Helper()
-	base := os.Environ()
+	base := releaseTagWrapperEnv()
 	out := make([]string, 0, len(base)+1)
 	for _, kv := range base {
 		if strings.HasPrefix(kv, "PATH=") {

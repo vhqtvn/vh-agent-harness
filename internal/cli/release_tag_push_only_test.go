@@ -13,9 +13,9 @@ package cli
 // These tests reuse the shared setupReleaseTagRepo helper (no manifest
 // required — push-only bypasses the DEFER gate entirely) and add a local
 // bare repo as the "origin" remote to avoid touching any real remote.
-// The push-only path does not require RELEASE_TAG_MESSAGE_FILE; the
-// runner below intentionally omits it to prove the create-flow-only
-// validation is skipped.
+// The push-only path does not require RELEASE_TAG_MESSAGE_FILE; the runner
+// below intentionally omits it (and strips any inherited copy) to prove the
+// create-flow-only validation is skipped.
 
 import (
 	"encoding/json"
@@ -62,14 +62,18 @@ func remoteTagList(t *testing.T, remote string) []string {
 
 // runPushOnly invokes the wrapper with --push-only from the scratch repo
 // root (the wrapper references .opencode/scripts/... and
-// .vh-agent-harness/... by relative path). RELEASE_TAG_MESSAGE_FILE is
-// intentionally NOT set — push-only does not create a tag.
+// .vh-agent-harness/... by relative path). The fixture environment is built
+// through releaseTagWrapperEnv: neither of the wrapper's control variables is
+// set. RELEASE_TAG_MESSAGE_FILE is intentionally absent (an inherited copy is
+// stripped) — push-only does not create a tag — and an inherited
+// RELEASE_TAG_PUSH must not steer the fixture.
 func runPushOnly(t *testing.T, wrapper, version string, extraArgs []string) (int, releaseTagManifestResult, string, string) {
 	t.Helper()
 	args := []string{wrapper, version, "--push-only"}
 	args = append(args, extraArgs...)
 	cmd := exec.Command("bash", args...)
 	cmd.Dir = filepath.Dir(filepath.Dir(wrapper)) // <scratch>
+	cmd.Env = releaseTagWrapperEnv()
 	var outb, errb strings.Builder
 	cmd.Stdout = &outb
 	cmd.Stderr = &errb
@@ -329,17 +333,16 @@ func TestReleaseTag_PushOnly_RefusesCombinedWithOverride(t *testing.T) {
 // DEFAULT FLOW UNCHANGED — --push-only is opt-in only
 // =============================================================================
 
-// TestReleaseTag_PushOnly_DefaultFlowStillRequiresMessageFile — a sanity
-// guard that the default flow (no --push-only) still refuses when
-// RELEASE_TAG_MESSAGE_FILE is missing. This pins backward compatibility:
-// adding --push-only did not relax the create-flow validation.
-func TestReleaseTag_PushOnly_DefaultFlowStillRequiresMessageFile(t *testing.T) {
-	scratch, wrapper, _, _ := setupReleaseTagRepo(t)
-	remote := addBareRemote(t, scratch)
+// runDefaultFlowExpectingMessageFileRefusal runs the default flow (no
+// --push-only) in the scratch repo and asserts the create-flow validation
+// still refuses without RELEASE_TAG_MESSAGE_FILE: non-zero exit, ok=false,
+// the error names the variable, and no tag locally or at the bare remote.
+func runDefaultFlowExpectingMessageFileRefusal(t *testing.T, scratch, wrapper, remote string) {
+	t.Helper()
 
-	// Default flow, NO RELEASE_TAG_MESSAGE_FILE, NO --push-only.
 	cmd := exec.Command("bash", wrapper, "v0.2.0")
 	cmd.Dir = filepath.Dir(filepath.Dir(wrapper))
+	cmd.Env = releaseTagWrapperEnv()
 	out, err := cmd.CombinedOutput()
 	exitCode := 0
 	if err != nil {
@@ -369,6 +372,37 @@ func TestReleaseTag_PushOnly_DefaultFlowStillRequiresMessageFile(t *testing.T) {
 	if tags := remoteTagList(t, remote); tags != nil {
 		t.Errorf("remote must have NO tags; got %v", tags)
 	}
+}
+
+// TestReleaseTag_PushOnly_DefaultFlowStillRequiresMessageFile — a sanity
+// guard that the default flow (no --push-only) still refuses when
+// RELEASE_TAG_MESSAGE_FILE is missing. This pins backward compatibility:
+// adding --push-only did not relax the create-flow validation.
+func TestReleaseTag_PushOnly_DefaultFlowStillRequiresMessageFile(t *testing.T) {
+	scratch, wrapper, _, _ := setupReleaseTagRepo(t)
+	remote := addBareRemote(t, scratch)
+
+	// Default flow, NO RELEASE_TAG_MESSAGE_FILE, NO --push-only.
+	runDefaultFlowExpectingMessageFileRefusal(t, scratch, wrapper, remote)
+}
+
+// TestReleaseTag_PushOnly_InheritedMessageFileDoesNotSteerDefaultFlowRefusal —
+// the refusal pinned above must not depend on the TEST PROCESS happening to
+// run without RELEASE_TAG_MESSAGE_FILE. The combined release form
+// (RELEASE_TAG_PUSH=1 RELEASE_TAG_MESSAGE_FILE=<path> scripts/release-tag.sh)
+// leaves a resolvable message file in the environment; a developer shell that
+// ran it, or any exported copy, would satisfy the create-flow validation of
+// this fixture run and the default flow would no longer refuse. The fixture
+// environment must be hermetic: an inherited copy of the variable must not
+// reach the wrapper.
+func TestReleaseTag_PushOnly_InheritedMessageFileDoesNotSteerDefaultFlowRefusal(t *testing.T) {
+	scratch, wrapper, _, msgFile := setupReleaseTagRepo(t)
+	remote := addBareRemote(t, scratch)
+
+	// A RESOLVABLE message file in the test-process environment.
+	t.Setenv("RELEASE_TAG_MESSAGE_FILE", msgFile)
+
+	runDefaultFlowExpectingMessageFileRefusal(t, scratch, wrapper, remote)
 }
 
 // =============================================================================

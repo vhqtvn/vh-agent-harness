@@ -46,6 +46,16 @@
 //   12. G0 JS prerequisite missing — `make` masked off PATH (every other
 //      executable still reachable through symlinks) refuses with the named
 //      `prerequisite missing` reason before G0 runs; no capture, no tag
+//   13. G0 hermeticity, classic flow — the wrapper is invoked with its OWN
+//      control variables set (RELEASE_TAG_PUSH=1, the documented combined
+//      create-and-push form); probes inside the scratch repo's own Go and JS
+//      suites record what the G0 `go test` and `make test-js` legs saw. Both
+//      legs re-enter this wrapper through the test fixtures, so neither may
+//      see those variables; the ceremony completes and the push is issued by
+//      the wrapper itself (pushed: true; the tag present at the fixture
+//      origin)
+//   14. G0 hermeticity, HISTORICAL flow — the same probes evaluated at M's
+//      tree inside the verification worktree (the historical G0 arms)
 //
 // Incident record: docs/checkpoints/2026-11-19-release-g0-capture-hardening.md
 // (v0.30.0 first invocation: the G0 red's FAIL identity was truncated away by
@@ -241,11 +251,23 @@ function setupCeremony(goFiles, opts = {}) {
     return { root, repo, msgFile };
 }
 
+// A fixture run never INHERITS the wrapper's opt-in push variable: an
+// inherited RELEASE_TAG_PUSH=1 (the documented combined release form exports
+// it, and the wrapper's G0 JS leg runs this very suite) would drive every
+// allow-path arm into the wrapper's push branch, where the scratch repo has
+// no `origin`, and fail the arm. An arm that wants the push branch supplies
+// it explicitly through extraEnv (arms 13–14).
+function fixtureBaseEnv() {
+    const env = { ...process.env };
+    delete env.RELEASE_TAG_PUSH;
+    return env;
+}
+
 function runReleaseTag(repo, msgFile, extraEnv = {}) {
     const r = spawnSync("bash", [RELEASE_TAG, "v0.1.0"], {
         cwd: repo,
         env: {
-            ...process.env,
+            ...fixtureBaseEnv(),
             RELEASE_TAG_MESSAGE_FILE: msgFile,
             GIT_CONFIG_GLOBAL: "/dev/null",
             GIT_CONFIG_NOSYSTEM: "1",
@@ -469,6 +491,54 @@ case "$1" in
     ;;
 esac
 `;
+
+// Arms 13–14 fixtures — G0 hermeticity probes. Each probe records the G0 leg
+// environment it saw to `sentinel` (outside the scratch repo, so the
+// G0b clean-worktree gate never sees it) and fails when a wrapper
+// operator-control variable is present. The sentinel is what makes a green
+// arm non-vacuous: the file exists only if the probe ran, and its content is
+// the observed environment. (gofmt-clean: tab indent.)
+const g0EnvProbeGo = (sentinel) => `package pkg
+
+import (
+	"os"
+	"testing"
+)
+
+// TestG0LegEnvironmentIsHermetic records what the G0 go-test leg saw and
+// fails when the wrapper's operator-control variables reach it.
+func TestG0LegEnvironmentIsHermetic(t *testing.T) {
+	push, msgFile := os.Getenv("RELEASE_TAG_PUSH"), os.Getenv("RELEASE_TAG_MESSAGE_FILE")
+	if push == "" {
+		push = "<unset>"
+	}
+	if msgFile == "" {
+		msgFile = "<unset>"
+	}
+	if err := os.WriteFile(${JSON.stringify(sentinel)}, []byte("RELEASE_TAG_PUSH="+push+"\\nRELEASE_TAG_MESSAGE_FILE="+msgFile+"\\n"), 0o644); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+	if push != "<unset>" || msgFile != "<unset>" {
+		t.Fatalf("wrapper control variable leaked into the G0 go-test leg: RELEASE_TAG_PUSH=%s RELEASE_TAG_MESSAGE_FILE=%s", push, msgFile)
+	}
+}
+`;
+
+// The same probe for the G0 `make test-js` leg (.mjs: explicit module type).
+const g0EnvProbeJs = (sentinel) => `import { test } from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+
+test("G0 JS leg is hermetic (no wrapper control variables)", () => {
+    const push = process.env.RELEASE_TAG_PUSH ?? "<unset>";
+    const msgFile = process.env.RELEASE_TAG_MESSAGE_FILE ?? "<unset>";
+    writeFileSync(${JSON.stringify(sentinel)}, "RELEASE_TAG_PUSH=" + push + "\\nRELEASE_TAG_MESSAGE_FILE=" + msgFile + "\\n");
+    assert.equal(push, "<unset>", "RELEASE_TAG_PUSH leaked into the G0 make test-js leg: " + push);
+    assert.equal(msgFile, "<unset>", "RELEASE_TAG_MESSAGE_FILE leaked into the G0 make test-js leg: " + msgFile);
+});
+`;
+
+const G0_ENV_UNSET_SENTINEL = "RELEASE_TAG_PUSH=<unset>\nRELEASE_TAG_MESSAGE_FILE=<unset>\n";
 
 // --- tests ------------------------------------------------------------------
 
@@ -915,4 +985,59 @@ test("G0 JS prerequisite missing: make masked off PATH refuses with the named re
         assert.equal(capturePathFromError(emitted.error), null, "no gate ran, so no capture file is named");
         assert.equal(tagExists(repo, "v0.1.0"), false, "no tag may be cut");
     } finally { dispose(root); }
+});
+
+// Arms 13–14 (shared body): see the file header. The wrapper is started with
+// its own push opt-in set, exactly like the documented combined form. The
+// scratch repo gets a bare `origin` so the wrapper's push can succeed — the
+// arm then proves the opt-in still reaches the WRAPPER (the push is issued by
+// the wrapper itself: `pushed: true`, and the tag is present at the fixture
+// origin) while never reaching the G0 legs.
+function g0HermeticityArm(postManifest) {
+    const sentinelRoot = mkdtempSync(join(tmpdir(), "g0-env-"));
+    const goSentinel = join(sentinelRoot, "g0-go-env.txt");
+    const jsSentinel = join(sentinelRoot, "g0-js-env.txt");
+    const opts = {
+        extraPFiles: { "tests/scripts/fixture-green.test.mjs": g0EnvProbeJs(jsSentinel) },
+    };
+    if (postManifest) opts.postManifest = postManifest;
+    const { root, repo, msgFile } = setupCeremony(
+        { "pkg/pkg.go": "package pkg\n", "pkg/g0env_test.go": g0EnvProbeGo(goSentinel) },
+        opts,
+    );
+    try {
+        const remote = mkdtempSync(join(root, "remote-"));
+        git(remote, "init", "--bare", "-q");
+        git(repo, "remote", "add", "origin", remote);
+
+        const { status, stdout, stderr } = runReleaseTag(repo, msgFile, { RELEASE_TAG_PUSH: "1" });
+        assert.equal(
+            status,
+            0,
+            `the combined create-and-push form must pass its own G0 (stdout=${stdout.slice(0, 900)}; stderr=${stderr.slice(0, 900)})`,
+        );
+        const emitted = parseEmit(stdout);
+        assert.ok(emitted, "wrapper must emit a JSON line");
+        assert.equal(emitted.ok, true);
+        assert.equal(emitted.pushed, true, "the wrapper's OWN opt-in must still take effect (the unset is scoped to the G0 legs)");
+        assert.equal(emitted.historical, Boolean(postManifest), "flow selection is unchanged by the push opt-in");
+        assert.equal(tagExists(repo, "v0.1.0"), true, "the tag must be created");
+        assert.equal(git(remote, "tag", "-l", "v0.1.0"), "v0.1.0", "the tag must arrive at the fixture origin (pushed by the wrapper itself)");
+
+        // Non-vacuity + the invariant: each probe ran (its sentinel exists)
+        // and saw neither control variable.
+        assert.equal(readFileSync(goSentinel, "utf8"), G0_ENV_UNSET_SENTINEL, "the G0 go-test leg must not see the wrapper's control variables");
+        assert.equal(readFileSync(jsSentinel, "utf8"), G0_ENV_UNSET_SENTINEL, "the G0 make test-js leg must not see the wrapper's control variables");
+    } finally {
+        dispose(root);
+        dispose(sentinelRoot);
+    }
+}
+
+test("G0 is hermetic (classic flow): the go-test and make test-js legs never see the wrapper's RELEASE_TAG_PUSH / RELEASE_TAG_MESSAGE_FILE", { skip: SKIP_REASON }, () => {
+    g0HermeticityArm(null);
+});
+
+test("G0 is hermetic (historical flow): the go-test and make test-js legs at M never see the wrapper's RELEASE_TAG_PUSH / RELEASE_TAG_MESSAGE_FILE", { skip: SKIP_REASON }, () => {
+    g0HermeticityArm({ files: { "docs/post-ceremony-chore.md": "chore\n" } });
 });

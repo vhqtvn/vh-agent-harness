@@ -29,7 +29,6 @@ package cli
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -49,9 +48,7 @@ func runCreateFlow(t *testing.T, wrapper, msgFile, version string, extraArgs []s
 	args = append(args, extraArgs...)
 	cmd := exec.Command("bash", args...)
 	cmd.Dir = filepath.Dir(filepath.Dir(wrapper)) // <scratch>
-	cmd.Env = append(os.Environ(),
-		"RELEASE_TAG_MESSAGE_FILE="+msgFile,
-	)
+	cmd.Env = releaseTagWrapperEnv("RELEASE_TAG_MESSAGE_FILE=" + msgFile)
 	var outb, errb strings.Builder
 	cmd.Stdout = &outb
 	cmd.Stderr = &errb

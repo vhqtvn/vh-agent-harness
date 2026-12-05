@@ -73,8 +73,7 @@ func runReleaseTagHistorical(t *testing.T, wrapper, cwd, msgFile, version string
 	args = append(args, extraArgs...)
 	cmd := exec.Command("bash", args...)
 	cmd.Dir = cwd
-	env := os.Environ()
-	env = append(env, "RELEASE_TAG_MESSAGE_FILE="+msgFile)
+	env := releaseTagWrapperEnv("RELEASE_TAG_MESSAGE_FILE=" + msgFile)
 	for k, v := range extraEnv {
 		env = append(env, k+"="+v)
 	}
@@ -1318,15 +1317,17 @@ func TestReleaseTag_Historical_OldHookChannelRemoved(t *testing.T) {
 	indexBefore := gitOut(t, fx.scratch, "ls-files", "-s")
 	refsBefore := gitForEachRef(t, fx.scratch)
 
-	// Environment construction is explicit here (not inside the shared
-	// helper) so the arm can PROVE the hostile channel is supplied unfiltered
-	// to the runner: any pre-existing entry for the identifier is stripped
-	// and exactly one — the hostile one — is appended and verified present
-	// before spawn. A helper regression that dropped extraEnv would otherwise
-	// make this arm vacuously green.
+	// Environment construction is explicit here (the shared runner helper is
+	// bypassed) so the arm can PROVE the hostile channel is supplied unfiltered
+	// to the runner: the base is the ordinary fixture environment
+	// (releaseTagWrapperEnv — the wrapper's control variables stripped, as in
+	// every fixture run), any pre-existing entry for the hook identifier is
+	// stripped, and exactly one — the hostile one — is appended and verified
+	// present before spawn. A helper regression that dropped extraEnv would
+	// otherwise make this arm vacuously green.
 	hookEntry := "RELEASE_TAG_TEST_PRETAG_HOOK=" + pretagHookHostilePayload
 	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
+	for _, kv := range releaseTagWrapperEnv() {
 		if strings.HasPrefix(kv, "RELEASE_TAG_TEST_PRETAG_HOOK=") {
 			continue
 		}

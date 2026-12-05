@@ -16,6 +16,10 @@
 #
 # Usage (opt-in push of the new tag to origin after creating it):
 #   RELEASE_TAG_PUSH=1 RELEASE_TAG_MESSAGE_FILE=tmp/release-tag-msg-v0.2.0.txt scripts/release-tag.sh v0.2.0
+#   The wrapper's push decision reads RELEASE_TAG_PUSH; the G0 legs that
+#   execute repository code (go test ./..., make test-js) do not see it or
+#   RELEASE_TAG_MESSAGE_FILE (see "G0 HERMETICITY" below), so the test-suite
+#   fixtures that re-invoke this wrapper cannot take the push branch.
 #
 # Usage (push-only — push an already-cut local tag through the sanctioned wrapper):
 #   scripts/release-tag.sh v0.2.0 --push-only
@@ -79,6 +83,7 @@
 #   $RELEASE_TAG_MESSAGE_FILE   -> path to the annotated tag message file (must
 #                                  exist and be non-empty); passed to `git tag -a -F`
 #   $RELEASE_TAG_PUSH           -> optional; set to "1" to also `git push origin <version>`
+#                                  (never seen by the tag-time G0 legs — G0 HERMETICITY)
 #   --push-only                 -> optional POSITIONAL FLAG (after <version>); push an
 #                                  already-cut local tag to origin WITHOUT re-running
 #                                  the DEFER gate or the `git tag -a` mutation.
@@ -1028,6 +1033,24 @@ $(printf '%s\n' "$output" | tail -n 40)"
 # the variable the nested suite runs and returns its real verdict.
 G0_JS_SUMMARY_PATTERN='^( *not ok|✖|test at |ℹ (tests|suites|pass|fail|cancelled|skipped|todo) |# (tests|suites|pass|fail|cancelled|skipped|todo) )'
 
+# G0 HERMETICITY — the two G0 legs that EXECUTE repository code (`go test`,
+# `make test-js`) run without this wrapper's own operator-control variables,
+# RELEASE_TAG_PUSH and RELEASE_TAG_MESSAGE_FILE. Both legs re-enter this
+# wrapper: the Go wrapper-test fixtures (internal/cli/release_tag_*_test.go)
+# and the JS wrapper harnesses (tests/scripts/release-tag-g0-capture.test.js,
+# release-tag-s2-gate.test.js) spawn scripts/release-tag.sh from the scratch
+# repo. Before this unset existed, an inherited RELEASE_TAG_PUSH=1 — exactly
+# what the documented combined create-and-push form exports — drove every
+# allow-path fixture (one that reaches the tag mutation) into the push
+# branch, where the scratch repo has no `origin`: 12 Go tests and 3 JS tests
+# failed and the wrapper refused at its own G0 (the v0.32.0 release needed
+# the two-step flow; docs/checkpoints/2026-12-05-v0.32.0-release.md §4). The
+# unset is scoped to the leg subshells: the wrapper's own push decision below
+# still reads the caller's variable. go vet / go build / gofmt do not execute
+# repository code and are left untouched. Pinned end-to-end by arms 13–14 of
+# tests/scripts/release-tag-g0-capture.test.js.
+G0_HERMETIC_UNSET="RELEASE_TAG_PUSH RELEASE_TAG_MESSAGE_FILE"
+
 # G0 prerequisites for the JS leg: `make test-js` needs both `make` and
 # `node` on PATH. Refuse with a named reason before the gate runs, rather
 # than letting a missing tool surface as a captured "command not found".
@@ -1042,7 +1065,7 @@ done
 G0_REASON=""
 G0_OUTPUT=""
 if [ "$HISTORICAL" = "1" ]; then
-  if ! G0_OUTPUT=$( (cd "$X_DIR" && go test ./... 2>&1) ); then
+  if ! G0_OUTPUT=$( (cd "$X_DIR" && unset $G0_HERMETIC_UNSET && go test ./... 2>&1) ); then
     G0_REASON="$(g0_fail_reason go-test "release-readiness-gate: G0 go test ./... failed at M (verification worktree)" "$G0_OUTPUT")"
   elif ! G0_OUTPUT=$( (cd "$X_DIR" && go vet ./... 2>&1) ); then
     G0_REASON="$(g0_fail_reason go-vet "release-readiness-gate: G0 go vet ./... failed at M (verification worktree)" "$G0_OUTPUT")"
@@ -1052,12 +1075,12 @@ if [ "$HISTORICAL" = "1" ]; then
     G0_OUTPUT=$( (cd "$X_DIR" && gofmt -l . 2>&1) ) || true
     if [ -n "$G0_OUTPUT" ]; then
       G0_REASON="$(g0_fail_reason gofmt "release-readiness-gate: G0 gofmt -l . reported unformatted files at M (verification worktree)" "$G0_OUTPUT")"
-    elif ! G0_OUTPUT=$( (cd "$X_DIR" && unset NODE_TEST_CONTEXT && make test-js 2>&1) ); then
+    elif ! G0_OUTPUT=$( (cd "$X_DIR" && unset $G0_HERMETIC_UNSET NODE_TEST_CONTEXT && make test-js 2>&1) ); then
       G0_REASON="$(g0_fail_reason test-js "release-readiness-gate: G0 make test-js failed at M (verification worktree)" "$G0_OUTPUT" "$G0_JS_SUMMARY_PATTERN")"
     fi
   fi
 else
-  if ! G0_OUTPUT=$(go test ./... 2>&1); then
+  if ! G0_OUTPUT=$( (unset $G0_HERMETIC_UNSET; go test ./... 2>&1) ); then
     G0_REASON="$(g0_fail_reason go-test "release-readiness-gate: G0 go test ./... failed" "$G0_OUTPUT")"
   elif ! G0_OUTPUT=$(go vet ./... 2>&1); then
     G0_REASON="$(g0_fail_reason go-vet "release-readiness-gate: G0 go vet ./... failed" "$G0_OUTPUT")"
@@ -1071,7 +1094,7 @@ else
     G0_OUTPUT=$(gofmt -l . 2>&1) || true
     if [ -n "$G0_OUTPUT" ]; then
       G0_REASON="$(g0_fail_reason gofmt "release-readiness-gate: G0 gofmt -l . reported unformatted files" "$G0_OUTPUT")"
-    elif ! G0_OUTPUT=$( (unset NODE_TEST_CONTEXT; make test-js 2>&1) ); then
+    elif ! G0_OUTPUT=$( (unset $G0_HERMETIC_UNSET NODE_TEST_CONTEXT; make test-js 2>&1) ); then
       G0_REASON="$(g0_fail_reason test-js "release-readiness-gate: G0 make test-js failed" "$G0_OUTPUT" "$G0_JS_SUMMARY_PATTERN")"
     fi
   fi
