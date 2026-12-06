@@ -118,7 +118,7 @@ func nextSteps(st harnessState) []string {
 			"Install the harness here: `vh-agent-harness install --name <ProjectName> --slug <project-slug>` " +
 				"(seeds .vh-agent-harness/ config, the .opencode/ agent corpus, and a default host-shell run-shape). " +
 				"A GREENFIELD install with no selector seeds the FULL surface by default: the supervised preset, " +
-				"every shipped core capability, and every shipped overlay pack. Want the lean shape instead? " +
+				"and every shipped core capability and overlay pack that is default-in. Want the lean shape instead? " +
 				"Install with `--minimal` (8-agent baseline); `--profile <preset>` seeds a specific preset. " +
 				"Selectors are greenfield-only and rejected on an existing install.",
 			"Then run `vh-agent-harness guide` again for configuration steps.",
