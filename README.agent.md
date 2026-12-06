@@ -125,11 +125,16 @@ once per checkout: `vh-agent-harness fleet preview`, then `fleet apply`, then
       seeds are written only where nothing is (existence by `os.Lstat`), so
       an entry at one of them is left alone. The harness profile
       (`.vh-agent-harness/vh-harness-profile.yml`)
-     is inspected before it is opened by the readers `update`,
-     `update --dry-run`, `doctor`, `diff` and `accept-platform` use: an
-     entry there that is not a regular file — a symbolic link included,
-     which is never followed — refuses the command, naming the path, the
-      kind and the remedy. The update path's project-owned inputs —
+      is inspected before it is opened by the readers `update`,
+      `update --dry-run`, `doctor`, `diff` and `accept-platform` use, and
+      by the fleet: an
+      entry there that is not a regular file — a symbolic link included,
+      which is never followed — refuses the command, naming the path, the
+       kind and the remedy. For the fleet the repository is `refused` —
+       `fleet preview` and `fleet apply` report it with the same refusal
+       in its reason and never take it to the update path; `fleet list`
+       names the entry the same way.
+       The update path's project-owned inputs —
       `.vh-agent-harness/AGENTS.mission.md`,
       `.vh-agent-harness/docs-overrides.yml`, and
       `.vh-agent-harness/project.config.json` — are inspected the same way
@@ -808,14 +813,24 @@ Outputs (all three `platform_managed`; `update` overwrites them):
   declared), `update` derives nothing and leaves a copy the harness generated
   exactly as it is — not refreshed, not scanned, the live leaf prompt not
   read — and carries its origin-hash record forward: `update --dry-run` says
-  once that the file is retained, `doctor` stays PASS with one informational
-  `review-roster` line, `guide` shows one `State:` line, and `diff` and
-  `preflight` never report it as unexpected (another stray file under
-  `.opencode/config/` still is). Declaring a seat again makes the copy
-  active: the next `update` re-derives it from the live leaf prompt — never
-  a foreign-file refusal — unless the record was lost in between, in which
-  case the refusal above applies and `accept-platform` adopts the copy.
-  Removing a dormant copy is the operator's, by hand, once nothing references
+  once that the file is retained, `guide` shows one `State:` line, and `diff`
+  and `preflight` never report it as unexpected (another stray file under
+  `.opencode/config/` still is). `doctor` mentions the copy in its
+  `review-roster` section, as one informational `retained:` line that never
+  moves the section's tier. That section is omitted while the compiler is
+  not selected, no roster input is invalid (for example a `review_roster.mode`
+  other than `disabled` left in the profile after the capability was
+  removed), and the artifact path holds nothing, or the readable uncompiled
+  placeholder (under "What `doctor` and `guide` report" below), so once the
+  compiler is deselected and `update` has reset the artifact, `doctor` says
+  nothing about the copy — `update --dry-run` and `guide` still do. Between
+  the deselection and that `update` a compiled artifact is still on disk:
+  the section still prints, calling it STALE, and carries the line.
+  Declaring a seat again makes the copy active: the next `update` re-derives
+  it from the live leaf prompt — never a foreign-file refusal — unless the
+  record was lost in between, in which case the refusal above applies and
+  `accept-platform` adopts the copy. Removing a dormant copy is the
+  operator's, by hand, once nothing references
   it. `uninstall` retains the copy the same way — active or dormant, with or
   without `--force` — and names it in one note: a config it preserves (an
   `opencode.jsonc` raised to `project_owned`) may still reference the copy
