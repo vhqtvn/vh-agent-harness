@@ -59,6 +59,10 @@ overlays:
   - release
   - repo-mail
   - resolve-first-pilot
+  # Model-specific output-token cap policy (chat.params plugin), relocated out
+  # of the domain-free core on 2026-12-06. Fresh installs get it here; an
+  # EXISTING install must add it by hand (this recipe is never reconciled).
+  - zai-max-output-tokens
 features:
   backlog: true
   # Shipped default-on pilot features stay true here as well. NOTE: a pilot's

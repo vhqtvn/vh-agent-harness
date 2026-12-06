@@ -39,8 +39,8 @@ Covered: the project-owned seeds (mission, project.config, forbidden-patterns,
 compaction-primitives, cleared-assumptions, LANES, ROLES), the schema'd
 authorities (vh-harness-profile.yml, run-shape.yml, harness-ownership.yml),
 AND the operator config docs (the commit-reviewer review-tiers roster-override
-recipes, and the review-roster declaration recipe of the opt-in roster
-compiler).`,
+recipes, the review-roster declaration recipe of the opt-in roster compiler,
+and the output-cap opt-out file of the zai-max-output-tokens pack).`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runExample,
 }

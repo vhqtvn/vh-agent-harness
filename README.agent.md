@@ -215,6 +215,7 @@ real target locations.
 | `.opencode/repo-configs/forbidden-patterns.project.js` | (seeded blank) Project deny-rules (import builders from `forbidden-patterns.core.js`; each rule needs a `why`). |
 | `.opencode/repo-configs/review-tiers.json` | (optional; not seeded) Commit-reviewer panel roster override on the legacy path — shipped recipe file (copy/edit to configure panel composition; see "Commit-reviewer panel" below). A live review reads it only while no compiled roster is active (see "Review roster compiler" below). |
 | `.opencode/repo-configs/review-roster.json` | (optional; not seeded) Repo-level declaration file for the opt-in review-roster compiler — shipped recipe file (copy/edit; see "Review roster compiler" below). Read only while `core/review-roster` is selected; the harness never writes it. |
+| `.opencode/repo-configs/maxoutputtokens-zai.json` | (optional; not seeded, never rendered) Per-project opt-out of the `zai-max-output-tokens` output-token cap — shipped recipe file (`vh-agent-harness example .opencode/repo-configs/maxoutputtokens-zai.json > .opencode/repo-configs/maxoutputtokens-zai.json`; live body `{"enabled": false}`). Read whenever the installed pack plugin is loaded — a rendered copy stays on disk and keeps loading after the pack is deselected; selecting the pack controls future rendering. Read on every request; absent = the cap policy is on. Not gitignored. See "Output-cap opt-out" below. |
 | `.vh-agent-harness/config-transform.mjs` | (seeded blank) Project permission transform (F-intent). Returns typed `permissionPatches` merged into every render. NO raw config mutation. See "Permission transform (F-intent)" below. |
 | `.vh-agent-harness/config-transform.core.mjs` | (regenerated) Harness-owned types + Decision constants + builder helpers for the transform. Import, do not edit. |
 | `.opencode/plugins/compaction-primitives.project.md` | Project compaction-recovery block (operational primitives an agent needs after context loss). |
@@ -1327,7 +1328,7 @@ not claim it passed from prompt inspection alone.
 
 ### Shipped overlay packs
 
-Besides project packs you author under `.vh-agent-harness/overlays/`, eight
+Besides project packs you author under `.vh-agent-harness/overlays/`, nine
 overlay packs ship **embedded in the binary**, selectable by name with no
 vendoring. Run `vh-agent-harness overlay list` to see every pack (embedded +
 project-local) with its source and selected/available status — the discovery
@@ -1408,14 +1409,41 @@ nonexistent:
   "Session-progress configuration" below, or run
   `vh-agent-harness overlay docs session-progress-pilot`.
 
+- `zai-max-output-tokens` — the **model-specific output-token cap policy**,
+  relocated out of the domain-free core plugin on 2026-12-06. It ships ONE
+  unit, the `chat.params` plugin `.opencode/plugins/maxoutputtokens-zai.js`,
+  and nothing else (no agent, command, permission, skill or capability). For a
+  model whose `<providerID>/<modelID>` key matches its rule table
+  (`/zai-coding-plan/i`, then `/glm/i` — a case-insensitive substring match,
+  so Bedrock and Anthropic models stay excluded) **and** that declares a
+  positive output limit, the plugin ASSIGNS the request's `maxOutputTokens` to
+  `min(131072, model.limit.output, OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX when a positive integer)`:
+  it raises the runtime's 32,000 seed and lowers a larger one. An unmatched
+  model, a matched model with no declared limit, or an opted-out project is
+  left untouched. It is **overlay-only** and **default-in for NEW full-recipe
+  installs** (the bootstrap-inventory decision is `in`): a bare `install` /
+  `install --full` selects it, while `--minimal` and every EXISTING install do
+  not — those receive only the inert core shim
+  (`.opencode/plugins/maxoutputtokens.js`, which keeps the loader shape and
+  changes nothing) until `overlays: [zai-max-output-tokens]` is added by hand.
+  **Opt out per project** with `.opencode/repo-configs/maxoutputtokens-zai.json`
+  containing `{"enabled": false}` (read on every request, no restart; a
+  malformed, non-object or wrong-typed file counts as OFF with one stderr
+  warning). Deselecting the pack is NOT a disable — its rendered plugin stays
+  on disk and keeps loading — and an edit to the plugin is overwritten on
+  every `update`; the file is the only lever. See "Output-cap opt-out" below,
+  or run `vh-agent-harness overlay docs zai-max-output-tokens`.
+
 Each renders into `.opencode/` on `update` exactly like a project-local pack.
 The three pilots (`formal-verification-pilot`, `resolve-first-pilot`,
 `contract-invariant-audit-pilot`) are **default-on**: a `minimal` profile that
 never names them still renders them because their platform-default feature
 keys are `true`. Disable any pilot by setting its feature key to `false`. The
-other five (`release`, `auto-classifier-pilot`, `repo-mail`,
-`frontend-ui-pilot`, `session-progress-pilot`) remain opt-in (a `minimal`
-profile that never names them renders nothing of them). A project-local pack
+other six (`release`, `auto-classifier-pilot`, `repo-mail`,
+`frontend-ui-pilot`, `session-progress-pilot`, `zai-max-output-tokens`) have
+no default-on feature key: a `minimal` profile that never names them renders
+nothing of them, and a fresh full-recipe install selects every one except
+`session-progress-pilot`. A project-local pack
 of the same name still shadows the embed wholly.
 
 ### Greenfield bootstrap default (frozen full recipe)
@@ -1684,6 +1712,47 @@ capped leases, and any internal error (top-level catch). This is a PILOT: it
 does not make unattended sessions safely bounded — the uniform `steps: 10000`
 backstop remains the only fence, and this pack never changes it.
 
+### Output-cap opt-out (`zai-max-output-tokens`)
+
+The `zai-max-output-tokens` pack (see "Shipped overlay packs") is configured
+by ONE project-owned file:
+`.opencode/repo-configs/maxoutputtokens-zai.json`. The harness never renders,
+seeds or rewrites it, and it is **not gitignored** — a committed
+`{"enabled": false}` opts the whole repository out, and deleting the file opts
+back in. Print the documented recipe with
+`vh-agent-harness example .opencode/repo-configs/maxoutputtokens-zai.json`.
+The plugin reads it on EVERY request (`chat.params`) and never caches it, so
+an edit or deletion applies to the next call with no restart. The file is read
+whenever the installed pack plugin is loaded — it stays on disk and keeps
+loading after the pack is deselected, because selecting the pack controls
+future rendering, not whether an installed copy runs. Only a fresh install
+that never received the plugin, and that has no preserved legacy policy, has
+no policy at all:
+
+- absent file — the cap policy is ON (for a matched model that declares a
+  positive output limit, `maxOutputTokens` becomes
+  `min(131072, the declared limit, the runtime flag when it is a positive integer)`);
+- `{"enabled": false}` — OFF: the request keeps the runtime's own allowance —
+  the declared model limit bounded by 32,000, or by
+  `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` when it is a positive integer;
+- `{"enabled": true}` — ON (other keys in the file are ignored);
+- malformed JSON, a non-object, or an `enabled` that is not a boolean (a
+  string, a number, `null`, absent) — OFF, with ONE warning per state on
+  stderr, tagged `[maxoutputtokens-zai]`.
+
+Do not edit or delete the rendered plugin to turn the policy off: while the
+pack is selected, `.opencode/plugins/maxoutputtokens-zai.js` is overwritten
+from the embedded copy on every `update`, and a deselected pack leaves its
+rendered files in place (they keep loading; `doctor` does not report them).
+The core plugin `.opencode/plugins/maxoutputtokens.js` is an inert
+compatibility shim — it keeps the loader shape and never changes a request; a
+hand-edited or unknown-provenance copy of it is preserved by `update` and may
+still run the former rule table, so compare it with
+`templates/core/.opencode/plugins/maxoutputtokens.js`. The full contract
+(matching rule, assigned value, the cases left untouched, the migration
+obligation) lives in the pack README
+(`vh-agent-harness overlay docs zai-max-output-tokens`).
+
 ## Permission transform (F-intent)
 
 The canonical permission emitter (`permconfig.Emit`) is the SOLE writer of
@@ -1906,8 +1975,9 @@ export default function transform({ context }) {
   (no `*.example` files are shipped into the repo). `vh-agent-harness example` lists all.
 - **Before changing `chunkTimeout` or a model's output cap:** read
   `docs/ai/stream-stall-recovery.md` — `chunkTimeout` bounds a zero-token
-  provider stream stall, a plugin-raised `maxOutputTokens` does not enlarge the
-  runtime's context-overflow budget, and the retry ceiling is
+  provider stream stall, a plugin-raised `maxOutputTokens` (the
+  `zai-max-output-tokens` pack) does not enlarge the runtime's
+  context-overflow budget, and the retry ceiling is
   version-dependent.
 
 ### Execution

@@ -202,8 +202,19 @@ Example (domain-free — substitute your provider id):
 
 ## Output allowance versus the context-overflow budget
 
-The `maxoutputtokens.js` plugin raises the output allowance (`maxOutputTokens`)
-that opencode puts on the provider request. That value is a **request
+The plugin of the overlay pack that carries the output-token cap — no longer
+core — raises the output allowance (`maxOutputTokens`) that opencode puts on
+the provider request, for a model matched by the plugin's rule table. That
+pack's README gives the pack's name, the matching rule, the assigned value and
+the opt-out file. The core file `.opencode/plugins/maxoutputtokens.js` is an
+inert compatibility shim: it keeps the loader shape and never changes a
+request. A project opts out through a project-owned opt-out file that is read
+on every request, whenever that pack's plugin is installed and loaded — a
+rendered copy stays on disk and keeps loading after the pack is deselected,
+because selecting the pack controls future rendering, not whether an installed
+copy runs. Only a fresh install that never received the plugin, and that has no
+preserved legacy policy, has no policy at all. Opted out or policy-free, the
+request keeps the allowance core prepared. That value is a **request
 parameter**. It is **not** an input to the budget opencode uses to decide that
 a conversation has outgrown its context — so a larger allowance does not buy a
 larger overflow budget, and a model allowed to emit more per turn can use up
@@ -229,7 +240,9 @@ The statements in this section rest on three kinds of evidence:
 - **Observed, narrowly.** The only runtime observation is an isolated check of
   opencode v1.19.6 against a mock endpoint: the plugin-assigned value reached
   the wire as the request's output-token limit (32,000 without the plugin; the
-  model-declared limit with it). That check read no v1.19.6 source and
+  model-declared limit with it; re-observed 2026-12-06 for the overlay-pack
+  plugin — with the core shim alone, and with the project opted out, the
+  value is 32,000). That check read no v1.19.6 source and
   produced no generation anywhere near the default allowance, let alone the
   overflow budget.
 - **Not observed.** Nothing here has been exercised at or near the budget on a
@@ -340,8 +353,10 @@ check. Every number below is an example number.
 | Usable context, no `limit.input` | 968,000 | 1,000,000 - 32,000 |
 | Overflow declared at | 968,000 tokens | count >= usable |
 
-The plugin raises `maxOutputTokens` to 131,072 on the request. The budget does
-not move: still 968,000, because the formula never sees the plugin's value.
+The plugin of the overlay pack that carries the output-token cap (with the
+project opted in) raises `maxOutputTokens` to 131,072 on the request. The
+budget does not move: still 968,000, because the formula never sees the
+plugin's value.
 The budget has reserved room for one 32,000-token output, while a turn may now
 ask for up to 131,072. On these example numbers a conversation at 900,000
 tokens when a step starts is under the budget, yet could stand at 1,031,072
@@ -440,8 +455,10 @@ at source level.
   check, which keeps the default allowance; the plugin uses it only to lower
   its own assignment, never to raise it — so, for a flag above the plugin's
   target, the reserve is larger than the request only when the model's
-  declared output limit is above that target or not declared, and with that
-  limit at or below the target the two are equal; and nothing has validated it
+  declared output limit is above that target; with that limit at or below the
+  target the two are equal, and they are equal too for a model with no
+  declared output limit (the plugin leaves core's seed in place) and for a
+  project that has opted out; and nothing has validated it
   at or near the budget. This states how the flag behaves; it is not advice to
   set it.
 - **Treat explicit `limit.input` budgeting as a candidate, not a setting.** In
@@ -461,18 +478,26 @@ at source level.
 
 ## Cross-references
 
-- The `maxoutputtokens.js` plugin already lists `chunkTimeout` as defense layer
-  #1 ("provider.options.timeout + chunkTimeout — kills stuck streams"). See
-  `.opencode/plugins/maxoutputtokens.js`.
-- Defense layer #2 in that plugin (`maxOutputTokens`, via `chat.params`) is a
-  looser bound than its name suggests. OpenCode core seeds `maxOutputTokens`
-  to `min(model.limit.output, 32_000)` before plugins run — with the
-  `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` value standing in for 32_000 when
-  that flag is set to a positive integer (any other value is ignored and
-  32_000 stays); for a model matched by the plugin's rule table the plugin
-  assigns the model-declared output limit instead, up to the rule's default
-  cap. The flag lowers that assignment only when it is a positive integer
-  below it; a value above the cap leaves the assignment unchanged.
+- The plugin of the overlay pack that carries the output-token cap lists
+  `chunkTimeout` as defense layer #1 ("provider.options.timeout +
+  chunkTimeout — kills stuck streams"). The pack ships it under
+  `.opencode/plugins/`, rendered where the pack is selected; that pack's
+  README gives its file name and source path. The core
+  `.opencode/plugins/maxoutputtokens.js` is an inert compatibility shim and
+  carries no policy.
+- Defense layer #2 in that pack's plugin (`maxOutputTokens`, via
+  `chat.params`) is a looser bound than its name suggests. OpenCode core seeds
+  `maxOutputTokens` to `min(model.limit.output, 32_000)` before plugins run —
+  with the `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` value standing in for
+  32_000 when that flag is set to a positive integer (any other value is
+  ignored and 32_000 stays); for a model matched by the plugin's rule table
+  the plugin assigns the model-declared output limit instead, up to the
+  rule's default cap. The flag lowers that assignment only when it is a
+  positive integer below it; a value above the cap leaves the assignment
+  unchanged. A matched model with no declared output limit is left unchanged,
+  and a project opts out through a project-owned opt-out file, specified in
+  that pack's README and read on every request — opted out, or where the
+  plugin was never installed, the request keeps core's seed.
   A larger cap means a runaway or looping generation runs longer before it
   stops, so the `chunkTimeout` settings above remain the defense that bounds
   a stall. The larger cap also does **not** enlarge opencode's

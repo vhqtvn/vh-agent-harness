@@ -157,7 +157,7 @@ func TestInstall_GreenfieldDefaultSeedsFrozenFullRecipe(t *testing.T) {
 		"profile: supervised",
 		"- core/debate", "- core/gated-commit", "- core/media-perception", "- core/release", "- core/review-session-model-fallback", "- core/worker-read-only",
 		"- auto-classifier-pilot", "- contract-invariant-audit-pilot", "- formal-verification-pilot",
-		"- frontend-ui-pilot", "- release", "- repo-mail", "- resolve-first-pilot",
+		"- frontend-ui-pilot", "- release", "- repo-mail", "- resolve-first-pilot", "- zai-max-output-tokens",
 	} {
 		if !strings.Contains(string(after), want) {
 			t.Errorf("update lost recipe selection entry %q; profile after update:\n%s", want, after)

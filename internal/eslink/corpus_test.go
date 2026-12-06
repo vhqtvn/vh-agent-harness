@@ -10,7 +10,7 @@ package eslink
 // 2026-11-09-eslink-stage4-candidate-measurement.md @ f2c3700, candidate-2
 // run, digest-bound):
 //
-//	modules 61 · FIT 46 · ledger edges 49 · L0/L1/L3 = 14/3/32
+//	modules 62 · FIT 47 · ledger edges 49 · L0/L1/L3 = 14/3/32
 //	dynamic unknowns 5 · clean-tree broken 0
 //	mixed-tree broken = 1: verify-task-registry.js → state-lib.js
 //	missing collectDecisionItems
@@ -43,7 +43,7 @@ import (
 	corpus "github.com/vhqtvn/vh-agent-harness"
 )
 
-// corpusTree assembles the 61-module effective tree exactly as the G32
+// corpusTree assembles the 62-module effective tree exactly as the G32
 // corpus test and the packet harness did: core templates under
 // templates/core/.opencode plus every overlay pack mirrored at .opencode/
 // rendered-destination keys.
@@ -86,8 +86,8 @@ func corpusTree(t *testing.T) map[string][]byte {
 	if filesSeen != len(tree) {
 		t.Fatalf("destination collision: %d files walked but %d distinct keys", filesSeen, len(tree))
 	}
-	if len(tree) != 61 {
-		t.Fatalf("corpus tree = %d modules, want 61", len(tree))
+	if len(tree) != 62 {
+		t.Fatalf("corpus tree = %d modules, want 62", len(tree))
 	}
 	return tree
 }
@@ -599,7 +599,43 @@ func corpusDigest(tree map[string][]byte) string {
 // digest check red — before this final pin. Mirrored into the rendered
 // twin by the required make update. Same discipline: re-derived before
 // re-pinning, not a re-pin-to-absorb.
-const pinnedCorpusDigest = "0c7cae03b5c3501a81377fe2a40c30cf2f2233e8082c78c0682741a883a3b179"
+//
+// Re-derived again 2026-12-06 (twenty-third move; NOT content-only — one
+// module ADDED) for the zai-max-output-tokens overlay-pack slice: the
+// vendor-specific output-token policy left the domain-free core plugin
+// templates/core/.opencode/plugins/maxoutputtokens.js (now an inert shim
+// that imports nothing and registers an empty chat.params hook) and moved
+// to a NEW pack unit,
+// templates/overlays/zai-max-output-tokens/plugins/maxoutputtokens-zai.js,
+// rendered as .opencode/plugins/maxoutputtokens-zai.js — the 62nd module.
+// The tree count moved 61 -> 62 and FIT moved 46 -> 47 (both the shim and
+// the new unit parse FIT; neither uses an update operator). The new unit
+// imports only node: builtins (node:fs, node:path, node:url), which are not
+// ledger edges, so edges stay 49 / broken 0 / dynUnknowns 5 and the L-join
+// stays 14/3/32; the 49-row reference ledger matches unchanged. Counters
+// re-derived against the new bytes with a temporary probe BEFORE any pin
+// was touched (62/47/15, 49/0/5, 14/3/32, fit 47 of 62, the same 14
+// update-op debt files + compaction-primitives.js UNKNOWN); every non-pin
+// gate green, only the tree-count, digest and count pins red. Mirrored
+// into the rendered twin by the required make update. Same discipline:
+// re-derived before re-pinning, not a re-pin-to-absorb.
+//
+// Re-derived again 2026-12-06 (twenty-fourth move; COMMENT-ONLY) for the
+// same slice's review fix: the first commit review blocked on vendor-branded
+// literals under templates/core — the shim header named the pack, its plugin
+// and its source path. The header was rewritten in vendor-free words (the
+// policy moved to an overlay pack; find it with `vh-agent-harness overlay
+// list` / `vh-agent-harness guide`). The shim's code is exactly what the
+// twenty-third move pinned (two named exports, no import, an empty
+// chat.params hook), so nothing the linter reads moved: no new modules,
+// imports, exports, specifiers, or import spans, and the 49-row reference
+// ledger matches unchanged. Counters re-derived with a temporary probe
+// BEFORE the pin was touched and are IDENTICAL (62/47/15, 49/0/5, 14/3/32,
+// fit 47 of 62, the same 14 update-op debt files + compaction-primitives.js
+// UNKNOWN); every non-pin gate green, only this digest check red. Mirrored
+// into the rendered twin by the required make update. Same discipline:
+// re-derived before re-pinning, not a re-pin-to-absorb.
+const pinnedCorpusDigest = "d222b2d4b3fafdf7b4bf0e35d17ab3a72ed14a4f088ae63b65d797e11ab6dc97"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the
@@ -628,8 +664,8 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 	}
 
 	s := Summarize(tree)
-	if s.Modules != 61 || s.ModulesFit != 46 || s.ModulesUnknown != 15 {
-		t.Fatalf("modules 61/46/15 pin: got %d/%d/%d", s.Modules, s.ModulesFit, s.ModulesUnknown)
+	if s.Modules != 62 || s.ModulesFit != 47 || s.ModulesUnknown != 15 {
+		t.Fatalf("modules 62/47/15 pin: got %d/%d/%d", s.Modules, s.ModulesFit, s.ModulesUnknown)
 	}
 	if s.Edges != 49 || s.EdgesBroken != 0 || s.DynamicUnknowns != 5 {
 		t.Fatalf("edges 49 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", s.Edges, s.EdgesBroken, s.DynamicUnknowns)
@@ -672,8 +708,8 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 			t.Fatalf("%s: unexpected UNKNOWN(%q) — pin set says FIT", p, m.UnparseableWhy)
 		}
 	}
-	if fit != 46 {
-		t.Fatalf("FIT modules = %d, want 46", fit)
+	if fit != 47 {
+		t.Fatalf("FIT modules = %d, want 47", fit)
 	}
 }
 
@@ -738,8 +774,8 @@ func TestGate4b_RenderedVariantLintParity(t *testing.T) {
 
 	// Aggregate parity: the rendered tree carries the same pins.
 	raw, ren := Summarize(tree), Summarize(rendered)
-	if ren.Modules != 61 || ren.ModulesFit != 46 || ren.ModulesUnknown != 15 {
-		t.Fatalf("rendered modules 61/46/15 pin: got %d/%d/%d", ren.Modules, ren.ModulesFit, ren.ModulesUnknown)
+	if ren.Modules != 62 || ren.ModulesFit != 47 || ren.ModulesUnknown != 15 {
+		t.Fatalf("rendered modules 62/47/15 pin: got %d/%d/%d", ren.Modules, ren.ModulesFit, ren.ModulesUnknown)
 	}
 	if ren.Edges != 49 || ren.EdgesBroken != 0 || ren.DynamicUnknowns != 5 {
 		t.Fatalf("rendered edges 49 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", ren.Edges, ren.EdgesBroken, ren.DynamicUnknowns)
@@ -843,8 +879,8 @@ func TestGate5_MixedTreeSkewRequired(t *testing.T) {
 		t.Fatalf("broken verdict must cite proven absence: %+v", b)
 	}
 	// U6: the scan never refuses — it produced a full report.
-	if r.Modules != 61 {
-		t.Fatalf("mixed tree modules = %d, want 61", r.Modules)
+	if r.Modules != 62 {
+		t.Fatalf("mixed tree modules = %d, want 62", r.Modules)
 	}
 }
 

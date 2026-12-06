@@ -42,7 +42,7 @@ func packLine(t *testing.T, out, name string) string {
 }
 
 // TestOverlayList_ShowsEveryShippedPack confirms `overlay list` projects the
-// FULL shipped set (all six embedded packs), not just already-selected ones.
+// FULL shipped set (every embedded pack), not just already-selected ones.
 // This is the core enumeration fix: no shipped pack is invisible.
 func TestOverlayList_ShowsEveryShippedPack(t *testing.T) {
 	dir := t.TempDir() // clean repo: no profile, no project-local packs
@@ -57,6 +57,7 @@ func TestOverlayList_ShowsEveryShippedPack(t *testing.T) {
 		"release",
 		"repo-mail",
 		"resolve-first-pilot",
+		"zai-max-output-tokens",
 	} {
 		if !strings.Contains(out, name) {
 			t.Errorf("overlay list output missing shipped pack %q\n--- output ---\n%s", name, out)

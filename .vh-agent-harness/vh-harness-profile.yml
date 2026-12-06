@@ -9,6 +9,7 @@ overlays:
     - harness-dogfood
     - native-deep-research-pilot
     - session-progress-pilot
+    - zai-max-output-tokens
 capabilities:
     - core/media-perception
     - core/worker-read-only

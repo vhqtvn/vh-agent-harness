@@ -52,6 +52,12 @@ var bootstrapOverlayLedger = []bootstrapInventoryDecision{
 	{name: "release", decision: "in", reason: "release ceremony pack; core/release capability"},
 	{name: "repo-mail", decision: "in", reason: "inter-repo communication protocol overlay"},
 	{name: "resolve-first-pilot", decision: "in", reason: "default-on shipped pilot (INFORMS-only)"},
+	// The model-specific output-token cap policy, relocated out of the
+	// domain-free core plugin (now an inert shim) on 2026-12-06. `in` means
+	// NEW full-recipe installs: the frozen recipe is install-only and is never
+	// reconciled into an existing profile, so existing installs receive only
+	// the shim until they select the pack by hand.
+	{name: "zai-max-output-tokens", decision: "in", reason: "model-specific output-token cap policy (chat.params plugin); default-in for NEW full installs only — existing installs select it explicitly"},
 	{name: "session-progress-pilot", decision: "out", reason: "looping-tool-call detector pilot; deliberately default-out — select explicitly (off-by-default, deny-only teeth via tool.execute.before)"},
 }
 

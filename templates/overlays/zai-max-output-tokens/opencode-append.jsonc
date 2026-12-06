@@ -1,0 +1,19 @@
+{
+  // zai-max-output-tokens overlay pack — opencode-append.
+  //
+  // OpenCode auto-discovers plugins from .opencode/plugins/*.js (the
+  // auto-classifier-pilot and session-progress-pilot precedent: their plugins
+  // render into .opencode/plugins/ and load with NO "plugins" key anywhere in
+  // opencode.jsonc). This pack's only behavioral deliverable is
+  // plugins/maxoutputtokens-zai.js, so NO registration is needed here and
+  // this file is intentionally an empty object.
+  //
+  // The pack deliberately ships:
+  //   - NO permission-pack.jsonc (it adds no permission rules), and
+  //   - NO capability-manifest.yml (it declares no core capability).
+  //
+  // It also ships NO copy of the opt-out file
+  // (.opencode/repo-configs/maxoutputtokens-zai.json): that file is the
+  // project's alone. A pack unit is overwritten on every update, so an opt-out
+  // rendered from here would be reset each time.
+}
