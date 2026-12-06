@@ -159,7 +159,7 @@
     ".vh-agent-harness/config-transform.core.mjs": "sha256:ba1868f1c5e98a32e1394d2a972df50ef1104de19360335abe81ae8dcd609283",
     "docs/ai/f2-rendering-family.md": "sha256:1be7ec5f7bd33955856200d13c3f9fd634a07bbf75159c492c13610657b614bb",
     "docs/ai/shell-execution.md": "sha256:152b7574d605c8af7f59d7b7179afd0f612923d588d406e4371ad379d65ade85",
-    "docs/ai/stream-stall-recovery.md": "sha256:ceec248b45c2f8c914d276a9d416789a9efb0d6b51b053535bcd717b09eec0ec",
+    "docs/ai/stream-stall-recovery.md": "sha256:44b5896c273e3abc5938afb9e63e04eedc3e214a40b2696bae66eddbca242185",
     "docs/coordination/AGENTS.md": "sha256:4e6fb44f3a54ff0cd2a50abd4354ff28434043ca0748bf84c806a295959a1822",
     "docs/coordination/AUTHORITY_CLASSES.md": "sha256:898c31c9527a7db0d652177e67c6dbc55f4a7ef4bb25d07eb06cbbcfe967d4a4",
     "docs/coordination/BLOCKER_POLICY.md": "sha256:9496946d2e5e1beda3cee8ff2d696c83708c048cee550bd949a8882051ff475f",

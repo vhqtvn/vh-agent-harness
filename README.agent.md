@@ -1904,6 +1904,11 @@ export default function transform({ context }) {
   > .vh-agent-harness/AGENTS.mission.md`, fill it in, `update` (composes `AGENTS.md`).
 - **Configure any file:** `vh-agent-harness example <path>` prints its doc/template
   (no `*.example` files are shipped into the repo). `vh-agent-harness example` lists all.
+- **Before changing `chunkTimeout` or a model's output cap:** read
+  `docs/ai/stream-stall-recovery.md` — `chunkTimeout` bounds a zero-token
+  provider stream stall, a plugin-raised `maxOutputTokens` does not enlarge the
+  runtime's context-overflow budget, and the retry ceiling is
+  version-dependent.
 
 ### Execution
 
