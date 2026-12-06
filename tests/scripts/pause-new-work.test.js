@@ -1523,6 +1523,28 @@ test("bgshell: refusal echoes only what parses safely, and refuses all of it", (
             plain,
             null,
         ],
+        // The same string value with nesting the parser can take anywhere,
+        // at the cap and one past it. These two rows are what catches a
+        // tracker that stayed inside the string on every interpreter: it
+        // would not count the nesting after the string, the parser would be
+        // handed a body of 32 or 33 levels and take it on any of them, and
+        // the second row would see its reason echoed. The 100,000-level row
+        // above catches that tracker only where the parser itself can take
+        // the depth (CPython 3.14). On 3.12 the parser's own limit refuses
+        // the body, which hides the defect. At the cap the body is still
+        // accepted, with its reason.
+        [
+            "an escaped backslash before the closing quote, then nesting exactly at the cap (level 32)",
+            `{"reason": "maintenance", "note": "tail \\\\", "pad": ${"[".repeat(cap - 1)}${"]".repeat(cap - 1)}}`,
+            plain,
+            "  reason: maintenance",
+        ],
+        [
+            "an escaped backslash before the closing quote, then nesting one past the cap (level 33)",
+            `{"reason": "maintenance", "note": "tail \\\\", "pad": ${"[".repeat(cap)}${"]".repeat(cap)}}`,
+            plain,
+            null,
+        ],
         // A closing bracket with nothing open is malformed, and it comes
         // first: the scan stops there and leaves it to the parser, which
         // rejects the text without recursing into what follows.
