@@ -131,6 +131,15 @@ the pack is not a disable either: a deselected pack's rendered files stay in
 place and keep loading. The file is the only lever that survives updates and
 needs no profile change.
 
+`vh-agent-harness doctor` reads the same file, read-only, for its
+`output-cap-pack` hint — the check that WARNs when a provider or model the
+rule table matches is configured while this pack is not in effect (not
+selected, nothing at its plugin path). While the file turns the policy off, the
+hint is not shown; a malformed file counts as off there too, and the SKIP line
+says so. The check never follows a symbolic link (the plugin's own read would),
+so a link at that path does not silence the hint. The hint only suggests:
+nothing selects the pack on the project's behalf.
+
 ## Relationship to the core shim
 
 - `.opencode/plugins/maxoutputtokens.js` (core) keeps the `{ id, server }`

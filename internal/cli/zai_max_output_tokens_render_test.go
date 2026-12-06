@@ -322,10 +322,15 @@ func TestZaiMaxOutputTokens_PackUnitEditIsOverwritten_DeleteIsRestored(t *testin
 
 // TestZaiMaxOutputTokens_DeselectingPackLeavesInstalledCopyInPlace: removing
 // the pack from `overlays:` stops staging its unit but leaves the rendered
-// copy on disk — OpenCode keeps auto-loading it, so the policy stays active.
-// The per-project opt-out file is therefore the only lever that actually
-// turns the policy off (documented in the pack README).
+// copy on disk — OpenCode keeps auto-loading it, so the policy stays active
+// (and doctor's `output-cap-pack` check says so, as INFO, once a matching
+// provider or model is configured). The per-project opt-out file is therefore
+// the only lever that actually turns the policy off (documented in the pack
+// README).
 func TestZaiMaxOutputTokens_DeselectingPackLeavesInstalledCopyInPlace(t *testing.T) {
+	// The doctor assertions below read the user-level OpenCode config (the
+	// output-cap-pack check): keep the real one out of the fixture.
+	home := isolateUserOpencodeConfig(t)
 	root := t.TempDir()
 	seamInstallInto(t, root) // the full recipe selects the pack
 	packPlugin := readLive(t, root, packOutputCapPluginRel)
@@ -359,17 +364,34 @@ func TestZaiMaxOutputTokens_DeselectingPackLeavesInstalledCopyInPlace(t *testing
 	if got := readLive(t, root, coreOutputCapShimRel); !bytes.Equal(got, embeddedOutputCapShim(t)) {
 		t.Errorf("the core shim must stay in place after the pack is deselected")
 	}
-	// Nothing tells the operator the copy is still there: the deselected unit
-	// is unclassified (not a managed path), so doctor neither reports it nor
-	// fails. This pins the CURRENT behaviour the pack README relies on ("a
-	// deselection is not a disable"); if orphan reporting ever lands, flip
-	// this deliberately and update the README with it.
+	// The deselected unit is unclassified (not a managed path), so the drift
+	// checks neither report it nor fail on it. With NO matching provider or
+	// model configured, doctor's output-cap-pack check has nothing to suggest
+	// and does not name the copy either.
 	dout := seamDoctorOut(t, root)
 	if strings.Contains(dout, packOutputCapPluginRel) {
-		t.Errorf("doctor is not expected to report the deselected pack unit; got a mention of %s:\n%s", packOutputCapPluginRel, dout)
+		t.Errorf("with nothing matching configured, doctor is not expected to report the deselected pack unit; got a mention of %s:\n%s", packOutputCapPluginRel, dout)
 	}
 	if !strings.Contains(dout, "result: HEALTHY") {
 		t.Errorf("doctor stays HEALTHY after the pack is deselected (the residue is invisible to it); got:\n%s", dout)
+	}
+	// "Deselection is not a disable", said by doctor: once a matching
+	// provider/model IS configured, the output-cap-pack check reports the
+	// leftover copy as one INFO line saying it matches the shipped plugin —
+	// never a WARN to re-add the pack, never a FAIL. See
+	// doctor_output_cap_pack.go and README.agent.md.
+	writeFileUnder(t, home, "opencode/opencode.json",
+		outputCapProviderConfigJSON("zai-coding-plan", "glm-5.4"))
+	dout = seamDoctorOut(t, root)
+	lines := outputCapResultLines(dout)
+	if len(lines) != 1 {
+		t.Fatalf("doctor must report the output-cap-pack check exactly once; got %d line(s):\n%s", len(lines), dout)
+	}
+	if lines[0].tier != tierInfo || !strings.Contains(lines[0].detail, packOutputCapPluginRel) {
+		t.Errorf("an installed-but-deselected copy must be reported as INFO naming its path; got %q %q", lines[0].tier, lines[0].detail)
+	}
+	if !strings.Contains(dout, "result: HEALTHY") {
+		t.Errorf("the INFO line must leave doctor HEALTHY; got:\n%s", dout)
 	}
 }
 

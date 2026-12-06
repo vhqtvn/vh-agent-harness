@@ -65,6 +65,24 @@ vh-agent-harness update                 # apply platform_managed + active overla
 vh-agent-harness doctor                 # lint the result
 ```
 
+**Act on an `output-cap-pack` hint.** `doctor` raises it when a configured
+provider or model is one a shipped **output-cap pack** exists for but no such
+pack is in effect (an existing install or `--minimal` does not receive one):
+
+- `output-cap-pack WARN` — when the project wants that model-specific
+  output-token cap, follow the remedy the line prints (it names the pack, the
+  profile entry, `update`, and the opencode restart). Nothing is enabled until
+  someone makes that change — never select the pack on the project's behalf
+  unasked. When the project does not want it, write the opt-out file the line
+  names, as a regular file (the check does not follow a link); the hint then
+  stops.
+- `output-cap-pack INFO` — the pack is deselected but something sits at its
+  plugin path: a copy that matches the shipped plugin, or an entry the check
+  could not verify (the line says which). Nothing to add.
+
+`vh-agent-harness overlay docs <pack>` prints the pack's README (matching
+rule, assigned value, opt-out) before anyone decides.
+
 > **Editing `templates/core/` in the working tree?** Run `make update`, not a
 > bare `vh-agent-harness update`. `update` renders from the binary's embedded
 > copy, which may be older than your working-tree edits and will silently

@@ -92,6 +92,7 @@ var doctorCmd = &cobra.Command{
   redlines        private-redlines registry hygiene (applicability-gated) FAIL if sensitive registry tracked/unignored; WARN if unreadable/insecure-mode; PASS with opaque binding ids; OMITTED (no section) when no registry
   dead-grants     per-agent grants reachable past the shell-guard engine   FAIL if a dead allow/ask grant exists (an ask is an interaction promise that can never fire); INFO if only redundant dead deny grants; SKIP no opencode.jsonc — Grants denied only by project-owned forbidden-pattern rules are out of scope and not counted here.
   cohort-links    installed .opencode/ JS tree ES-module link integrity   FAIL if a proven broken import edge touches the active platform set (importer or provider currently renders — includes preserved/diverged platform files; blocks release G0c); WARN if adopter-internal proven edges or unknown findings (dynamic imports, unsupported syntax — unknown never FAILs); SKIP uninitialized — link integrity only; behavior of preserved files is not verified
+  output-cap-pack a shipped output-cap overlay pack is configured for but not in effect  WARN if a matching provider/model is configured and the pack is neither selected nor installed (detect-and-suggest with the remedy; advisory only; NEVER FAIL); INFO if the pack is deselected but its plugin is still installed; SKIP if the pack is selected, nothing matches, or the project opted out
 
 When the pause-on-new-work sentinel (.opencode/state/pause-new-work.json, or
 its OPENCODE_STATE_ROOT location) is present, one informational "note:" line
@@ -207,6 +208,12 @@ var doctorReleaseRouting = map[string]string{
 	"recurrence-state":      "control",
 	"closeout-reach":        "control",
 	"redlines":              "control",
+	// output-cap-pack reads the project config (tracked opencode.jsonc) but a
+	// match can come from the LIVE user-level OpenCode config alone, and the
+	// pack selection plus the installed plugin copy are live state — the
+	// same shape as subagent-depth. It never FAILs, so the class only routes
+	// the verdict.
+	"output-cap-pack": "control",
 }
 
 const (
@@ -827,6 +834,20 @@ func runDoctor(cmd *cobra.Command, _ []string) (err error) {
 	clr := checkCohortLinks(abs)
 	fmt.Fprintln(out, "    "+clr.String())
 	applyTier(clr.tier, &problems, &warns)
+
+	// Check #29 — output-cap-pack (detect-and-suggest for the overlay pack
+	// that carries the model-keyed output-token cap). Existing installs and
+	// `install --minimal` receive only the inert core shim, so a configured
+	// model the pack would match falls back to the runtime's own output
+	// allowance until the pack is selected by hand. The check DETECTS that
+	// state and SUGGESTS the remedy; it enables nothing and never FAILs (the
+	// SAFETY LAYER INFORMs). Read-only over the project and user-level
+	// OpenCode configs; it prints provider ids and model ids only — never a
+	// value from provider options. See doctor_output_cap_pack.go.
+	fmt.Fprintln(out, "  output-cap-pack:")
+	ocr := checkOutputCapPackHint(abs)
+	fmt.Fprintln(out, "    "+ocr.String())
+	applyTier(ocr.tier, &problems, &warns)
 
 	// Pause advisory (the SAFETY LAYER INFORMs). One line when the
 	// pause-on-new-work sentinel is present in the target, nothing when it is

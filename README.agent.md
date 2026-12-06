@@ -47,6 +47,19 @@ vh-agent-harness update           # applies platform_managed + active overlay_ex
 vh-agent-harness doctor           # lint the result
 ```
 
+Read doctor's `output-cap-pack` line. A **WARN** there means a configured
+provider or model is one the `zai-max-output-tokens` pack would cap (see
+"Shipped overlay packs") but no output-cap pack is in effect — an EXISTING
+install or `install --minimal` receives only the inert core shim. When the
+project wants that cap, follow the remedy the line prints (add the pack under
+`overlays:` in `.vh-agent-harness/vh-harness-profile.yml`, run
+`vh-agent-harness update`, restart opencode); when it does not, write the
+opt-out file the line names as a regular file
+(`.opencode/repo-configs/maxoutputtokens-zai.json`, `{"enabled": false}`) and
+the hint stops. Nothing is enabled on the project's behalf, and nothing runs
+`doctor` for you: the hint reaches whoever runs this loop or reads the
+`update` footer.
+
 To see what changed in a release and how to migrate, inspect its migration note
 (see "Common tasks" → "Inspect migration notes for a release").
 
@@ -215,7 +228,7 @@ real target locations.
 | `.opencode/repo-configs/forbidden-patterns.project.js` | (seeded blank) Project deny-rules (import builders from `forbidden-patterns.core.js`; each rule needs a `why`). |
 | `.opencode/repo-configs/review-tiers.json` | (optional; not seeded) Commit-reviewer panel roster override on the legacy path — shipped recipe file (copy/edit to configure panel composition; see "Commit-reviewer panel" below). A live review reads it only while no compiled roster is active (see "Review roster compiler" below). |
 | `.opencode/repo-configs/review-roster.json` | (optional; not seeded) Repo-level declaration file for the opt-in review-roster compiler — shipped recipe file (copy/edit; see "Review roster compiler" below). Read only while `core/review-roster` is selected; the harness never writes it. |
-| `.opencode/repo-configs/maxoutputtokens-zai.json` | (optional; not seeded, never rendered) Per-project opt-out of the `zai-max-output-tokens` output-token cap — shipped recipe file (`vh-agent-harness example .opencode/repo-configs/maxoutputtokens-zai.json > .opencode/repo-configs/maxoutputtokens-zai.json`; live body `{"enabled": false}`). Read whenever the installed pack plugin is loaded — a rendered copy stays on disk and keeps loading after the pack is deselected; selecting the pack controls future rendering. Read on every request; absent = the cap policy is on. Not gitignored. See "Output-cap opt-out" below. |
+| `.opencode/repo-configs/maxoutputtokens-zai.json` | (optional; not seeded, never rendered) Per-project opt-out of the `zai-max-output-tokens` output-token cap — shipped recipe file (`vh-agent-harness example .opencode/repo-configs/maxoutputtokens-zai.json > .opencode/repo-configs/maxoutputtokens-zai.json`; live body `{"enabled": false}`). Read whenever the installed pack plugin is loaded — a rendered copy stays on disk and keeps loading after the pack is deselected; selecting the pack controls future rendering. Read on every request; absent = the cap policy is on. Also read, read-only, by `vh-agent-harness doctor` (`output-cap-pack`): a regular file with the policy off silences that check's hint. Not gitignored. See "Output-cap opt-out" below. |
 | `.vh-agent-harness/config-transform.mjs` | (seeded blank) Project permission transform (F-intent). Returns typed `permissionPatches` merged into every render. NO raw config mutation. See "Permission transform (F-intent)" below. |
 | `.vh-agent-harness/config-transform.core.mjs` | (regenerated) Harness-owned types + Decision constants + builder helpers for the transform. Import, do not edit. |
 | `.opencode/plugins/compaction-primitives.project.md` | Project compaction-recovery block (operational primitives an agent needs after context loss). |
@@ -1431,8 +1444,12 @@ nonexistent:
   malformed, non-object or wrong-typed file counts as OFF with one stderr
   warning). Deselecting the pack is NOT a disable — its rendered plugin stays
   on disk and keeps loading — and an edit to the plugin is overwritten on
-  every `update`; the file is the only lever. See "Output-cap opt-out" below,
-  or run `vh-agent-harness overlay docs zai-max-output-tokens`.
+  every `update`; the file is the only lever. **Detect-and-suggest:** nothing
+  enables the pack for an existing install, but `vh-agent-harness doctor`
+  WARNs (`output-cap-pack`, advisory only — never FAIL, doctor stays HEALTHY)
+  when a provider or model the rule table would match is configured while the
+  pack is not in effect, and prints the remedy above. See "Output-cap opt-out"
+  below, or run `vh-agent-harness overlay docs zai-max-output-tokens`.
 
 Each renders into `.opencode/` on `update` exactly like a project-local pack.
 The three pilots (`formal-verification-pilot`, `resolve-first-pilot`,
@@ -1743,8 +1760,10 @@ no policy at all:
 Do not edit or delete the rendered plugin to turn the policy off: while the
 pack is selected, `.opencode/plugins/maxoutputtokens-zai.js` is overwritten
 from the embedded copy on every `update`, and a deselected pack leaves its
-rendered files in place (they keep loading; `doctor` does not report them).
-The core plugin `.opencode/plugins/maxoutputtokens.js` is an inert
+rendered files in place (they keep loading; doctor's `output-cap-pack` check
+reports the leftover plugin as one INFO line once a matching provider or model
+is configured, and says nothing about it otherwise). The core plugin
+`.opencode/plugins/maxoutputtokens.js` is an inert
 compatibility shim — it keeps the loader shape and never changes a request; a
 hand-edited or unknown-provenance copy of it is preserved by `update` and may
 still run the former rule table, so compare it with
@@ -1752,6 +1771,49 @@ still run the former rule table, so compare it with
 (matching rule, assigned value, the cases left untouched, the migration
 obligation) lives in the pack README
 (`vh-agent-harness overlay docs zai-max-output-tokens`).
+
+**Detect-and-suggest (`doctor`, check `output-cap-pack`).** Nothing enables the
+pack for an existing install, so `vh-agent-harness doctor` is the surface that
+says the cap is missing. It reads the same OpenCode config files as
+`subagent-depth` — the project `opencode.json` / `opencode.jsonc`, the user
+config dir's `opencode/opencode.json{,c}`, and `~/.opencode.json` — read-only,
+and WARNs when a provider or model the pack's rule table would match
+(`<providerID>/<modelID>`, case-insensitive substring: a `provider` key, a key
+under `provider.<id>.models` or its `id`, or a literal top-level
+`model`/`small_model` of the form `provider/model`) is configured while the
+pack is **not in effect** (not in the profile's `overlays:`, and nothing at
+its plugin path). The WARN names the pack and every remedy step, and the
+opt-out file as the alternative.
+
+Detection limits, stated plainly: a provider declared without a `models` map
+takes its model ids from the runtime's registry, so the check sees only the
+provider's own id and detects it only when that id matches; `{file:…}`
+references are never resolved (the value is not a model id); and per-agent
+`agent.<name>.model` bindings are not candidates. A vendor model bound only at
+agent level, with no matching `provider` key and no top-level `model`, is not
+detected.
+
+A regular file at the opt-out path silences the hint: with
+`{"enabled": false}` — or any malformed shape, exactly as it turns the
+plugin's policy off — the check SKIPs instead of warning, so an install that
+does not want the cap is not told to add it. The check never follows a
+symbolic link, while the plugin's own read would follow it and read its
+target, so a link at that path does not silence the hint: the WARN stays and
+carries a note saying the runtime policy was not assessed.
+
+When the pack is deselected but something sits at its plugin path, the check
+prints INFO instead of the WARN and says only what it established: a readable
+regular file whose bytes equal the embedded pack unit "matches the shipped
+plugin"; anything else (different bytes, an unreadable file, a symbolic link,
+a directory) is called an unverified entry, and the line says that whether
+opencode loads it and whether the cap applies were not checked.
+
+The check prints provider ids and model ids only: never a value from
+`provider.<id>.options` (API keys, base URLs, headers), never raw config
+text, and never a user-level config path (a match is attributed to
+`project config` or `user config`). It is advisory — SKIP, INFO or WARN,
+never FAIL — so it never makes doctor UNHEALTHY and never blocks a release,
+and it is on-demand: nothing runs `doctor` automatically.
 
 ## Permission transform (F-intent)
 
@@ -2813,7 +2875,8 @@ export default function transform({ context }) {
   staged-errata-content, behavioral-closure, dev-stale-embed, f1-envelope,
   f1-f2-consistency, f2-pairs, head-progress, complexity-advisory,
   recurrence-state, exec-sandbox-floor, shipped-pilots, closeout-reach,
-  rewrite-parity, dead-grants, cohort-links). When the pause-on-new-work
+  rewrite-parity, dead-grants, cohort-links, output-cap-pack). When the
+  pause-on-new-work
   sentinel is present, one informational `note: pause-new-work …` line
   precedes the summary (see *Pause on new work*): it is not a check, is not
   counted, and changes no verdict or exit code. When the install itself
@@ -2880,8 +2943,38 @@ export default function transform({ context }) {
   itemized` — count stated, never pretended zero, carrying the literal rider)
   while the non-vendor unknowns stay itemized and PROVEN broken edges stay
   itemized regardless of location (facts, not noise) — reporting only, never
-  suppression, no expected count hardcoded. The
-  `head-progress` check reads the commit-gate's
+   suppression, no expected count hardcoded. The
+   `output-cap-pack` check (#29) is DETECT-AND-SUGGEST for the overlay pack
+   that carries the model-specific output-token cap (`zai-max-output-tokens`;
+   see "Output-cap opt-out" below for the full contract). It reads the same
+   OpenCode config files as `subagent-depth` (the project
+   `opencode.json`/`opencode.jsonc`, the user config dir's
+   `opencode/opencode.json{,c}`, and `~/.opencode.json`), read-only, and
+    WARNs when a provider or model the pack's rule table would match is
+    configured while the pack is not in effect — not selected in the profile,
+    nothing at its plugin path — so those models keep the runtime's
+    default output allowance. The WARN names the pack and the remedy (add
+    `overlays: [zai-max-output-tokens]` to the profile, `vh-agent-harness
+    update`, restart opencode) and the per-project opt-out file as the
+    alternative; a regular opt-out file also silences the hint (a symbolic
+    link there is not followed, and does not). Tiers: SKIP when the pack is
+    selected, when nothing matches (that SKIP names no pack), when no config is
+    readable, or when the project opted out; INFO when the pack is deselected
+    but something sits at its plugin path — the line says whether it matches
+    the shipped plugin or is an unverified entry, and never claims it is
+    loaded, so re-adding the pack is not suggested; otherwise WARN. Detection
+    limits (a provider without a `models` map is detected only by its own id;
+    `{file:…}` references and per-agent `agent.<name>.model` bindings are not
+    resolved) are stated under "Output-cap opt-out". It
+    prints provider ids and model ids only — never anything from
+   `provider.<id>.options` (API keys, base URLs, headers), never raw config
+   text, and never a user-level config path (a match is attributed to
+   `project config` or `user config`). It never FAILs — so it never makes
+   doctor UNHEALTHY and never blocks release G0c — and it enables nothing:
+   nothing selects the pack on the project's behalf. It is release-context
+   class `control`. Nothing runs `doctor` automatically: the hint reaches
+   whoever follows the `update` footer or the upgrade loop. The
+   `head-progress` check reads the commit-gate's
   durable closeout ledger (`.git/commit-gate/closeouts.log`) and WARNs when the
   last N (default 3, env `COMMIT_GATE_STALE_HEAD_THRESHOLD`) successful closeouts
   all recorded the same `post_commit_head` — a flatline signalling commits may
@@ -3930,12 +4023,13 @@ operator release-prep. The ceremony produces THREE sequential single-path
 (manifest) — so that at tag time `HEAD = M`, `HEAD^ = R`, and `HEAD^^ = N`.
 The release-tag wrapper's deterministic gates refuse the tag unless each
 commit binds to its predecessor exactly. The wrapper also runs **G0c**
-  (`vh-agent-harness doctor` — all 28 checks, including #12 defer-liveness,
-  #13 staged-errata-content, #14 behavioral-closure, #15 dev-stale-embed,
-  #16 f1-envelope, #17 f1-f2-consistency, #18 f2-pairs, #19 head-progress,
-  #20 complexity-advisory, #21 recurrence-state, #22 exec-sandbox-floor,
-  #23 shipped-pilots, #24 closeout-reach, #25 rewrite-parity,
-  #26 private-redlines, #27 dead-grants, and #28 cohort-links)
+  (`vh-agent-harness doctor` — all 29 checks, including #12 defer-liveness,
+   #13 staged-errata-content, #14 behavioral-closure, #15 dev-stale-embed,
+   #16 f1-envelope, #17 f1-f2-consistency, #18 f2-pairs, #19 head-progress,
+   #20 complexity-advisory, #21 recurrence-state, #22 exec-sandbox-floor,
+   #23 shipped-pilots, #24 closeout-reach, #25 rewrite-parity,
+   #26 private-redlines, #27 dead-grants, #28 cohort-links, and
+   #29 output-cap-pack)
   as a hard machine gate
   AFTER the clean-worktree
 gate (G0b) and BEFORE the readiness-pass artifact gate (G1-G5). A

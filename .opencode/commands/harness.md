@@ -51,7 +51,10 @@ when asked to add an agent, command, or skill.
    `vh-agent-harness update`.
 10. Verify: `vh-agent-harness doctor`; confirm the rendered
     `.opencode/agents/<name>.md` and the agent block in `opencode.jsonc`;
-    restart OpenCode so the new roster loads.
+    restart OpenCode so the new roster loads. If doctor reports an
+    `output-cap-pack` hint, follow its printed remedy when the project wants
+    that cap, or the opt-out it names when it does not — never select the
+    pack on the project's behalf unasked.
 
 Worked reference overlay: run `vh-agent-harness example` to list every
 configurable file, then print the embedded pack skeleton with

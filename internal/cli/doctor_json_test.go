@@ -15,8 +15,8 @@ package cli
 // when coverage is incomplete. These tests pin:
 //
 //   1. the routing registry covers EVERY result name doctor can emit
-//      (a static 31-name list mirrored here — adding a check without a
-//      class fails this test);
+//      (the static list doctorReleaseRoutingRegistry below mirrors the
+//      routing map — adding a check without a class fails this test);
 //   2. an unclassified name fails coverage (synthetic FAIL entry);
 //   3. the line capture parses result lines (including the two-token
 //      "eval.js" name) and the suppress mode forwards nothing;
@@ -55,6 +55,7 @@ var doctorReleaseRoutingRegistry = []string{
 	"node", "eval.js", "subagent-depth", "defer-liveness", "config-refs",
 	"staged-errata-content", "dev-stale-embed", "head-progress",
 	"complexity-advisory", "recurrence-state", "closeout-reach", "redlines",
+	"output-cap-pack",
 }
 
 func TestDoctorReleaseRoutingRegistryComplete(t *testing.T) {
