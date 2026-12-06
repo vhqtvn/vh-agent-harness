@@ -1,6 +1,6 @@
 ---
 name: harness-operator
-description: "Operate the {{PROJECT_NAME}} agent harness itself — install, self-update, run the upgrade loop, read release migration notes, and use guide/update/doctor. Load this skill when asked to install, update, or operate the harness, or to read what changed in a release."
+description: "Operate the {{PROJECT_NAME}} agent harness: install, self-update, upgrade loop (one repo or a fleet), migration notes, guide/update/doctor, non-regular-entry refusals, pause advisories, release readiness. Load to install, update, operate or release the harness."
 compatibility: opencode
 ---
 
@@ -22,7 +22,11 @@ Load this skill when the task is any of:
 - running a release upgrade (`self-update` → `update` loop),
 - previewing or applying a corpus refresh (`update --dry-run` / `update`),
 - reading what changed in a release and how to migrate (`help migrate`),
-- health-checking the install (`doctor`), or
+- health-checking the install (`doctor`),
+- running the same update over many repositories (`vh-agent-harness fleet`),
+- reading a refusal that names a symbolic link, a directory, a named pipe or
+  a socket, or a "Pause on new work is ENGAGED" message, or
+- checking whether the install is ready for a release, or
 - deciding what to edit when a generated file is wrong.
 
 ## The core loop
@@ -127,6 +131,139 @@ behavior of preserved files is not verified*.
   proven breakage FAILs (blocks release), adopter-internal breakage and
   unknown findings (dynamic imports, unsupported syntax) WARN only.
 
+## Running the update across many repositories (`fleet`)
+
+`vh-agent-harness fleet` runs the SAME in-process update (the apply of
+`update --target <repo>`) sequentially, in allowlist order, over the
+repositories named in an operator-written allowlist. It is a thin runner:
+every `update` safeguard and refusal still applies per repository.
+
+- **Allowlist:** `$XDG_CONFIG_HOME/vh-agent-harness/fleet.json` (when that
+  variable is set to an absolute path), else
+  `~/.config/vh-agent-harness/fleet.json`. The harness NEVER creates or
+  writes it. Strict JSON:
+
+  ```json
+  { "version": 1, "repos": [ { "path": "<path>", "enabled": true, "note": "..." } ] }
+  ```
+
+  `path` is absolute, `~/...`, or relative to the allowlist's directory;
+  `$VAR`, globs and backticks are never expanded. Unknown keys, `null`
+  entries and duplicate paths are refused before any repository is touched.
+- **Verbs:** `fleet list` validates the allowlist and inspects each
+  repository read-only. `fleet preview` adds the update dry-run (nothing
+  persistent is written). `fleet apply` previews each repository, then
+  applies it — there is no confirmation prompt and no `--yes`.
+- **Order:** `fleet list` → `fleet preview` → `fleet apply`, then
+  `vh-agent-harness doctor` in each repository. `--only <path>`
+  (repeatable) selects a subset. On `fleet preview` and `fleet apply`
+  only, `--keep-going` is the default and `--fail-fast` stops at the
+  first refused, failed or incomplete repository; `--verbose` prints the
+  update report under each repository (`fleet list` takes `--only` only).
+- **The fleet has no write of its own.** Its report is stdout and the
+  update path's diagnostics go to stderr — redirect both to keep them
+  (`vh-agent-harness fleet apply > fleet-$(date +%F).log 2>&1`). It
+  has no equivalent of `--prune-orphans`, `--allow-stale-corpus`,
+  `--allow-broken-cohort` or `--force`: nothing is pruned, no refusal is
+  overridden, and an uninitialized directory is never adopted. A refused
+  repository is left byte-identical and is reported with a message that
+  carries the remedy — usually the update path's own; a stale source
+  checkout, and a cohort-link refusal that `fleet preview` announces,
+  carry the fleet's own.
+- **Restart notice:** `fleet apply` lists the repositories whose OpenCode
+  inputs changed in this run (`opencode.jsonc`, a `{file:}`-referenced
+  path, the roster artifact, or a skill the update wrote). Restart the
+  sessions running there — the harness cannot.
+- **Stale source checkouts:** a target that is itself a harness source
+  checkout is `refused` by `fleet apply` when the binary's embedded corpus
+  differs from the checkout's `templates/core/` or cannot be compared with
+  it (`fleet preview` only warns that it reflects the BINARY's corpus).
+  Run `make update` there. A fresh source checkout proceeds like any other
+  repository.
+
+## Entries that are not regular files (refusals)
+
+For the paths named below, the harness inspects the entry (`os.Lstat`)
+before it opens or writes it. An entry that is not a regular file — a
+symbolic link, a directory, a named pipe, a socket, a device — is never
+read, never followed and never written through: opening a named pipe
+blocks until a writer appears, and a write through a link would overwrite
+whatever the link resolves to, not the named path.
+
+- **Refuses the command**, naming the path, the kind and the remedy:
+  - the harness profile (`.vh-agent-harness/vh-harness-profile.yml`) for
+    `update`, `update --dry-run`, `doctor`, `diff` and `accept-platform` —
+    a symbolic link included, wherever it points;
+  - the project-owned inputs (`.vh-agent-harness/AGENTS.mission.md`,
+    `.vh-agent-harness/docs-overrides.yml`,
+    `.vh-agent-harness/project.config.json`) for `update`, the fleet and
+    `install`, and `.vh-agent-harness/docs-overrides.yml` for `docs`;
+  - any destination of the apply's plan, for `update` and `install`: the
+    whole run is refused before anything is written, and `update --dry-run`
+    previews the refusal.
+- **Reports instead of blocking:** the read-only surfaces — `doctor`'s
+  `managed-drift` (FAIL) and `diff` (`non-regular-entry`), each naming the
+  path and its kind, and likewise the drift check behind `preflight` —
+  report such an entry and never open it. The cohort sweep behind
+  `cohort-links` never opens it either, but omits it without naming it.
+- **One exception, by design:** the project-owned inputs and the `fleet`
+  allowlist may be symbolic links to a regular file (a dotfiles manager
+  may link them). A link to an entry that is not a regular file is
+  refused. A dangling link is the one difference: a project-owned input
+  then reads as absent, while the `fleet` allowlist is refused.
+- **Remedy:** the refusal names it. For the profile: remove or move the
+  entry aside by hand, then re-run the command.
+- **Known limits, not guarantees:** `install`, `overlay new`, `overlay list`
+  and `guide` still read the profile with an ordinary read, so the
+  inspect-first refusal does not cover them there. Other reads are
+  ordinary reads too — the lineage record and the origin-hash store
+  (`update` reads both before its destination preflight inspects them),
+  the ownership overrides, the target a `docs` override names, the root
+  `AGENTS.md` that `doctor` compares, and the inputs of `doctor`'s
+  armed-schema, skills, packs and config checks. And every inspection is a
+  step of its own ahead of the read or write it guards, so an entry swapped
+  in between the two can still be opened or written through.
+
+## The pause on new work (`pause-new-work`) and its advisories
+
+`vh-agent-harness pause-new-work {engage|status|disengage}` writes or
+removes a sentinel file at `.opencode/state/pause-new-work.json` (or under
+`OPENCODE_STATE_ROOT`). The file EXISTING means ENGAGED; nothing engages it
+by itself — there is no auto-engagement, and only the operator engages or
+disengages.
+
+- **What it is:** a repo-scoped pause on NEW work across the enumerated
+  dispatch seams — coordination task activation (`ready` → `working`),
+  bgshell launch and resume, OpenCode TaskTool dispatch (`tool: "task"`),
+  and the dispatch commands `/implement`, `/implement-goal`, `/research`,
+  `/solution-brief` and `/deep-research` (the last only where its pack is
+  selected).
+- **What it is NOT:** not a global pause, not an abort/kill switch, not an
+  agent-loop interlock. Nothing running is cancelled — but a workflow
+  stalls when its next step needs a new child dispatch, and nothing resumes
+  by itself: the refused step must be retried after the pause is
+  disengaged. No review or commit gate is relaxed while it is engaged.
+- **Reading the advisories:**
+  - A refused dispatch prints `Pause on new work is ENGAGED`, the time and
+    the reason when the sentinel records them, and
+    `refused: <operation>`. Read "In-flight work is NOT affected" as
+    "nothing running is cancelled", not as a promise that a running
+    workflow finishes.
+  - A `DEGRADED` line in that message means the sentinel could not be read
+    cleanly; covered new work is refused as a precaution. Recover with
+    `pause-new-work status` or `pause-new-work disengage`.
+  - While the sentinel is present, `vh-agent-harness doctor` prints one
+    informational `note: pause-new-work …` line before its summary, and
+    `vh-agent-harness uninstall` ends with a note saying the pause is
+    retained and how to clear it. Both are advisory only: the pause is
+    never a doctor check, never changes a verdict or an exit code, and is
+    absent from `doctor --json`.
+- **Housekeeping:** `/pause-new-work {engage|status|disengage}` is the
+  OpenCode-side form of the same verbs. The sentinel lives under the
+  drift-exempt `.opencode/state/` subtree, so it never trips
+  `managed-drift`. A directory at the sentinel path reads as engaged
+  (degraded) and is never removed by `disengage` — clear it by hand.
+
 ## Reading migration notes
 
 Every release ships a migration note so operators and agents know what changed
@@ -146,6 +283,44 @@ and how to migrate:
 Notes describe **consumer-visible** changes, the automated migration sequence,
 watch-outs, verification commands, and rollback. Read the note for the version
 you are upgrading to before running the loop above.
+
+## Release readiness
+
+A release is cut through the project's release tooling, never through raw
+`git tag` or `git push`. The harness contributes three things every install
+can run, and one optional pack.
+
+1. **`vh-agent-harness doctor` is the health gate.** Release-relevant checks
+   include `managed-drift` (the rendered tree is in sync), `cohort-links`
+   (JavaScript link integrity; platform-bound breakage FAILs),
+   `defer-liveness` (an open `defer-*` or `errata-*` card must not
+   contradict a migration note that has shipped or is about to ship; an
+   unreadable card fails the check too),
+   `staged-errata-content` (a staged erratum must be in that note),
+   `behavioral-closure` (a closeout must not claim `proven` without a
+   proven crux) and — in a source checkout only — `dev-stale-embed`
+   (WARN). Resolve every FAIL before a release; where the project's
+   release wrapper runs doctor, anything but HEALTHY refuses the tag.
+2. **`vh-agent-harness defer-triggers`** evaluates which DEFER and
+   follow-up cards' triggers are currently met. It is promoter-use-only: it
+   prints a report and exits 0 when the run succeeds (a checker or setup
+   failure exits non-zero), and is never wired into a commit hook.
+3. **`vh-agent-harness release inject-errata --note <migration note>`**
+   injects every staged erratum into the note that is about to ship and
+   flips its card to `completed`. Run it before the note is committed; it
+   is a no-op when nothing is staged.
+4. **The `release` overlay pack** (`capabilities: [core/release]` or
+   `overlays: [release]`) ships the `releaser` agent. It derives the next
+   version from conventional commits, has the migration note, the readiness
+   artifact and the DEFER manifest committed in that order — each through
+   the gated `committer` — and then tags ONCE through the project's
+   sanctioned release-tag wrapper. The wrapper is project-supplied and
+   tag-only: it stages and commits nothing, and its release mutations are
+   the annotated tag and the optional push (a project's wrapper may run
+   its own release gates first). The pack ships no readiness reporter; a
+   project supplies the step
+   that writes the readiness artifact. Read the rendered `releaser` agent
+   for the full contract.
 
 ## Profile and capabilities (the agent roster)
 
