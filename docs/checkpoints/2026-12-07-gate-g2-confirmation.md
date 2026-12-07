@@ -159,6 +159,7 @@ Recorded, not acted on.
 
 - **Release notes owed.** The migration note of the next actually named version carries the status disclosure in decision record Section 22.6 (item 16), linking Section 22. Trigger: that version is chosen. No placeholder file exists.
 - **Operator item O4 is still open.** Whether the `v0.32.0` supersede counts for card `defer-release-tag-production-observation-receipt` (`docs/checkpoints/2026-12-05-v0.32.0-release.md`, Section 14). This slice does not touch it.
+  2026-12-07: O4 resolved (option C) — see the dated resolution in Section 14 of `docs/checkpoints/2026-12-05-v0.32.0-release.md`.
 - **The two receipts stay transient.** If `tmp/` is cleared, §9 and decision record Sections 20.2 and 22.2 are what remains of the run.
 
 ## 11. State at close
