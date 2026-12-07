@@ -269,6 +269,8 @@ Phase Overview:
 ```
 
 ### Gate Definitions & Handoff Criteria
+*(2026-12-07: the amended Gate G2 reading of item 2 and the handoff-count waiver recorded under item 4 were explicitly confirmed by the operator for the delivered H2/H3 only, after their delivery on that basis under item 3 — see Section 22.)*
+
 1. **Gate G1 (H1 Entry $\to$ Completion):**
    - H1 may split into **H1a** (isolated resolver, schema tests, bootstrap inventory ledger in `bootstrap_inventory_test.go`) and **H1b** (seam wiring, agent markdown rendering, `--dry-run` plan emission).
    - *Requirement:* All Go tests (`go test ./...`), `gofmt`, and `make test-js` pass clean.
@@ -344,6 +346,8 @@ This section gathers amendments and working-basis updates following the landing 
 In accordance with preservation rules, original wording in earlier sections is kept and marked superseded or updated as working basis; no `lean` architectural statuses are upgraded prematurely (Decision 7's runtime acceptance remains outstanding until the canary; Decision 9 remains `lean`).
 
 ### 19.1 Gate G2: Amended Text & Working Basis
+*(2026-12-07: explicitly confirmed by the operator for the delivered H2/H3 only — see Section 22.)*
+
 On 2026-11-28, the operator's instruction was, verbatim, "there is auto gate, just do it" (recorded in checkpoint `2026-11-28T14-10-10-operator-rulings-h2.md`), given in reply to a coordinator message that proposed the amended gate text and a slice order. The direct operator ruling is that the repo's auto gate handles permission prompts for the canary's Docker commands. Acceptance of the amended Gate G2 text proposed by the architectural debate is the coordinator's reading of that instruction, not words the operator used; it remains open to explicit operator confirmation or rejection. The amended text is retained as the working basis:
 
 - **Original Gate G2 Text (Section 16.2, superseded as working basis on 2026-11-28):**
@@ -359,6 +363,8 @@ On 2026-11-28, the operator's instruction was, verbatim, "there is auto gate, ju
   5. *Installed-binary identity* (unless an explicit installed-binary verification run is retained).
 
 ### 19.2 Handoff Budget & Slice Sequence
+*(2026-12-07: the handoff-count waiver recorded below was explicitly confirmed by the operator for the delivered H2/H3 only — see Section 22.)*
+
 On 2026-11-28, following the operator's verbatim instruction ("there is auto gate, just do it") in reply to the coordinator's proposed slice sequence and budget order, the waiver of the three-handoff count constraint is the coordinator's reading of that instruction, not words the operator used; it remains open to explicit operator confirmation or rejection. The earlier budget statement in Section 16 ("Gate G3 requires the handoff engineering budget is reconciled") and the strict 3-handoff limit are superseded as the working basis.
 
 The actual delivery sequence proceeds across five discrete slices as the working basis:
@@ -451,6 +457,8 @@ The H2 canary exposed that OpenCode loads a shipped agent file from its body onl
 - The earlier wording in Section 19.3 naming `.opencode/agents/commit-reviewer-a.md` as the direct target of declared agent blocks is marked superseded on 2026-12-02.
 
 ### 20.2 Landed Status of Handoff H2 & Gate G2 Status
+*(2026-12-07: the confirmation question that the status note at the end of this subsection records as open is closed for the delivered H2/H3 only, by the operator's explicit ruling — see Section 22.)*
+
 All four H2 slices are landed and verified reachable on `main` (`git merge-base --is-ancestor <sha> main`, exit 0) `[re-derived]`; full durable receipts and verbatim `behavioral-closure` fences are recorded in `docs/checkpoints/2026-12-02-h2-landed.md`:
 1. **H2 Core (`9dfe70f`, `9dfe70f366d3d637a7bda55887521e7292c9fe82`):** `feat(review): consume compiled rosters with full-ID attribution` (22 files, +3575/−674) `[re-derived]`.
 2. **H2 Diagnostics (`9d07550`, `9d075505176bf1ad2a0b2c6b4e44703e59c22bf6`):** `feat(review): explain roster state in doctor and guide` (26 files, +11529/−190) `[re-derived]`.
@@ -498,6 +506,8 @@ This section records the landing of Handoff H3 (the thin allowlisted fleet runne
 Decision 9's thin-runner scope says the preflight "Validates repo profile versions and cleanliness before mutating" (Section 11). As implemented, that preflight is a **harness-compatibility** check `[re-derived]`: an initialized repository with a valid harness profile (an absent profile is `uninitialized`; an absent or regular lineage record is accepted, while a non-regular or unreadable lineage record is `non-regular-lineage`), a non-stale source checkout, and — through the update's own destination preflight and project-input inspection — the regular-file/directory state of every destination the apply plan writes, creates, seeds, or preserves (plus the post-apply destinations: always-on context documents, the composed `AGENTS.md` when the mission source resolves to a regular file, the proposals ledger, and the rendered-outputs manifest), while reads are inspect-first only for the inputs named in `docs/checkpoints/2026-12-03-h3-landed.md` Section 5 with the remaining plain reads listed in its Section 6. The fleet never runs git and never refuses a repository for uncommitted changes; `fleet list` reports each repository's compatibility on its `REPO` line (`compat=ok` and `compat=missing` were observed) and counts `ok` and `incompatible` in its summary. This is the reading the landed implementation carries, recorded so the word "cleanliness" is not read as a work-tree check; the ratified wording of Section 11 is left as it is, with a dated pointer.
 
 ### 21.3 Gate G3 Basis & Status Preservation
+*(2026-12-07: the basis recorded below was explicitly confirmed by the operator for the delivered H2/H3 only, in a ruling given after delivery; the text below describes the basis at delivery — see Section 22.)*
+
 - **Gate G3 rests on the coordinator's recorded reading of the amended Gate G2** (Section 19.1; Section 20.2), which this record keeps open to explicit operator confirmation or rejection, and on the handoff-count waiver read the same way (Section 19.2). H3 was delivered on that working basis, not on an operator-confirmed G2. The Gate G2 mechanics it leans on are proven only under the label **scripted model, real runtime** (binding run `20261202T220013Z-1486984`, 31/31) `[reported]`.
 - **No status is upgraded.** Decision 9 remains `lean` (medium confidence); Decision 7 remains `lean`; neither the amended Gate G2 nor the handoff-count waiver is confirmed by this section. H3 itself makes no runtime model claim.
 - **Full fleet management (H3-Full) remains deferred**, per Decision 9's ratified second paragraph: reconsider expansion after thin-runner acceptance identifies a concrete fleet requirement beyond its bounded scope. The trigger is that concrete requirement; it has not fired, and this section records none.
@@ -525,3 +535,74 @@ Items 10–15 are owed to the release notes alongside Section 19.11 items 1–4 
 | Gate review `approve` (four leaves, Spec axis evaluated) | The coordinator's handoff brief; `.git/commit-gate/closeouts.log:200` records the commit entry only | no (not independently checked) | `[reported]` |
 | Decision 9's "cleanliness" is harness compatibility | `h3-verification.md` §7; checkpoint Section 8 | yes | `[reported]` |
 | Decisions 7 and 9 remain `lean`; amended Gate G2 stays coordinator reading; full fleet management stays deferred | Frontmatter, Section 0, Section 11, Section 16, Section 19.1, Section 19.2, Section 20.2, Section 21.3 preserved without upgrade | yes | `[re-derived]` |
+
+---
+
+## 22. Amendments (2026-12-07 — Explicit G2 and Handoff-Count Disposition for Delivered H2/H3)
+
+This section records an operator ruling given on 2026-12-07 on the question Sections 19.1, 19.2, 20.2 and 21.3 left open: whether the amended Gate G2 text and the waiver of the three-handoff count, on which Handoffs H2 and H3 were delivered, are confirmed or rejected. The ruling is a limited confirmation. It takes effect on its date, covers the delivered H2 and H3 only, and asserts nothing about earlier explicit approval. Earlier text is preserved; each passage that recorded the question as open carries a dated pointer to this section. **No status is upgraded**: Decision 7 remains `lean`, Decision 9 remains `lean` (medium confidence), no evidence tier changes, and full fleet management (H3-Full) remains deferred on its existing trigger. Evidence tiers as in Sections 20 and 21: `[re-derived]` marks what was verified in the documentation session that wrote this section; `[reported]` marks what that session received or read and did not independently observe or execute.
+
+### 22.1 Operator Ruling
+- **Date:** 2026-12-07.
+- **What was put to the operator:** by the coordinator, four options, each stated in one line, for the open question that operator item O2 in `docs/checkpoints/2026-12-05-v0.32.0-release.md` and Watch-out 13 in `templates/migrations/v0.32.0.md` carry: confirm as recorded, reject both, confirm now with limits, or defer until a trigger. The four option texts are in Section 7 of `tmp/agent-runs/g2-h2-h3-solution-brief/brief.md` (local and transient).
+- **The operator's literal reply:** `C`.
+- **The statement that the reply selected**, verbatim as it was presented under the letter C `[re-derived]`:
+
+  > "Confirm now the amended Gate G2 and handoff-count waiver in §19.1/§19.2 for delivered H2/H3 only, without claiming prior explicit approval or adding evidence; keep Decisions 7 and 9 lean, preserve H3-Full’s existing trigger, and require applicable evidence, explicit acceptance and budget reconciliation for future G2-dependent work, with a separately authorized bounded real-model canary only where its acceptance claims require one; leave v0.32.0 unchanged."
+
+- **Attribution:** the operator typed the single character `C`. Every other word in the statement above is the coordinator's text. The statement is the ruling because the operator selected it, not because the operator wrote it, and it must not be quoted as the operator's words. The reply reached the author of this section through the coordinator's documentation instruction; the author did not observe the operator's turn `[reported]`.
+- **Effect:** the amended Gate G2 text (Section 19.1) and the waiver of the three-handoff count (Section 19.2) are confirmed as of 2026-12-07 for the delivered H2 and H3 only. The confirmation is new. It does not assert, and must not be read as finding, that the operator explicitly approved either reading on 2026-11-28. The question that Sections 19.1, 19.2, 20.2 and 21.3 recorded as open is closed for that scope; the text that recorded it stays as history, with a dated pointer.
+
+### 22.2 Evidence Basis (No Tier Is Upgraded)
+- **What was confirmed, first: the amended Gate G2 text (Section 19.1).**
+  > "On verified OpenCode v1.19.6, a rendered fixture using a scripted model must complete two same-suffix named-seat tasks, with overlapping execution and collision-free full-ID attribution. Cross-check prompt markers and actual seat models, including parent-model fallback, against runtime exports and mock requests; reject an unregistered seat. Retain revision-bound receipts labelled \"scripted model, real runtime\". Semantic prompt absorption, autonomous orchestration and review quality remain unproven."
+
+  This text is narrower than the original Gate G2 (Section 16, item 2), which required the canary to demonstrate correct prompt absorption; the amended text says in its own words that semantic prompt absorption remains unproven. To confirm the amended text is a policy decision on the acceptance standard. It is not a finding that the original standard was met.
+- **What was confirmed, second: the handoff-count waiver (Section 19.2).** The waiver of the three-handoff count constraint, which Section 19.2 records as the coordinator's reading of the 2026-11-28 instruction and which superseded, as the working basis, the earlier budget statement in Section 16 and the strict three-handoff limit. The waiver covers the count for the delivered H2 and H3. The Budget Integrity Rule's principle (Section 16, item 4) is not waived and stands.
+- **The binding run, tier `[reported]`:** run `20261202T220013Z-1486984` (`make test-e2e-review-roster`, OpenCode `v1.19.6`), evidence label **scripted model, real runtime**: 31/31 required checks proven, two informational non-demonstrations (`N3`, `N2-label`), zero paid model calls. Binary sha256 `fad01da0818e3b89aaa03abd70a5b14c75666f018a71c0eee7febb4396dd6a8f`; image `sha256:8bebc9fc887703e0d0da20c253795ad1e7a77e0060a1138a87e8ace423e1036d`. This is historical execution. The run was not re-run for this section, and its digests were not audited against the release. Its revision binding is HEAD `cd605a4` plus uncommitted inputs: four of the six suite files and twenty-six build inputs were modified in the working tree and six build inputs were untracked at run time, and the receipt's digest table binds the assessed bytes, not a commit. It is not a binding to the final release tree.
+- **Run tree versus release tree:** the run tree was `cd605a4` plus uncommitted inputs; the released `v0.32.0` points at `47b0772`, a later commit. No artifact or digest comparison between the run's inputs and the release tree was made for this section. The confirmation does not turn the run into release-tree evidence, and "31/31" names the amended scope only.
+- **Still unproven (real-model behaviours):** a real orchestrator model's refusal on a membership-inconsistent artifact (`N2-label`); inherited-model disclosure in the orchestrator's own output (`N3`, Decision 7.2); semantic prompt absorption; autonomous orchestration; review quality; and TUI, resume and server modes. Neither this ruling nor the readable receipts fill any of these gaps.
+- **Where the receipts are:** `tmp/agent-runs/config-minimal/receipts/h2-fixes-verification.md` (the canary section, lines 726–762 when read) and `tmp/agent-runs/review-roster-canary/runs/20261202T220013Z-1486984/receipt.md` (the generated run receipt, 799 lines). Both are local and transient, not committed; a compact excerpt is in `docs/checkpoints/2026-12-07-gate-g2-confirmation.md`. The durable account of the run remains Section 20.2 and `docs/checkpoints/2026-12-02-h2-landed.md`.
+- **The 2026-11-28 exchange:** the session checkpoint `.opencode/state/sessions/config-minimal/memory/checkpoints/2026-11-28T14-10-10-operator-rulings-h2.md` (local, gitignored) records the operator's instruction as "there is auto gate, just do it" and labels the acceptance of the amended text and the budget order as the coordinator's inferences. The coordinator's message that proposed the amended text and the slice order was not recovered; only the operator's quoted reply survives. This section therefore rests on the 2026-12-07 ruling and on nothing inferred from the 2026-11-28 exchange.
+- **No tier is upgraded.** The binding run stays `[reported]`; the unproven behaviours stay unproven; and nothing in this section adds evidence.
+
+### 22.3 Gate Consequences
+- **Delivered H2 and H3 (thin scope): limited acceptance.** The acceptance of the amended Gate G2 and of the handoff-count waiver is settled for the delivered thin scope only: the four H2 commits (`9dfe70f`, `9d07550`, `f395762`, `f9d1686`) and the H3 commit (`5727db1`). This resolves, for that scope, the acceptance question that Section 20.2 and Section 21.3 recorded as open. From 2026-12-07 the basis of Gate G3 for H3-thin is an operator-confirmed amended Gate G2 and an operator-confirmed count waiver. It was not so when H3 was delivered, and Section 21.3's account of the delivery basis is kept as written.
+- **Decisions 7 and 9 remain `lean`.** Decision 7 remains `lean`; Decision 9 remains `lean` (medium confidence). The ruling keeps both. This section upgrades neither status and records no other change to either decision.
+- **Future G2-dependent work.** Any future acceptance that depends on Gate G2 requires three things, and none is supplied by this section: (1) applicable evidence for the behaviour the claim rests on; (2) explicit operator acceptance; and (3) a reconciled handoff budget. The confirmed waiver is not a precedent for future handoff counts: it covers the delivered H2 and H3 only, and a future overrun needs its own explicit disposition.
+
+### 22.4 H3-Full and Canary Limits
+- **H3-Full is unchanged.** Full fleet management remains deferred per Decision 9's ratified second paragraph: expansion is reconsidered after thin-runner acceptance identifies a concrete fleet requirement beyond its bounded scope. That requirement has not been identified and the trigger has not fired (Section 21.3). This ruling preserves the trigger. It does not fire it, and acceptance of the thin scope is not an authorization of H3-Full.
+- **No canary is added.** This ruling authorizes no run and no spending, and it creates no automatic real-model canary.
+- **When a real-model canary is owed.** Only where a future acceptance claim depends on behaviour that is still unproven under the scripted-model label (Section 22.2). Such a canary must be bounded and separately authorized; nothing here authorizes, budgets or schedules it. The name "H3-Full" on a proposal is not by itself a reason for one.
+
+### 22.5 Forward Disclosure and Verification
+- **What this closes.** Operator item O2 in `docs/checkpoints/2026-12-05-v0.32.0-release.md` (Section 14) asked for an explicit confirm or reject on this record. Watch-out 13 in `templates/migrations/v0.32.0.md` carries the same question as OPEN and says it does not state or imply a confirmation. Both are historical snapshots and are left as written: O2 is answered by this section, and the forward disclosure that Watch-out 13 anticipated is owed in the next actually named version's migration note (Section 22.6).
+- **Three kinds of statement, kept apart:**
+  1. *Source inspection* `[re-derived]`: in the documentation session that wrote this section, the passages it cites (the frontmatter and Section 0; Sections 11, 16, 19.1, 19.2, 20.2 and 21.3) were read as they stand.
+  2. *Commit reachability* `[re-derived]`: `git merge-base --is-ancestor <sha> v0.32.0` exited 0 for each of `9dfe70f`, `9d07550`, `f395762`, `f9d1686` and `5727db1`; the tag `v0.32.0` points at `47b0772af14af9a60c409bb6c79ad0f2c69fae3f`; `git merge-base --is-ancestor 47b0772 main` exited 0. This establishes that the delivered work is in the released history, as git ancestry in the local repository on 2026-12-07. It is not a fresh check of remote publication.
+  3. *Historical execution* `[reported]`: the binding run of Section 22.2. It was not re-run, and the reachability of the commits is not evidence that the run's tree equalled the release tree.
+- **The shipped artifacts are unaffected.** `v0.32.0` is released. Its tag, its migration note and its binaries are immutable, and this ruling does not change, re-cut or relabel them. The ruling changes what this record says about the acceptance basis of work that already shipped; it does not change the shipped work.
+
+### 22.6 Release Notes Owed — Status Disclosure (Extends §19.11, §20.3 and §21.4)
+One item is owed to the release notes alongside Section 19.11 items 1–4, Section 20.3 items 5–9 and Section 21.4 items 10–15. It belongs in the migration note of the next actually named version, once that version is chosen; no placeholder file is created for it now, and `templates/migrations/v0.32.0.md` is not edited.
+16. *Gate G2 and Handoff-Count Confirmation (this record, Section 22):* a status disclosure, to this effect: "The operator explicitly confirmed amended G2 and the handoff-count waiver on 2026-12-07 for delivered H2/H3 only. Decisions 7/9 remain lean; no real-model proof or H3-Full authorization was added." It links Section 22 of `researches/decisions/2026-11-27-operator-configuration-layering-and-reviewer-roster.md`. It does not restate `v0.32.0`'s Watch-out 13, which stays as shipped.
+
+### 22.7 Verification Table
+
+| Claim | Verifying command/output | Verified | Evidence Tier |
+|---|---|---|---|
+| The coordinator relayed the operator's reply to the four options as the single character `C` | The coordinator's documentation instruction of 2026-12-07 (the session that presented the options); the author did not observe the operator's turn | yes, as relayed | `[reported]` |
+| The selected statement in Section 22.1 is the text presented under `C` | The statement matched, as a fixed string, once in `tmp/agent-runs/g2-h2-h3-solution-brief/brief.md` (Section 7) and once in this record | yes | `[re-derived]` |
+| Amended Gate G2 text and handoff-count waiver as quoted in Section 22.2 | Section 19.1 (amended text) and Section 19.2 (waiver), read as they stand | yes | `[re-derived]` |
+| Binding run `20261202T220013Z-1486984`: 31/31 required checks, two informational, zero paid model calls, label **scripted model, real runtime** | `tmp/agent-runs/review-roster-canary/runs/20261202T220013Z-1486984/receipt.md:3-8`; `tmp/agent-runs/config-minimal/receipts/h2-fixes-verification.md` (canary section, lines 726–762) | yes (receipts read; run not re-run) | `[reported]` |
+| Run bound to HEAD `cd605a4` plus uncommitted inputs | Run receipt `:12-14`: HEAD `cd605a4dcdd491e6af064ba0e15dac6693e59c25`; 4 of 6 suite files uncommitted; 26 modified and 6 untracked build inputs; "the digests below bind the assessed bytes, not a commit" | yes (receipt content) | `[reported]` |
+| `N3` and `N2-label` NOT-DEMONSTRATED (informational) | Run receipt `:229-231`, `:336-338` | yes (receipt content) | `[reported]` |
+| The run receipt read is the file the author receipt describes | `sha256sum` of the run receipt → `89882fcfa257997b965022e6f7aab687c7e98b446b0f3504839666fc8f94eef5`, equal to the digest the author receipt records (799 lines) | yes | `[re-derived]` |
+| H2 commits and the H3 commit are ancestors of the `v0.32.0` tag target | `git merge-base --is-ancestor <sha> v0.32.0` → exit 0 for `9dfe70f`, `9d07550`, `f395762`, `f9d1686`, `5727db1`; `git rev-parse v0.32.0^{}` → `47b0772af14af9a60c409bb6c79ad0f2c69fae3f` | yes | `[re-derived]` |
+| The `v0.32.0` tag target is an ancestor of `main` | `git merge-base --is-ancestor 47b0772 main` → exit 0 | yes | `[re-derived]` |
+| The operator's 2026-11-28 reply is recorded, with the acceptance and the waiver labelled as inference | `.opencode/state/sessions/config-minimal/memory/checkpoints/2026-11-28T14-10-10-operator-rulings-h2.md:20,24-25` (local, gitignored) | yes | `[re-derived]` |
+| Decisions 7 and 9 remain `lean` (medium confidence) | Frontmatter and Section 0, read as they stand; this section edits no status label | yes | `[re-derived]` |
+| H3-Full's requirement and trigger are unchanged | Section 11 (ratified second paragraph) and Section 21.3 (third bullet), read as they stand | yes | `[re-derived]` |
+| O2 and Watch-out 13 carry the question this ruling answers | `docs/checkpoints/2026-12-05-v0.32.0-release.md` Section 14 (O2); `templates/migrations/v0.32.0.md:237-244` | yes | `[re-derived]` |
+| This record's change is additive | `git diff --numstat -- researches/decisions/2026-11-27-operator-configuration-layering-and-reviewer-roster.md` → deletions 0; `grep -n "^## "` → Section 22 is the last top-level heading and the Section 0–21 headings are unchanged | yes | `[re-derived]` |
