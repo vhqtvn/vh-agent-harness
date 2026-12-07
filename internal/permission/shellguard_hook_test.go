@@ -1065,6 +1065,593 @@ func TestShellGuardHook_LiveBridge(t *testing.T) {
 			want: Deny,
 		},
 
+		// --- R8: bare read-only LIST forms and exec-ro search patterns (FP fix) ---
+		//
+		// `tag` / `worktree` are mutation verbs, so the verb-granular regex AND
+		// the plugin's verb-granular mutation-slip guards also denied their list
+		// forms; and the inspector carve-out accepted the `exec` wrapper but not
+		// `exec-ro`, denying a quoted search pattern behind it. All are narrowed
+		// (forbidden-patterns.core.js: alt-C `gitMutationExecRoInspectorAllowIf`
+		// and alt-D `GIT_READONLY_LIST_FORM_RE`; shell-guard-core.js: the per-
+		// command walker exempts a command the same alt-D regex matches). Both
+		// new alternatives are CLOSED token grammars, not denylists: alt-C is
+		// exactly `vh-agent-harness exec-ro` + `grep` (NEVER `rg`: it runs
+		// programs through `--pre` and reads a configuration file named by the
+		// INHERITED environment, `RIPGREP_CONFIG_PATH`, which can carry that
+		// option — a grammar over the command string cannot close it) + a fixed
+		// list of read-only options + at least one quoted pattern that CONTAINS
+		// the mutation words (options may precede it, path operands only follow
+		// it) + plain operands without glob characters, to the end of the
+		// command; whitespace is a space or a tab only. A quoted token never
+		// starts with a dash, so after the shell removes the quotes the tool
+		// sees a pattern or a path, never an option. Through the full engine:
+		//   - the BARE list forms are released by the guard and, having no entry
+		//     in the read-only allowlist (Go-generated, unchanged here), reach
+		//     the git routing hint: ASK, i.e. the permission table decides. They
+		//     must never be DENY again; they are not asserted Allow.
+		//   - `vh-agent-harness exec-ro grep "<words>" …` is ALLOWED (the
+		//     exec-ro classifier treats grep as read-only). `rg` behind `exec-ro`
+		//     stays DENIED.
+		// A WRAPPED list form stays DENIED on purpose: alt-D is bare-only, and
+		// the Go layer (`internal/cli/exec_git_guard.go`) refuses every wrapped
+		// `exec git <mutation verb>` before this bridge runs.
+		// The MUST DENY rows right below prove, on the same engine path, that
+		// the narrowing released no real mutation — including the shapes
+		// adversarial reviews of this slice constructed against earlier, wider
+		// carve-outs (fd-prefixed redirect operands; a global flag between
+		// `git` and the verb; a word between the binary and `exec-ro`; rg's
+		// `--pre` in a quote-spliced spelling, which a literal-substring
+		// denylist cannot see; rg's `--pre` in a fully quoted spelling; and rg
+		// reading `--pre` from a config file named by the inherited
+		// environment — the reason rg is not admitted at all).
+		{
+			name: "R8 git tag --list released to the permission gate (ask, not deny)",
+			cmd:  `git tag --list`,
+			want: Ask,
+		},
+		{
+			name: "R8 git tag -l pattern released to the permission gate (ask, not deny)",
+			cmd:  `git tag -l 'v0.3*'`,
+			want: Ask,
+		},
+		{
+			name: "R8 git worktree list --porcelain released to the permission gate (ask, not deny)",
+			cmd:  `git worktree list --porcelain`,
+			want: Ask,
+		},
+		{
+			name: `R8 exec-ro grep with a quoted "git push" pattern allowed (search pattern)`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" README.agent.md`,
+			want: Allow,
+		},
+		{
+			name: "R8 exec-ro grep with a long option and two paths allowed (search pattern)",
+			cmd:  `vh-agent-harness exec-ro grep --no-filename -n "git push" internal/cli docs`,
+			want: Allow,
+		},
+		{
+			name: `R8 exec-ro grep -rn with a quoted "git push" pattern allowed (search pattern)`,
+			cmd:  `vh-agent-harness exec-ro grep -rn "git push" docs/`,
+			want: Allow,
+		},
+		{
+			name: "R8 exec-ro grep with a single-quoted pattern and a long option allowed (search pattern)",
+			cmd:  `vh-agent-harness exec-ro grep --line-number --fixed-strings 'git push' README.agent.md`,
+			want: Allow,
+		},
+		{
+			name: "R8 bare git tag -l with an unquoted glob-tailed pattern released to the permission gate (ask, not deny)",
+			cmd:  `git tag -l v0.3*`,
+			want: Ask,
+		},
+
+		// --- R8: MUST DENY — the real-mutation matrix through the full engine ---
+		// (a) the mutations the slice's mandate names
+		{
+			name: "R8 git push denied",
+			cmd:  `git push origin main`,
+			want: Deny,
+		},
+		{
+			name: "R8 git commit denied",
+			cmd:  `git commit -m x`,
+			want: Deny,
+		},
+		{
+			name: "R8 git reset denied",
+			cmd:  `git reset --hard HEAD~1`,
+			want: Deny,
+		},
+		{
+			name: "R8 git tag -a denied (creation flag is outside the list grammar)",
+			cmd:  `git tag -a v1 -m x`,
+			want: Deny,
+		},
+		{
+			name: "R8 raw git add denied outside the committer",
+			cmd:  `git add -A`,
+			want: Deny,
+		},
+		{
+			name: "R8 mutation behind a prefix env assignment denied",
+			cmd:  `FOO=bar git commit -m x`,
+			want: Deny,
+		},
+		{
+			name: "R8 mutation behind a prefix env assignment and the exec-ro wrapper denied",
+			cmd:  `FOO=bar vh-agent-harness exec-ro git worktree add ../x`,
+			want: Deny,
+		},
+		// (b) the four shapes the slice's first review constructed
+		{
+			name: "R8 review block 1 denied: wrapped list form with an fd-prefixed redirect operand",
+			cmd:  `vh-agent-harness exec git tag -l 2>.git/config`,
+			want: Deny,
+		},
+		{
+			name: "R8 review block 2 denied: wrapped harmless first leg, global-flagged mutation second leg",
+			cmd:  `vh-agent-harness exec git --no-pager tag -l; git --no-pager tag r8-bypass`,
+			want: Deny,
+		},
+		{
+			name: "R8 review block 3 denied: exec-ro search pattern with an fd-prefixed redirect",
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" README.agent.md 2>.git/config`,
+			want: Deny,
+		},
+		{
+			name: "R8 review block 4 denied: exec-ro list form with an fd-prefixed redirect operand",
+			cmd:  `vh-agent-harness exec-ro git tag -l x 2>.git/config`,
+			want: Deny,
+		},
+		// (c) wrapped list forms are NOT carved out
+		{
+			name: "R8 wrapped list form denied (alt-D is bare-only; the Go layer refuses wrapped git mutations)",
+			cmd:  `vh-agent-harness exec git tag --list`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro list form denied (alt-D is bare-only)",
+			cmd:  `vh-agent-harness exec-ro git tag --list`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro worktree list denied (alt-D is bare-only)",
+			cmd:  `vh-agent-harness exec-ro git worktree list`,
+			want: Deny,
+		},
+		// (d) the list grammar is closed: redirects, quoted option words, env
+		// prefixes, git global flags, free-form option values
+		{
+			name: "R8 list form with an fd-prefixed redirect denied",
+			cmd:  `git tag -l 2>.git/config`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form with a glued redirect denied",
+			cmd:  `git tag -l x>out.txt`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form with a quoted option word denied ('-d')",
+			cmd:  `git tag -l '-d' v1`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form with an empty-quoted option word denied",
+			cmd:  `git tag -l ''-a v1`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form with a brace expansion denied",
+			cmd:  `git tag -l {-a,v1}`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form behind a prefix env assignment denied",
+			cmd:  `FOO=bar git tag -l`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form behind a git global flag denied (--no-pager)",
+			cmd:  `git --no-pager tag -l`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form behind a git global flag denied (-C)",
+			cmd:  `git -C . tag -l`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form with a free-form option value denied (--sort)",
+			cmd:  `git tag -l --sort=x; git push`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form inside a substitution denied",
+			cmd:  `git tag -l "$(git push)"`,
+			want: Deny,
+		},
+		{
+			name: "R8 worktree list with a redirect denied",
+			cmd:  `git worktree list > out.txt`,
+			want: Deny,
+		},
+		{
+			name: "R8 worktree list with a value-taking option denied (--expire=)",
+			cmd:  `git worktree list --expire=2020-01-01`,
+			want: Deny,
+		},
+		// (e) list forms chained with, or inside, a real mutation
+		{
+			name: "R8 git tag -l chained with git tag -a denied (chain-guard)",
+			cmd:  `git tag -l; git tag -a v1`,
+			want: Deny,
+		},
+		{
+			name: "R8 git worktree list chained with worktree add denied (chain-guard)",
+			cmd:  `git worktree list && git worktree add ../x`,
+			want: Deny,
+		},
+		{
+			name: "R8 list form inside a real mutation's argument denied (carve-out is command-position anchored)",
+			cmd:  `git commit -m "git worktree list"`,
+			want: Deny,
+		},
+		{
+			name: "R8 git worktree list with a stray operand denied (no operands are carved out)",
+			cmd:  `git worktree list add ../x`,
+			want: Deny,
+		},
+		{
+			name: "R8 creation flag after the list flag denied",
+			cmd:  `git tag -l -a v1`,
+			want: Deny,
+		},
+		// (f) the search carve-out cannot carry a second leg, a redirect, an
+		// env prefix, a shell, or an executor option
+		{
+			name: `R8 exec-ro search pattern piped into a mutation denied (chain-guard)`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" README.agent.md | vh-agent-harness exec-ro git push`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search pattern chained with a mutation denied (chain-guard)`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" README.agent.md; git push`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro search pattern behind a prefix env assignment denied",
+			cmd:  `FOO=bar vh-agent-harness exec-ro grep -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro search pattern inside bash -c denied",
+			cmd:  `vh-agent-harness exec-ro bash -c 'grep -n "git push" README.agent.md'`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre executor behind exec-ro denied",
+			cmd:  `vh-agent-harness exec-ro rg --pre=./x -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --hostname-bin executor behind exec-ro denied",
+			cmd:  `vh-agent-harness exec-ro rg --hostname-bin=./x -n "git push" README.agent.md`,
+			want: Deny,
+		},
+
+		// --- R8: MUST DENY — rg's executor options in a SPLICED spelling. The
+		// shell strips empty quotes and backslashes before rg sees the token,
+		// so none of these contains the literal `--pre`: only a closed token
+		// grammar refuses them. (Constructed by the slice's second review.)
+		{
+			name: "R8 rg --pre spelled with two single quotes denied (quote splicing)",
+			cmd:  `vh-agent-harness exec-ro rg --p''re=/bin/sh "git push" tmp/payload.sh`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre spelled with two single quotes and a relative program denied (quote splicing)",
+			cmd:  `vh-agent-harness exec-ro rg --p''re=./r8-pre 'git push' README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre spelled with a backslash denied (escape splicing)",
+			cmd:  `vh-agent-harness exec-ro rg --p\re=tmp/r8.sh -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre spelled with a split quote denied (quote splicing)",
+			cmd:  `vh-agent-harness exec-ro rg --pr'e'=x "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre spelled with an ANSI-C quote denied (quote splicing)",
+			cmd:  `vh-agent-harness exec-ro rg --$'pr'e=x "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --hostname-bin spelled with two single quotes denied (quote splicing)",
+			cmd:  `vh-agent-harness exec-ro rg --host''name-bin=x "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre in a later token denied",
+			cmd:  `vh-agent-harness exec-ro rg -n "git push" README.agent.md --pre=y`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre with a separated value denied",
+			cmd:  `vh-agent-harness exec-ro rg --pre "git push" README.agent.md`,
+			want: Deny,
+		},
+
+		// --- R8: MUST DENY — a FULLY QUOTED option word. The shell removes the
+		// quotes, so the tool would see an option; the quoted token must be a
+		// pattern or a path and never start with a dash. (Constructed by the
+		// slice's third review.)
+		{
+			name: "R8 rg --pre fully quoted in double quotes denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg "--pre=/bin/sh" "git push" tmp/payload.sh`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre fully quoted before the pattern denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg "--pre=./x" -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --pre fully quoted in single quotes denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg '--pre=./x' 'git push' README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --hostname-bin fully quoted denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg '--hostname-bin=./x' 'git push' README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --config-file fully quoted AFTER the pattern denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg -n "git push" README.agent.md "--config-file=tmp/rg.conf"`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg -z fully quoted after the pattern denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg -n 'git push' README.agent.md '-z'`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg --search-zip fully quoted denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro rg "--search-zip" 'git push' README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 grep --file fully quoted denied (quoted option word)",
+			cmd:  `vh-agent-harness exec-ro grep -n "--file=tmp/pats" "git push" README.agent.md`,
+			want: Deny,
+		},
+
+		// --- R8: ALLOW — a quoted PATTERN that starts with a letter stays
+		// allowed even when an option-looking word sits INSIDE the quotes
+		{
+			name: "R8 quoted pattern containing an option-looking word allowed",
+			cmd:  `vh-agent-harness exec-ro grep -n "use --no-verify with git push" README.agent.md`,
+			want: Allow,
+		},
+		{
+			name: "R8 quoted path operand allowed",
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" "docs/ai/shell-execution.md"`,
+			want: Allow,
+		},
+
+		// --- R8: MUST DENY — options that read a config or a file, or take an
+		// argument, are outside alt-C's fixed list
+		{
+			name: "R8 rg --config-file behind exec-ro denied (a config can hold --pre)",
+			cmd:  `vh-agent-harness exec-ro rg --config-file=tmp/rg.conf "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg -z behind exec-ro denied",
+			cmd:  `vh-agent-harness exec-ro rg -z "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg -f behind exec-ro denied",
+			cmd:  `vh-agent-harness exec-ro rg -f tmp/pats "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg -m behind exec-ro denied",
+			cmd:  `vh-agent-harness exec-ro rg -m 1 "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 grep -f behind exec-ro denied",
+			cmd:  `vh-agent-harness exec-ro grep -n -f tmp/pats "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 rg behind a RIPGREP_CONFIG_PATH prefix assignment denied",
+			cmd:  `RIPGREP_CONFIG_PATH=tmp/x vh-agent-harness exec-ro rg -n "git push" README.agent.md`,
+			want: Deny,
+		},
+
+		// --- R8: MUST DENY — rg behind exec-ro is not admitted at all. rg runs
+		// programs through --pre and reads a configuration file named by the
+		// INHERITED environment (RIPGREP_CONFIG_PATH), which can carry that
+		// option: a grammar over the command string cannot close it (found by the
+		// slice's fourth review). The exec-ro classifier accepts rg, so this
+		// guard is the only layer that denies the phrase-bearing spelling.
+		{
+			name: "R8 exec-ro rg stays denied (rg is not admitted)",
+			cmd:  `vh-agent-harness exec-ro rg -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro rg --no-config stays denied (only the classifier could lift rg safely)",
+			cmd:  `vh-agent-harness exec-ro rg --no-config -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro rg with a list-mode long option stays denied",
+			cmd:  `vh-agent-harness exec-ro rg --no-heading -n "git push" internal/cli`,
+			want: Deny,
+		},
+
+		// The first quoted token must BE the pattern and CONTAIN the mutation
+		// words (options may precede it, path operands only follow it); a quoted
+		// token never starts with a dash; whitespace is a space or a tab only
+		// (U+00A0 below is a no-break space). Found by the slice's fifth review.
+		{
+			name: "R8 exec-ro grep with an unquoted pattern word denied (the quoted token must be the pattern)",
+			cmd:  `vh-agent-harness exec-ro grep git push "README.agent.md"`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep with a path operand ahead of the quoted pattern denied",
+			cmd:  `vh-agent-harness exec-ro grep git "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep with the phrase in later operands, not in the quoted token, denied",
+			cmd:  `vh-agent-harness exec-ro grep -n "README.agent.md" git push`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep with a dash-leading quoted token after the pattern denied",
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" README.agent.md "--file=tmp/pats"`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep with a dash-leading quoted token carrying the words denied",
+			cmd:  `vh-agent-harness exec-ro grep "--file=git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep with an empty quoted token and no quoted pattern denied",
+			cmd:  `vh-agent-harness exec-ro grep git push ''`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep -1 denied (not in the short-option list)",
+			cmd:  `vh-agent-harness exec-ro grep -1 "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro grep with a no-break space before the option denied",
+			cmd:  "vh-agent-harness exec-ro grep\u00a0-n \"git push\" README.agent.md",
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro with a no-break space before grep denied",
+			cmd:  "vh-agent-harness exec-ro\u00a0grep -n \"git push\" README.agent.md",
+			want: Deny,
+		},
+		{
+			name: "R8 git tag -l with a no-break space before the pattern denied (never allow)",
+			cmd:  "git tag -l\u00a0v1",
+			want: Deny,
+		},
+		{
+			name: "R8 git tag -l with a no-break space before a creation flag denied",
+			cmd:  "git tag -l\u00a0-d v1",
+			want: Deny,
+		},
+
+		// --- R8: MUST DENY — a word between the binary and the wrapper, or an
+		// executor in front of the search tool
+		{
+			name: "R8 exec bash exec-ro grep denied (bash would run a repo file named exec-ro)",
+			cmd:  `vh-agent-harness exec bash exec-ro grep -n "git push" tmp/f`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro sudo grep denied",
+			cmd:  `vh-agent-harness exec-ro sudo grep -n "git push" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: "R8 exec-ro command grep denied",
+			cmd:  `vh-agent-harness exec-ro command grep -n "git push" README.agent.md`,
+			want: Deny,
+		},
+
+		// --- R8: MUST DENY — operands the shell would expand (an expansion can
+		// produce an option word), and a substitution or a pipe in the search
+		{
+			name: `R8 exec-ro search with a bare glob operand denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" *`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search with a directory glob operand denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" ./tmp/*`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search with a brace expansion operand denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" {a,b}`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search with a variable operand denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" $HOME/x`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search with a tilde operand denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" ~/x`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search pattern holding a command substitution denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "$(git push)" README.agent.md`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search pattern holding a backtick substitution denied`,
+			cmd:  "vh-agent-harness exec-ro grep -n \"`git push`\" README.agent.md",
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search piped into a shell denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" README.agent.md | sh`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search with a process substitution denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" <(cat x)`,
+			want: Deny,
+		},
+		{
+			name: `R8 exec-ro search with an input redirection denied`,
+			cmd:  `vh-agent-harness exec-ro grep -n "git push" x <<EOF`,
+			want: Deny,
+		},
+
+		// --- R8: MUST DENY — alt-D's pattern head is never a glob character,
+		// and a mode flag after the list flag is never a pattern
+		{
+			name: "R8 git tag -l with a leading-glob pattern denied (an expansion could yield an option word)",
+			cmd:  `git tag -l *`,
+			want: Deny,
+		},
+		{
+			name: "R8 git tag -l with a bracket pattern denied",
+			cmd:  `git tag -l [a-z]*`,
+			want: Deny,
+		},
+		{
+			name: "R8 git tag -l -s denied (sign after the list flag)",
+			cmd:  `git tag -l -s v1`,
+			want: Deny,
+		},
+		{
+			name: "R8 git tag --list --delete denied",
+			cmd:  `git tag --list --delete v1`,
+			want: Deny,
+		},
+
 		// --- MUST DENY: negative grammar (fail-closed) ---------------------
 		{
 			// `bash -c` (NOT `bash -n`): the exception allows ONLY `bash -n`.

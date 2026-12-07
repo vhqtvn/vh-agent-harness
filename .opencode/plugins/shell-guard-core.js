@@ -8,10 +8,13 @@
 // stays in shell-guard.js (it needs OpenCode's tool args + repoRoot + fs).
 //
 // DRY invariant: shell-guard.js and shell-guard/eval.js both import `evaluate`
-// from here. There is exactly ONE rule-load path:
+// from here, and the RULE LIST is loaded through exactly one path:
 //   shell-guard-core.js -> ../repo-configs/forbidden-patterns.js (aggregator)
 //                                            -> forbidden-patterns.core.js
 //                                            -> forbidden-patterns.project.js (opt)
+// Besides the rule list this module imports one exported regex straight from
+// forbidden-patterns.core.js (GIT_READONLY_LIST_FORM_RE, see below): the
+// per-command walker must apply the same list-form grammar as scan #1.
 //
 // Classification (slice 4b): the bash-branch decision body that lived inline in
 // the plugin's `tool.execute.before` handler is ported here VERBATIM, with the
@@ -46,6 +49,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMANDS, GIT_MUTATION_VERBS } from "../repo-configs/allowed-commands.js";
 import { FORBIDDEN_PATTERNS } from "../repo-configs/forbidden-patterns.js";
+// The BARE read-only LIST-form carve-out of the git-mutation-bypass rule
+// (`git tag -l …`, `git worktree list`), consumed by the per-command walker
+// below so it agrees with scan #1 (forbidden patterns).
+import { GIT_READONLY_LIST_FORM_RE } from "../repo-configs/forbidden-patterns.core.js";
 // NOTE: web-tree-sitter is imported LAZILY inside getBashParser() (dynamic
 // import), so the engine loads even when the optional WASM parser is absent.
 // parseCommands() then degrades to a naive tokenizer (see fallbackParse). The
@@ -1425,6 +1432,9 @@ export async function evaluate(command, commandCwd) {
     // GIT_READONLY_SUBCOMMANDS as a side effect of the `git --no-pager <sub> *`
     // config entries). `autoAllow` marks info-only commands that skip the
     // allowlist.
+    // True only when the WHOLE raw command is one bare read-only list form
+    // (see the mutation-slip guard below). Computed once, on the raw string.
+    const bareReadonlyListForm = GIT_READONLY_LIST_FORM_RE.test(command.trim());
     const normalizedCommands = [];
     for (const tokens of commands) {
         const envStripped = stripLeadingEnvVars(tokens);
@@ -1451,7 +1461,20 @@ export async function evaluate(command, commandCwd) {
             // denied here regardless of flag adjacency. This reuses
             // GIT_MUTATION_VERBS (the single source of truth that builds the
             // git-mutation-bypass regex) — no verb-list duplication.
-            if (w.verb && GIT_MUTATION_VERBS.includes(w.verb)) {
+            // A BARE read-only LIST form of a mutation verb (`git tag -l …`,
+            // `git worktree list`) is not a mutation: the whole raw command
+            // is tested against the SAME closed grammar the forbidden-pattern
+            // carve-out uses (GIT_READONLY_LIST_FORM_RE — no wrapper, no
+            // env-var prefix, no global flag, no operator or redirection
+            // anywhere), so this guard agrees with scan #1 and releases
+            // exactly one bare list command. The command then falls through
+            // to the allowlist below like any other non-mutation git verb;
+            // it is never auto-allowed here.
+            if (
+                w.verb &&
+                GIT_MUTATION_VERBS.includes(w.verb) &&
+                !bareReadonlyListForm
+            ) {
                 return {
                     action: "deny",
                     reason:

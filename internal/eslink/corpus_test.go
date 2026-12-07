@@ -1,7 +1,7 @@
 package eslink
 
 // Corpus-level gates (staged-restart spec §B): gate 3 (independent audit of
-// the 49-edge ledger), gate 4 (revision/hash-bound golden pins), gate 5
+// the 50-edge ledger), gate 4 (revision/hash-bound golden pins), gate 5
 // (mixed preserved-tree skew, REQUIRED), gate 6 (disaggregated counters).
 //
 // PIN SET (stage-4 option-2 hub-token normalization, operator-ratified
@@ -10,7 +10,7 @@ package eslink
 // 2026-11-09-eslink-stage4-candidate-measurement.md @ f2c3700, candidate-2
 // run, digest-bound):
 //
-//	modules 62 · FIT 47 · ledger edges 49 · L0/L1/L3 = 14/3/32
+//	modules 62 · FIT 47 · ledger edges 50 · L0/L1/L3 = 15/3/32
 //	dynamic unknowns 5 · clean-tree broken 0
 //	mixed-tree broken = 1: verify-task-registry.js → state-lib.js
 //	missing collectDecisionItems
@@ -134,7 +134,7 @@ func edgeKey(e goldenEdge) string {
 	return fmt.Sprintf("%s|%s|%s|%v|%s|%d-%d", e.Type, e.Importer, e.Provider, e.Presence, strings.Join(syms, ","), e.Line, e.SpecLine)
 }
 
-// --- gate 3: independent audit of the 49-edge ledger ---------------------------
+// --- gate 3: independent audit of the 50-edge ledger ---------------------------
 
 func TestGate3_SuccessorLedgerMatchesReferenceAudit(t *testing.T) {
 	tree := corpusTree(t)
@@ -167,8 +167,8 @@ func TestGate3_SuccessorLedgerMatchesReferenceAudit(t *testing.T) {
 	for _, e := range edges {
 		lc[e.LClass]++
 	}
-	if lc["L0"] != 14 || lc["L1"] != 3 || lc["L3"] != 32 {
-		t.Fatalf("L-join = L0:%d L1:%d L3:%d, want 14/3/32", lc["L0"], lc["L1"], lc["L3"])
+	if lc["L0"] != 15 || lc["L1"] != 3 || lc["L3"] != 32 {
+		t.Fatalf("L-join = L0:%d L1:%d L3:%d, want 15/3/32", lc["L0"], lc["L1"], lc["L3"])
 	}
 }
 
@@ -635,7 +635,56 @@ func corpusDigest(tree map[string][]byte) string {
 // UNKNOWN); every non-pin gate green, only this digest check red. Mirrored
 // into the rendered twin by the required make update. Same discipline:
 // re-derived before re-pinning, not a re-pin-to-absorb.
-const pinnedCorpusDigest = "d222b2d4b3fafdf7b4bf0e35d17ab3a72ed14a4f088ae63b65d797e11ab6dc97"
+//
+// Re-derived again 2026-12-06 (twenty-fifth move; NOT content-only — one
+// edge ADDED) for the git-mutation-bypass narrowing slice: the shell-guard
+// plugin templates/core/.opencode/plugins/shell-guard-core.js (an update-op
+// debt module, still UNKNOWN(update operator) at its line 169) now imports
+// one more named symbol, GIT_READONLY_LIST_FORM_RE — the exported regex of
+// the rule's new bare read-only list carve-out (`git tag -l`, `git worktree
+// list`) — directly from the core rules module
+// templates/core/.opencode/repo-configs/forbidden-patterns.core.js, the
+// same way it already imports GIT_MUTATION_VERBS from allowed-commands.js.
+// That is ONE new static import edge between two platform-managed modules
+// that always render together, so the successor ledger grows 49 -> 50 and
+// the L-join L0 14 -> 15 (the importer is an unparseable module, so the
+// edge joins as an L0 row); L1/L3 stay 3/32. No existing row moved (the
+// plugin's two older edges keep spans 47-47 and 48-48). The core rules
+// module gained the two new carve-out builders and their token constants —
+// constructs already FIT in this module, no update operator, no new grammar
+// variant — and stays FIT. Counters re-derived against the new bytes with
+// a temporary probe BEFORE any pin was touched (62/47/15, 50/0/5, 15/3/32,
+// fit 47 of 62, hub 74 exports, the same 14 update-op debt files +
+// compaction-primitives.js UNKNOWN; ledger delta = exactly the one appended
+// row); against the previous pins the ledger, digest and rendered-counter
+// gates were red (gates 3, 4 and 4b). Mirrored into the
+// rendered twin by the required make update. Same discipline: re-derived
+// before re-pinning, not a re-pin-to-absorb.
+//
+// Re-derived once more 2026-12-07, after the same slice made its exec-ro
+// search carve-out a closed token grammar (a fixed option list; plain
+// tokens ahead of the first quoted token; a quoted token never begins
+// with a dash) and then narrowed it to grep only: the core rules module
+// changed again, the plugin did not. Probe before any pin was touched:
+// ledger delta EMPTY (the 50 rows and their spans are unchanged), every
+// counter unchanged, only the corpus digest moved; the ledger and
+// counter gates (3 and 4b) compare values the probe shows unchanged, so
+// only the digest gate (4) is affected.
+//
+// Re-derived a last time 2026-12-07, after the same slice tightened its
+// two carve-outs (the search phrase must sit inside the first quoted
+// token; whitespace is space and tab only; the verb alternation moved
+// above the carve-out) and restated the plugin's header comment, which
+// added three lines above the plugin's imports (the update-operator
+// reason now names line 172). Probe before any pin was touched
+// (62/47/15, 50/0/5, 15/3/32, fit 47 of 62, hub 74 exports): every
+// counter unchanged; the ledger delta is exactly the plugin's three
+// import rows, each shifted by +3 (allowed-commands.js 47 -> 50,
+// forbidden-patterns.js 48 -> 51, forbidden-patterns.core.js 52 -> 55)
+// with symbols and providers unchanged. Only those three rows and the
+// digest are re-pinned. Same discipline: re-derived before re-pinning,
+// not a re-pin-to-absorb.
+const pinnedCorpusDigest = "e12236f5c535483cc11f6f7e9f14d6fb4755282cbdb8a3fda281a6ef1c8247df"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the
@@ -667,11 +716,11 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 	if s.Modules != 62 || s.ModulesFit != 47 || s.ModulesUnknown != 15 {
 		t.Fatalf("modules 62/47/15 pin: got %d/%d/%d", s.Modules, s.ModulesFit, s.ModulesUnknown)
 	}
-	if s.Edges != 49 || s.EdgesBroken != 0 || s.DynamicUnknowns != 5 {
-		t.Fatalf("edges 49 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", s.Edges, s.EdgesBroken, s.DynamicUnknowns)
+	if s.Edges != 50 || s.EdgesBroken != 0 || s.DynamicUnknowns != 5 {
+		t.Fatalf("edges 50 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", s.Edges, s.EdgesBroken, s.DynamicUnknowns)
 	}
-	if s.L0Edges != 14 || s.L1Edges != 3 || s.L3Edges != 32 {
-		t.Fatalf("L-join 14/3/32 pin: got %d/%d/%d", s.L0Edges, s.L1Edges, s.L3Edges)
+	if s.L0Edges != 15 || s.L1Edges != 3 || s.L3Edges != 32 {
+		t.Fatalf("L-join 15/3/32 pin: got %d/%d/%d", s.L0Edges, s.L1Edges, s.L3Edges)
 	}
 
 	// Per-module verdicts: the 14 update-op debt files degrade with the
@@ -777,11 +826,11 @@ func TestGate4b_RenderedVariantLintParity(t *testing.T) {
 	if ren.Modules != 62 || ren.ModulesFit != 47 || ren.ModulesUnknown != 15 {
 		t.Fatalf("rendered modules 62/47/15 pin: got %d/%d/%d", ren.Modules, ren.ModulesFit, ren.ModulesUnknown)
 	}
-	if ren.Edges != 49 || ren.EdgesBroken != 0 || ren.DynamicUnknowns != 5 {
-		t.Fatalf("rendered edges 49 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", ren.Edges, ren.EdgesBroken, ren.DynamicUnknowns)
+	if ren.Edges != 50 || ren.EdgesBroken != 0 || ren.DynamicUnknowns != 5 {
+		t.Fatalf("rendered edges 50 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", ren.Edges, ren.EdgesBroken, ren.DynamicUnknowns)
 	}
-	if ren.L0Edges != 14 || ren.L1Edges != 3 || ren.L3Edges != 32 {
-		t.Fatalf("rendered L-join 14/3/32 pin: got %d/%d/%d", ren.L0Edges, ren.L1Edges, ren.L3Edges)
+	if ren.L0Edges != 15 || ren.L1Edges != 3 || ren.L3Edges != 32 {
+		t.Fatalf("rendered L-join 15/3/32 pin: got %d/%d/%d", ren.L0Edges, ren.L1Edges, ren.L3Edges)
 	}
 	if raw.Edges != ren.Edges || raw.L0Edges != ren.L0Edges || raw.L1Edges != ren.L1Edges || raw.L3Edges != ren.L3Edges {
 		t.Fatalf("raw/rendered ledger divergence: %+v vs %+v", raw, ren)

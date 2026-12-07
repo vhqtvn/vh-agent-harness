@@ -7,7 +7,7 @@
 // Provenance: packet harness ledger.json (reference G32 scanner output,
 // independently audited in packet A), packet commit d4ae991.
 // ledger.json sha256: e269aca4a68decc74aba6b12d381f107c4fb545478100a90778033df33076f4e
-// Edge count: 49 (packet C L-join 17/22/10).
+// Edge count: 49 (packet C L-join 17/22/10); row 50 appended 2026-12-06.
 //
 // The Line/SpecLine SPAN columns (cascade-3 t1c-F1 hardening) were NOT in
 // the packet artifact: they are derived from the successor parser at the
@@ -21,7 +21,7 @@
 // load-bearing.
 package eslink
 
-// goldenEdges is the frozen 49-edge reference ledger (gate 3 baseline /
+// goldenEdges is the frozen 50-edge reference ledger (gate 3 baseline /
 // gate 4 pin). Each row: type, importer, provider, presence-only,
 // symbols, and the importer-side source span (Line/SpecLine).
 var goldenEdges = []goldenEdge{
@@ -37,8 +37,19 @@ var goldenEdges = []goldenEdge{
 	{Type: "import", Importer: ".opencode/plugins/session-progress.js", Provider: ".opencode/scripts/session-progress-judge.js", Presence: false, Symbols: []string{"judgeTarget", "runJudge"}, Line: 64, SpecLine: 64},
 	{Type: "import", Importer: ".opencode/plugins/session-progress.js", Provider: ".opencode/scripts/session-progress-policy.js", Presence: false, Symbols: []string{"OWN_DENIAL_MARKER", "attachAssistantExcerpt", "boundRing", "buildDenyReason", "buildJudgePacket", "classifyHistoryPart", "computeSignature", "evaluateMechanical", "evaluateSemantic", "isPollingExemptCommand", "leaseConsume", "leaseDecision", "shortId", "spendGateOpen"}, Line: 48, SpecLine: 63},
 	{Type: "import", Importer: ".opencode/plugins/session-state.js", Provider: ".opencode/scripts/state-lib.js", Presence: false, Symbols: []string{"StateError", "buildCompactionContext", "ensureSessionBinding"}, Line: 4, SpecLine: 8},
-	{Type: "import", Importer: ".opencode/plugins/shell-guard-core.js", Provider: ".opencode/repo-configs/allowed-commands.js", Presence: false, Symbols: []string{"COMMANDS", "GIT_MUTATION_VERBS"}, Line: 47, SpecLine: 47},
-	{Type: "import", Importer: ".opencode/plugins/shell-guard-core.js", Provider: ".opencode/repo-configs/forbidden-patterns.js", Presence: false, Symbols: []string{"FORBIDDEN_PATTERNS"}, Line: 48, SpecLine: 48},
+	{Type: "import", Importer: ".opencode/plugins/shell-guard-core.js", Provider: ".opencode/repo-configs/allowed-commands.js", Presence: false, Symbols: []string{"COMMANDS", "GIT_MUTATION_VERBS"}, Line: 50, SpecLine: 50},
+	// Row 50, appended 2026-12-06 (git-mutation-bypass narrowing): the
+	// plugin's mutation-slip guards import the exported regex of the rule's
+	// bare read-only list carve-out directly from the core rules module, the
+	// same way they import GIT_MUTATION_VERBS from allowed-commands.js.
+	// Re-derived from the new bytes with a temporary probe before the pin
+	// was touched; it was the only ledger delta (see the twenty-fifth move
+	// above pinnedCorpusDigest in corpus_test.go). On 2026-12-07 the
+	// plugin's header comment grew by three lines above its imports, so
+	// this row and the plugin's two older rows moved by +3 (55-55 here,
+	// 51-51 and 50-50); re-derived the same way (last move, same file).
+	{Type: "import", Importer: ".opencode/plugins/shell-guard-core.js", Provider: ".opencode/repo-configs/forbidden-patterns.core.js", Presence: false, Symbols: []string{"GIT_READONLY_LIST_FORM_RE"}, Line: 55, SpecLine: 55},
+	{Type: "import", Importer: ".opencode/plugins/shell-guard-core.js", Provider: ".opencode/repo-configs/forbidden-patterns.js", Presence: false, Symbols: []string{"FORBIDDEN_PATTERNS"}, Line: 51, SpecLine: 51},
 	{Type: "import", Importer: ".opencode/plugins/shell-guard.js", Provider: ".opencode/plugins/shell-guard-core.js", Presence: false, Symbols: []string{"SKIP_COMMIT_GATE_RE", "evaluate", "id", "isEnvPrefixedDevShExec", "isGateWrapperInDevShExec", "repoRoot", "resolveReadPath", "shouldSuppressForbidden", "stripLeadingEnvVars", "stripLeadingEnvVarsFromString", "unquoteToken", "walkGitGlobals"}, Line: 45, SpecLine: 59},
 	{Type: "import", Importer: ".opencode/plugins/shell-guard/eval.js", Provider: ".opencode/plugins/shell-guard-core.js", Presence: false, Symbols: []string{"evaluate"}, Line: 33, SpecLine: 33},
 	{Type: "import", Importer: ".opencode/repo-configs/forbidden-patterns.core.js", Provider: ".opencode/repo-configs/allowed-commands.js", Presence: false, Symbols: []string{"GIT_MUTATION_VERBS"}, Line: 70, SpecLine: 70},

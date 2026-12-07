@@ -169,11 +169,15 @@ export const ALLOW_IF_INFRA_LIFECYCLE = inspectorAllowIf(INFRA_LIFECYCLE_INSPECT
 // git-mutation-bypass carve-out union:
 //   (A) the committer agent's commit-gate wrapper invocation (or the dead-but-
 //       live bare-prefix exec alternative — see COMMIT_GATE_PREFIX below), OR
-//       (B) a COMMAND-POSITION-ANCHORED read-only inspector form (echo/cat/printf
-//           prose that merely MENTIONS a git mutation verb — e.g. a commit message
-//           reading "git checkout fix", or `echo "...git checkout / git status..."`).
+//   (B) a COMMAND-POSITION-ANCHORED read-only inspector form (echo/cat/printf
+//       prose that merely MENTIONS a git mutation verb — e.g. a commit message
+//       reading "git checkout fix", or `echo "...git checkout / git status..."`),
+//   (C) a grep for a mutation phrase behind `vh-agent-harness exec-ro`
+//       (`exec-ro grep -n "git push" f`; grep only, never rg; see alt-C below), or
+//   (D) the BARE read-only LIST form of a mutation verb (`git tag -l …`,
+//       `git worktree list`; see alt-D below).
 //
-// CRITICAL — BOTH alternatives (A) and (B) carry the FULL chain-guard: a leading
+// CRITICAL — EVERY alternative (A)–(D) carries a whole-string chain-guard: a leading
 // negative lookahead that refuses the carve-out whenever ANY bash statement
 // separator or command/proc substitution operator appears anywhere in the
 // command string (`&&`/`||`/`;`/newline/CR/`&`/`|`/backtick/`$(`/proc-sub
@@ -181,7 +185,7 @@ export const ALLOW_IF_INFRA_LIFECYCLE = inspectorAllowIf(INFRA_LIFECYCLE_INSPECT
 // composite payload that chains a git mutation after a commit-gate.sh or
 // inspector prefix, because evaluate()'s `vh-agent-harness` startsWith branch
 // returns `allow` for a wrapped second leg BEFORE parseCommands re-scans it.
-// With the chain-guard on BOTH alternatives:
+// With the chain-guard on every alternative:
 //   - `.opencode/scripts/commit-gate.sh acquire; vh-agent-harness exec bash -c
 //     'git commit -m pwned'` → alt-A chain-guard refuses the carve-out (`;`
 //     present) → DENY at scan #1.
@@ -275,17 +279,186 @@ export function gitMutationInspectorAllowIf(inspectorGroup) {
 // contained to this carve-out.
 const COMMIT_GATE_PREFIX =
     /(?![\s\S]*(?:&&|\|\||[;\n\r&|`]|\$\(|<\(|>\())^\s*(?:[A-Z_][A-Z0-9_]*=\S*\s+)*(?:\.opencode\/scripts\/commit-gate\.sh|harness\s+exec\b)/;
-export const ALLOW_IF_GIT_MUTATION = new RegExp(
-    "(?:" + COMMIT_GATE_PREFIX.source + "|" + gitMutationInspectorAllowIf(GIT_MUTATION_INSPECTORS).source + ")",
-);
 
-// Regex built FROM GIT_MUTATION_VERBS so there is exactly one verb set. Escapes
-// any verb containing a regex metacharacter (e.g. the `-` in `commit-tree`).
-// GIT_MUTATION_VERBS is imported from allowed-commands.js (Go-generated); the
-// comment block that used to document the inlined list moved with the source.
+// Regex alternation built FROM GIT_MUTATION_VERBS so there is exactly one verb
+// set. Escapes any verb containing a regex metacharacter (e.g. the `-` in
+// `commit-tree`). GIT_MUTATION_VERBS is imported from allowed-commands.js
+// (Go-generated). Defined here, above alt-C, because alt-C shares it.
 const GIT_MUTATION_VERB_ALT = GIT_MUTATION_VERBS
     .map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("|");
+
+// alt-C: a grep for a mutation phrase behind the READ-ONLY wrapper
+// `vh-agent-harness exec-ro`. alt-B's optional wrapper is `exec` only, so
+// `vh-agent-harness exec-ro grep -n "git push" f` stayed DENIED while the bare
+// and the `exec`-wrapped spellings were carved out. `exec-ro` is the
+// prompt-free path for inspection, so the search behind it is the same benign
+// shape. This arm is NEW surface, so it is a CLOSED TOKEN GRAMMAR, not a
+// denylist, and deliberately stricter than alt-B:
+//   - the wrapper is EXACTLY `vh-agent-harness exec-ro` (an optional `--`):
+//     no env-var prefix, no word between the binary and the wrapper (a stray
+//     `exec bash` there makes the wrapper run a program), no shell `-c`
+//     payload;
+//   - the tool is `grep`, in command position. `rg` is NOT admitted: it has an
+//     option that runs a program (`--pre`) and it reads a configuration file
+//     named by the INHERITED environment (`RIPGREP_CONFIG_PATH`), which can
+//     carry that option. A grammar over the command string can close the
+//     first door, never the second, so `rg` behind `exec-ro` stays denied.
+//     Lift it at the exec-ro classifier (a flag rule for rg), not here;
+//   - after the tool ONLY whitespace-separated tokens of three kinds:
+//       * an UNQUOTED option from a FIXED LIST of read-only grep options — the
+//         short clusters built from `-[niHhclLosqvFExarRwe]+` and the long
+//         options in GIT_SEARCH_LONG_OPTION. A fixed list, because a denylist
+//         on the raw string cannot work: the shell removes empty quotes and
+//         backslashes before the tool sees the token (`--p''re=x`,
+//         `--p\re=x`, `--pr'e'=x`), and it removes whole quotes too
+//         (`"--pre=x"`), so no quoted token may begin with a dash. grep has
+//         no program-running option; the list still omits the value-taking
+//         options (`-f`, `-m`, `--include=...`), so nothing after the tool
+//         names a file the operator did not type as a path. `-e` takes the
+//         next token as a pattern, and the next token is one of these kinds;
+//       * a QUOTED token — `'...'` with no single quote, line feed or
+//         carriage return inside, or `"..."` with no double quote,
+//         backslash, dollar, backtick, line feed or carriage return inside —
+//         whose first character is NOT a dash, so after the shell removes
+//         the quotes the tool sees a pattern or a path, never an option.
+//         The FIRST quoted token is the pattern and must itself CONTAIN the
+//         mutation words (GIT_SEARCH_PHRASE uses the rule's own verb
+//         alternation); later quoted tokens are paths. Options may precede
+//         it, path operands only follow it — in grep the pattern is the
+//         first argument that is not an option. `grep git push "f"` (the
+//         phrase unquoted, ahead of a quoted path) and `grep -n "f" git
+//         push` (the phrase in later operands) are NOT carved out;
+//       * a plain path operand whose first character is a letter, digit, `_`,
+//         `.` or `/` and which contains no glob, brace, bracket, quote,
+//         backslash, dollar, tilde, operator, redirection or `=` — so a glob
+//         can never expand into an option word;
+//     any other token refuses the carve-out (`--include=...`, `-f`, `-m`, a
+//     quoted `"--file=..."`, a `--` separator, a path operand ahead of the
+//     quoted pattern, a quoted pattern without the mutation words, a
+//     redirection);
+//   - the parse is unique: before the first quoted token only an option can
+//     stand, a short and a long option differ in their second character,
+//     and neither an operand nor a quoted token starts with a dash — so a
+//     long non-matching tail is decided in linear time;
+//   - whitespace means a SPACE or a TAB only (not the regex `\s`): the shell
+//     splits words on those, so no other whitespace character can merge two
+//     tokens for the guard while the shell keeps them apart;
+//   - the command must END there;
+//   - a WIDER chain-guard: besides every operator of the alt-B set, ANY `<`
+//     or `>` anywhere refuses the carve-out — no redirection, not even the
+//     fd-prefixed `2>file` form the structural file-authoring check skips.
+// GIT_STRICT_CHAIN_GUARD is shared with alt-D below: every operator of the
+// alt-B set, plus `<` and `>`.
+const GIT_STRICT_CHAIN_GUARD = "(?![\\s\\S]*(?:[;\\n\\r&|`<>]|\\$\\())";
+const GIT_SEARCH_SHORT_OPTION = "-[niHhclLosqvFExarRwe]+";
+const GIT_SEARCH_LONG_OPTION =
+    "--(?:line-number|no-line-number|ignore-case|case-sensitive|with-filename|no-filename|" +
+    "count|files-with-matches|files-without-match|only-matching|no-messages|quiet|invert-match|" +
+    "fixed-strings|line-regexp|word-regexp|text|recursive|extended-regexp|basic-regexp)(?![\\w-])";
+const GIT_SEARCH_QUOTED_PATTERN = "(?:'(?!-)[^'\\n\\r]*'|\"(?!-)[^\"\\\\\\n\\r$`]*\")";
+// The FIRST quoted token is the pattern, and it must CONTAIN the words the
+// rule fired on (the same verb alternation as GIT_MUTATION_RE): a quoted
+// token without them, with the phrase sitting in later operands, is not a
+// quoted search pattern and stays denied.
+const GIT_SEARCH_PHRASE = "\\bgit\\s+(?:" + GIT_MUTATION_VERB_ALT + ")(?![\\w-])";
+const GIT_SEARCH_QUOTED_PHRASE =
+    "(?:'(?!-)[^'\\n\\r]*" + GIT_SEARCH_PHRASE + "[^'\\n\\r]*'" +
+    "|\"(?!-)[^\"\\\\\\n\\r$`]*" + GIT_SEARCH_PHRASE + "[^\"\\\\\\n\\r$`]*\")";
+const GIT_SEARCH_OPERAND = "[A-Za-z0-9_./][A-Za-z0-9_./-]*";
+const GIT_SEARCH_OPTION = "(?:" + GIT_SEARCH_SHORT_OPTION + "|" + GIT_SEARCH_LONG_OPTION + ")";
+const GIT_SEARCH_PLAIN_TOKEN = "(?:" + GIT_SEARCH_OPTION + "|" + GIT_SEARCH_OPERAND + ")";
+const GIT_SEARCH_TOKEN = "(?:" + GIT_SEARCH_PLAIN_TOKEN + "|" + GIT_SEARCH_QUOTED_PATTERN + ")";
+function gitMutationExecRoInspectorAllowIf() {
+    return new RegExp(
+        GIT_STRICT_CHAIN_GUARD + // chain-guard (whole string): every operator of alt-B plus < and >
+        "^[ \\t]*" +
+        "vh-agent-harness[ \\t]+exec-ro[ \\t]+(?:--[ \\t]+)?" + // REQUIRED wrapper: nothing between the binary and exec-ro
+        "grep" + // grep in command position, and NOT rg (see above); NO shell -c payload
+        "(?=" + // then ONLY tokens, the FIRST quoted one being the pattern, then END
+            "(?:[ \\t]+" + GIT_SEARCH_OPTION + ")*" + // options only before the FIRST quoted token (one parse)
+            "[ \\t]+" + GIT_SEARCH_QUOTED_PHRASE +
+            "(?:[ \\t]+" + GIT_SEARCH_TOKEN + ")*" + // options, path operands or quoted tokens after it
+            "[ \\t]*$" +
+        ")",
+    );
+}
+
+// alt-D: the BARE read-only LIST forms of two mutation verbs. `tag` and
+// `worktree` are mutation verbs (`git tag <name>`, `git worktree add`), so
+// GIT_MUTATION_RE also caught `git tag --list`, `git tag -l <pattern>` and
+// `git worktree list`, which can only list. The carve-out is deliberately
+// narrow, and BARE on purpose:
+//   - it must be the WHOLE command: anchored at both ends, `git` in command
+//     position. NO env-var prefix, NO `vh-agent-harness exec`/`exec-ro`
+//     wrapper, NO global flag between `git` and the verb, NO shell `-c`
+//     payload. A wrapped list form is not carved out — the binary refuses it
+//     before the JS gate anyway (denyExecGitMutationPayload for `exec`, the
+//     exec-ro classifier for `exec-ro`, both by verb), so carving it out
+//     would add surface and release nothing that can run. A list form buried
+//     in an argument of a real mutation (`git commit -m "git tag -l"`) stays
+//     DENIED;
+//   - the list flag must be the FIRST token after `git tag`; bare `git tag`,
+//     `git tag -n`, `git tag v1 --list` and every other order stay DENIED;
+//   - a CLOSED grammar follows, with NO free-form option value (no `--sort=`,
+//     `--format=`, `--contains…`, `--expire=…`): `git tag` takes `-l`,
+//     `--list`, `-i`, `--ignore-case`, `-n[<num>]` and its list patterns;
+//     `git worktree list` takes `-z`, `-v`, `--verbose`, `--porcelain` and NO
+//     operand. A pattern is a word from a closed alphabet — letters, digits,
+//     `_ . / + * ?` and a non-leading `-` — bare or in single or double
+//     quotes. The alphabet admits no quote, brace, bracket, backslash, dollar,
+//     tilde, operator or redirection character, so `'-d'`, `''-a`, `{-a,v1}`,
+//     `x>out.txt` and `2>.git/config` are not patterns and stay DENIED. Its
+//     FIRST character is never a glob character, so a shell glob can never
+//     expand a bare pattern into an option word (`git tag -l *` with a file
+//     named `-d` in the working directory). The creation, signing, deletion,
+//     force and verify flags are not in it;
+//   - whitespace means a SPACE or a TAB only (not the regex `\s`), as in
+//     alt-C: `git tag -l` followed by a no-break space is not a list form;
+//   - the command must END there;
+//   - a chain-guard WIDER than the other alternatives: ANY operator, and ANY
+//     `<` or `>` anywhere, refuses the carve-out — so `git tag -l && git push`,
+//     `git worktree list; git worktree add ../x`, `git tag -l $(git tag -a
+//     v2)`, `git tag -l x>out.txt` and `git worktree list 2>&1` all stay
+//     DENIED.
+// The plugin's per-command walker (shell-guard-core.js, `evaluate`) denies by
+// VERB and consults THIS SAME regex on the raw command, so it releases exactly
+// what scan #1 releases: a released form is never auto-allowed, it falls
+// through to the read-only allowlist, which has no entry for it, and the
+// permission table decides.
+// The pattern head is a plain character (never a glob, never a dash); the glob
+// characters `*` and `?` are admitted only AFTER it.
+const GIT_TAG_PATTERN_HEAD = "[A-Za-z0-9_./+]";
+const GIT_TAG_PATTERN_TAIL = "[A-Za-z0-9_./+*?-]*";
+const GIT_TAG_PATTERN_INNER = GIT_TAG_PATTERN_HEAD + GIT_TAG_PATTERN_TAIL;
+const GIT_TAG_LIST_OPERAND =
+    "(?:" + GIT_TAG_PATTERN_INNER + "|'" + GIT_TAG_PATTERN_INNER + "'|\"" + GIT_TAG_PATTERN_INNER + "\")";
+const GIT_TAG_LIST_TOKEN = "(?:-l|-i|--ignore-case|-n(?:[0-9]+)?)";
+export const GIT_READONLY_LIST_FORM_RE = new RegExp(
+    GIT_STRICT_CHAIN_GUARD + // chain-guard (declared with alt-C): every operator of (A)/(B) plus < and >
+    "^[ \\t]*" +
+    "git[ \\t]+" +
+    "(?:" +
+        "tag[ \\t]+(?:-l|--list)(?![\\w-])" + // the list flag FIRST
+        "(?:[ \\t]+(?:" + GIT_TAG_LIST_TOKEN + "(?![\\w-])|" + GIT_TAG_LIST_OPERAND + "))*" +
+    "|" +
+        // NO operands here: `git worktree list` takes none (a stray
+        // `git worktree list add ../x` must not be carved out).
+        "worktree[ \\t]+list(?![\\w-])" +
+        "(?:[ \\t]+(?:-z|-v|--verbose|--porcelain)(?![\\w-]))*" +
+    ")" +
+    "[ \\t]*$",
+);
+
+export const ALLOW_IF_GIT_MUTATION = new RegExp(
+    "(?:" + COMMIT_GATE_PREFIX.source +
+    "|" + gitMutationInspectorAllowIf(GIT_MUTATION_INSPECTORS).source +
+    "|" + gitMutationExecRoInspectorAllowIf().source +
+    "|" + GIT_READONLY_LIST_FORM_RE.source +
+    ")",
+);
+
+// GIT_MUTATION_VERB_ALT is defined above, with alt-C, which shares it.
 // Trailing boundary: hyphen-aware NEGATIVE lookahead `(?![\w-])`, NOT `\b` and
 // NOT `(?=\s|$)`. This boundary is load-bearing for the read-only
 // `git merge-base` / `git rev-list` allowlist entries (tables.go git_readonly).
