@@ -684,7 +684,21 @@ func corpusDigest(tree map[string][]byte) string {
 // with symbols and providers unchanged. Only those three rows and the
 // digest are re-pinned. Same discipline: re-derived before re-pinning,
 // not a re-pin-to-absorb.
-const pinnedCorpusDigest = "e12236f5c535483cc11f6f7e9f14d6fb4755282cbdb8a3fda281a6ef1c8247df"
+//
+// Re-derived 2026-12-08 for the shell-guard documentation-sync slice: no
+// eslink-observable change — no import, export or module was added, removed
+// or rewired. The bytes that moved are comments (in the plugin, the wrapper,
+// the core rules module, the project scaffold and the aggregator) and three
+// string literals — the wrapper's deny-time remedy-(3) sentence in
+// shell-guard.js and two lines (the escape-hatch line and the shell-guard
+// line) that compaction-primitives.js injects into a compaction context.
+// Probe before any pin was touched (62/47/15, 50/0/5, 15/3/32, fit 47 of
+// 62, hub 74 exports): every counter unchanged; the ledger delta EMPTY —
+// the plugin's three import rows keep spans 50-50, 51-51 and 55-55 and the
+// rules module's import keeps 70-70; only the corpus digest moved. Only the
+// digest is re-pinned. Same discipline: re-derived before re-pinning, not a
+// re-pin-to-absorb.
+const pinnedCorpusDigest = "55e41f2f0acb0e9e25ddbf8c7855a3a8db21b19a20279cf7572e760007bf8702"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

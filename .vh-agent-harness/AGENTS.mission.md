@@ -61,6 +61,16 @@ develop the harness.
   manual; any change to the command surface, the configurable-file set
   (`vh-agent-harness example`), ownership, or the runtime/exec contract MUST be
   reflected there in the same change. Treat a stale `README.agent.md` as a bug.
+- **In this repo only the six generic `shell-guard` rules are mechanically
+  denied.** `.opencode/repo-configs/forbidden-patterns.project.js` is the empty
+  scaffold, so the project-overlay classes named in the agent charters (Docker
+  socket access, cloud-provider lifecycle, raw database writes, secrets on the
+  command line) are charter rules here, not denies. Adding one is an
+  operator decision: author it in that file (the shipped example,
+  `vh-agent-harness example .opencode/repo-configs/forbidden-patterns.project.js`,
+  has templates for a secret on the command line, a Terraform-managed cloud
+  mutation and an auth-table read; a Docker-socket rule or a
+  raw-database-write rule must be written from scratch).
 
 ## Dogfood loop
 

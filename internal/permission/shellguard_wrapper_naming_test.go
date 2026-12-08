@@ -220,6 +220,20 @@ func TestWrapperGrantNaming_DenyListsMatchingConfiguredGrants(t *testing.T) {
 			t.Errorf("deny message must name remedy %q; got:\n%s", want, msg)
 		}
 	}
+	// Remedy (3) states its own limit, and the limit must be accurate on every
+	// profile and for every deny that carries this notice (the notice is also
+	// appended to the non-git "outside the read-only inspection surface" deny,
+	// for which exec DOES help): the exec route refuses git mutations; a git
+	// mutation goes to the committer and the commit gate only WHERE the
+	// gated-commit capability is selected (elsewhere that route is not wired);
+	// a read-only query OF ONE OF THOSE VERBS is not helped by exec — it runs
+	// bare, and only the bare list form the guard recognizes (e.g. `git tag
+	// -l`) is released; a flagged spelling such as `git --no-pager tag -l` is
+	// denied by the guard. This is the only test that reads that sentence.
+	const remedy3Limit = "That route refuses git mutations and every wrapped git verb the binary refuses (the list forms of tag and worktree included). A git mutation goes to the committer and the commit gate where the gated-commit capability is selected. A read-only query of one of those verbs is not helped by that route: run it bare (`git tag -l`, not a wrapped or flagged spelling) and the normal permission rules decide."
+	if !strings.Contains(msg, remedy3Limit) {
+		t.Errorf("deny message must state remedy (3) with its limit; want it to contain %q; got:\n%s", remedy3Limit, msg)
+	}
 	// WORDING CONTRACT negative assertions (operator-confirmed contract; see
 	// card inter-layer-dead-grant-lint):
 	// no allowlist-addition suggestion via overlay; no active-agent

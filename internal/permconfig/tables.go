@@ -177,9 +177,12 @@ var GitMutationVerbs = []string{
 	// on-disk checkouts). Denied to agents as raw authority so the ONLY
 	// sanctioned worktree administration surface is the release-tag wrapper's
 	// wrapper-owned historical-M verification isolation (scripts/release-tag.sh),
-	// exactly as `tag`/`push` are wrapper-only. Read-only `git worktree list`
-	// is collaterally denied at verb granularity — acceptable strictness; the
-	// wrapper's own internal invocations run as script subprocesses, ungated.
+	// exactly as `tag`/`push` are wrapper-only. The read-only list form
+	// `git worktree list` shares the verb: shell-guard carves out the BARE list
+	// form at rule level and then returns `ask` (the permission table decides),
+	// while this classifier still denies the verb — so `exec-ro git worktree
+	// list` is refused here. The wrapper's own internal invocations run as
+	// script subprocesses, ungated.
 	"worktree",
 	// Hyphenated mutating plumbing (see the comment block above this slice):
 	"checkout-index",   // checkout prefix: copies index→working-tree; -f overwrites uncommitted files

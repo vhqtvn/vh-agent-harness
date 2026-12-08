@@ -230,7 +230,7 @@ real target locations.
 | `.vh-agent-harness/harness-ownership.yml` | (optional; not seeded) Raise-only ownership overrides — create only to take a managed file to `project_owned`. |
 | `.vh-agent-harness/product-prefixes.json` | (optional; not seeded) Declare the product-code surface (directory prefixes) for the coordination cross-boundary-slice hint. Absent or malformed → monorepo default `apps/` + `packages/`; create only for a non-monorepo layout (e.g. `src/`). Read at runtime by `coordination-hints-lib.js` (not the render seam). |
 | `.vh-agent-harness/overlays/<pack>/` | Project overlay: `agents/`, `commands/`, `skills/`, `opencode-append.jsonc`, `permission-pack.jsonc`, `callable-graph-snippet.md`. |
-| `.opencode/repo-configs/forbidden-patterns.project.js` | (seeded blank) Project deny-rules (import builders from `forbidden-patterns.core.js`; each rule needs a `why`). |
+| `.opencode/repo-configs/forbidden-patterns.project.js` | (seeded blank) Project deny-rules. A rule is `{ id, re, allowIf?, why }` — `re` is a RegExp run on the raw command string, `allowIf` an optional carve-out RegExp, `why` the reason shown at the deny (import builders from `forbidden-patterns.core.js`; a rule without a working `re` makes the engine throw on every command that reaches that rule — one not already denied as file authoring or by any earlier rule in the list). |
 | `.opencode/repo-configs/review-tiers.json` | (optional; not seeded) Commit-reviewer panel roster override on the legacy path — shipped recipe file (copy/edit to configure panel composition; see "Commit-reviewer panel" below). A live review reads it only while no compiled roster is active (see "Review roster compiler" below). |
 | `.opencode/repo-configs/review-roster.json` | (optional; not seeded) Repo-level declaration file for the opt-in review-roster compiler — shipped recipe file (copy/edit; see "Review roster compiler" below). Read only while `core/review-roster` is selected; the harness never writes it. |
 | `.opencode/repo-configs/maxoutputtokens-zai.json` | (optional; not seeded, never rendered) Per-project opt-out of the `zai-max-output-tokens` output-token cap — shipped recipe file (`vh-agent-harness example .opencode/repo-configs/maxoutputtokens-zai.json > .opencode/repo-configs/maxoutputtokens-zai.json`; live body `{"enabled": false}`). Read whenever the installed pack plugin is loaded — a rendered copy stays on disk and keeps loading after the pack is deselected; selecting the pack controls future rendering. Read on every request; absent = the cap policy is on. Also read, read-only, by `vh-agent-harness doctor` (`output-cap-pack`): a regular file with the policy off silences that check's hint. Not gitignored. See "Output-cap opt-out" below. |
@@ -2149,8 +2149,11 @@ export default function transform({ context }) {
   - **Shell metacharacters are refused** (conservative deny-on-unparseable): any
     of `|`, `;`, `&`, `$`, backtick, `>`, `<`, newline → DENY. exec-ro is a fast
     script-level heuristic (spoofable by complex shell), so it refuses pipelines
-    / sequences / subshells / redirects outright. For those, run the BARE command
-    via `exec` (which will prompt) — the deny notice says so.
+    / sequences / subshells / redirects outright. For those, invoke the bare
+    command directly — it goes through the normal permission table, which may
+    prompt — or, for multi-step work, run a script under `./tmp/` as one
+    `vh-agent-harness exec` invocation; the deny notice points at the bare
+    command.
   - **`-C` handling** matches shell-guard's contract: relative `-C` (`-C .`,
     `-C ./sub`) → DENY+notice (not auto-normalized); external absolute `-C`
     (`-C /external`, `-C ../`, `--git-dir=/external`) → DENY+notice (exec-ro is
@@ -2173,11 +2176,14 @@ export default function transform({ context }) {
     exits non-zero (no prompt, since the outer invocation is allowlisted).
   Use `exec-ro` when an agent wants prompt-free read-only inspection (git or
   non-git). If `exec-ro` DENIES a command, the command was not proven read-only
-  and was not executed: DENY is final, so do not rewrite or rerun it through
-  another verb. For separately identified, explicitly granted host-local
-  read-code work, use `vh-agent-harness exec-sandbox` when the calling role has
-  the grant AND the applicable mode-floor (`exec_sandbox.min_mode`) supplies the
-  required containment; it does NOT follow a command into `proxy`/`docker-compose`
+  and was not executed: DENY is final for that invocation — exec-ro never
+  rewrites or re-runs it, and the same command must not be re-issued through
+  another verb to dodge the verdict. What the notice offers is a different
+  route for the WORK, each with its own gate: for separately identified,
+  explicitly granted host-local read-code work, use
+  `vh-agent-harness exec-sandbox` when the calling role has the grant AND the
+  applicable mode-floor (`exec_sandbox.min_mode`) supplies the required
+  containment; it does NOT follow a command into `proxy`/`docker-compose`
   backends. Use `exec` for genuine mutation, anything with shell plumbing, or
   runtime/backend execution.
 - **Run a command under a kernel-enforced HOST-LOCAL Linux sandbox:** `vh-agent-harness exec-sandbox [--sandbox=off|best-effort|strict] [--net=deny|allow|ask] -- <cmd>`. An optional **mode floor** (`exec_sandbox.min_mode` in `run-shape.yml`) can clamp the effective mode UP so a caller can never run below the configured minimum (see "Mode floor" below).
@@ -2247,7 +2253,14 @@ export default function transform({ context }) {
   accepted tradeoff of the write-`./tmp/`-only contract (mode-floor memo
   addendum, 2026-11-18): route compile-then-run verification through
   `vh-agent-harness exec make doctor` instead, and keep `exec-sandbox` for
-  arbitrary read-code.
+  read-code that fits its profile. No shell-guard gate runs inside it: the
+  boundary is the kernel profile (or, in best-effort mode without kernel
+   support, the exec-ro classifier). Under the kernel profile a toolchain
+   installed under the home directory cannot start there. Under the default
+   `--net=deny` policy (which a `strict` mode floor also forces) the network
+   blocklist denies `socketpair` too (it returns `EPERM`), so a test runner
+   that talks to its child processes over a local socket — `node --test`, for
+   example — cannot run there while network is denied.
 
   **Modes (`--sandbox`):**
   - `off` — no sandbox; run directly.

@@ -16,11 +16,11 @@
 // │ merge pattern is core first, then project.                                 │
 // └──────────────────────────────────────────────────────────────────────────┘
 //
-// The project overlay is OPTIONAL: if forbidden-patterns.project.js does not
-// exist (the fresh-install default — only the .example.js ships), the overlay is
-// treated as an empty list and only the core rules apply. Any OTHER import
-// failure (syntax error in a real overlay, permission error, ...) is re-thrown
-// so a broken overlay faults loudly instead of silently weakening the rules.
+// The project overlay is OPTIONAL: install seeds a blank scaffold once, and when
+// forbidden-patterns.project.js is absent the overlay is treated as an empty
+// list and only the core rules apply. Any OTHER import failure (syntax error in
+// a real overlay, permission error, ...) is re-thrown so a broken overlay faults
+// loudly instead of silently weakening the rules.
 
 import { FORBIDDEN_PATTERNS as _CORE } from "./forbidden-patterns.core.js";
 

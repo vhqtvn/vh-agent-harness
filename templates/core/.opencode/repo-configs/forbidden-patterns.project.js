@@ -20,8 +20,15 @@
 // (host fingerprints, secret env-vars, infra lifecycle bans, DB-table bans) and
 // the shared inspector-allowIf builder.
 //
-// Each deny rule is an object with at minimum { pattern, why, alternative }:
-//     { pattern: "my-project-rule", why: "why this is denied", alternative: "canonical form" }
+// Each deny rule is an object { id, re, allowIf?, why } — the shape the engine
+// reads (see `denyByForbiddenPatterns` in shell-guard-core.js):
+//     { id: "my-project-rule",                  // named in the deny message
+//       re: /\bmy-dangerous-tool\s+destroy\b/,  // REQUIRED: a RegExp run on the raw command string
+//       allowIf: ALLOW_IF_INSPECTOR_FULL,       // optional: a RegExp that carves out benign references
+//       why: "why this is denied" }             // REQUIRED: the reason shown at the deny
+// A rule without a working `re` is not a rule: once the scan reaches that
+// rule, the engine throws instead of deciding — on every non-empty command not
+// already denied as file authoring or by any earlier rule in the list.
 // Drop completed rules into the array below. Empty by default (only the generic
 // core rules apply) so the file stays schema-valid until you add a rule.
 

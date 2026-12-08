@@ -32,6 +32,10 @@ func TestDenyExecGitMutationPayload(t *testing.T) {
 		{name: "unknown flag commit (mutation hidden behind unknown flag)", args: []string{"git", "--fictional", "commit"}, verb: "commit"},
 		{name: "checkout verb", args: []string{"git", "--no-pager", "checkout"}, verb: "checkout"},
 		{name: "reset verb", args: []string{"git", "-C", "/x", "reset"}, verb: "reset"},
+		// The list forms share a mutation verb, so the binary refuses them when
+		// wrapped. Pinned because the wrapper's deny-time remedy (3) says so.
+		{name: "no-pager tag -l (list form of a mutation verb)", args: []string{"git", "--no-pager", "tag", "-l"}, verb: "tag"},
+		{name: "no-pager worktree list (list form of a mutation verb)", args: []string{"git", "--no-pager", "worktree", "list"}, verb: "worktree"},
 	}
 	for _, c := range denyCases {
 		c := c

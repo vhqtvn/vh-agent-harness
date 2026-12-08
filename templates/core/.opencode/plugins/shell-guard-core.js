@@ -55,9 +55,17 @@ import { FORBIDDEN_PATTERNS } from "../repo-configs/forbidden-patterns.js";
 import { GIT_READONLY_LIST_FORM_RE } from "../repo-configs/forbidden-patterns.core.js";
 // NOTE: web-tree-sitter is imported LAZILY inside getBashParser() (dynamic
 // import), so the engine loads even when the optional WASM parser is absent.
-// parseCommands() then degrades to a naive tokenizer (see fallbackParse). The
-// forbidden-pattern regex scan + allowlist still enforce; only AST-level
-// precision is lost until the parser is installed. Auto-upgrades when present.
+// parseCommands() then degrades to a naive tokenizer (see fallbackParse).
+// What STILL enforces without the parser: the forbidden-pattern regex scan on
+// the raw string, the string-level checks (empty command, env-var prefix,
+// `vh-agent-harness git`, gate-wrapper mention, the first-leg wrapped
+// git-mutation guard) and the allowlist over the naive tokens.
+// What is OFF without the parser, in two different ways: RF-B file-authoring
+// (detectShellFileAuthoring) returns "no match", so its deny cannot fire
+// (`ls > .git/HEAD` is ALLOWED there); the G4 inert-literal classifier
+// (isInertRgGrepMatch) returns false, so its carve-out cannot apply and the
+// original deny stands (`rg -F '/tmp' f` is DENIED there). Auto-upgrades when
+// the parser is installed.
 import { createRequire } from "node:module";
 
 // ESM does not provide __dirname; derive it the same way state-lib.js does.
@@ -431,8 +439,10 @@ function trimEndStar(cmd) {
     return cmd.replace(/\s*\*?$/, "");
 }
 
-// Read-only commands and gate commands pass through without restriction.
-// Git mutation commands (add, commit, push, etc.) are blocked by the
+// Read-only commands and gate commands match this allowlist. Matching is not
+// unconditional: the per-command git global-flag checks that evaluate() runs
+// BEFORE reaching this matcher still apply (a relative `-C` is denied, for
+// example). Git mutation commands (add, commit, push, etc.) are blocked by the
 // git-mutation-bypass forbidden pattern.  The committer agent is the sole
 // git-write agent and uses the commit-gate wrapper.  See
 // .opencode/docs/git-execution-routing.md.
@@ -542,9 +552,13 @@ async function parseCommands(command) {
         // patterns still enforce) without the optional WASM binary. This keeps
         // `vh-agent-harness exec` working on a freshly-installed generic harness where
         // the parser npm deps are not vendored. The forbidden-pattern regex
-        // scan (run earlier on the raw string) is unaffected; only AST-level
-        // precision (subshells, process substitution, redirect targets) is
-        // lost. Auto-upgrades to the AST path when the parser is installed.
+        // scan (run earlier on the raw string) is unaffected. LOST on this
+        // path, besides AST precision (subshells, process substitution,
+        // redirect targets): the RF-B file-authoring deny and the G4
+        // inert-literal carve-out are both OFF (see the NOTE above the
+        // imports). A naive token is the raw text with whole surrounding
+        // quotes removed; a backslash escape inside a word is kept.
+        // Auto-upgrades to the AST path when the parser is installed.
         return fallbackParse(command);
     }
     const tree = parser.parse(command);

@@ -164,12 +164,17 @@ live in `internal/permconfig/tables.go`; the resolver that historically rewrote
 
 ## Read-only git verbs (automatic passthrough)
 
-The following git verbs are read-only and pass through shell-guard without
-restriction (source: `.opencode/repo-configs/allowed-commands.js`):
+The following git verbs are in the read-only git group: shell-guard lets them
+past its allowlist, and the `git --no-pager <verb>` spelling of each has its own
+entry (source: `.opencode/repo-configs/allowed-commands.js`, generated from
+`internal/permconfig/tables.go`):
 
 - `git diff`, `git log`, `git show`, `git grep`, `git blame`
-- `git ls-tree`, `git status`, `git ls-files`, `git cat-file`
-- `git show-ref`, `git rev-parse`
+- `git ls-tree`, `git status`, `git ls-files`, `git check-ignore`
+- `git cat-file`, `git show-ref`, `git rev-parse`, `git merge-base`, `git rev-list`
+
+Passing the allowlist is not unconditional: shell-guard's global-flag checks
+still apply to these verbs (a relative `-C` is denied, for example).
 
 ## Cross-references
 

@@ -15,9 +15,16 @@ import (
 // like run-shape): doctor validates the array shape.
 type ForbiddenPatternsProject struct{}
 
-// forbiddenPatternRule is the v1 contract for one deny rule. Each rule names the
-// pattern, why it is denied, and the canonical alternative. The schema is the
-// stable contract the shell-guard engine consumes.
+// forbiddenPatternRule is the LENIENT JSON shape this validator reads when a
+// project file happens to be a strict-JSON array. It is NOT the contract the
+// shell-guard engine consumes. The engine reads `{ id, re, allowIf?, why }`:
+// `re` is a RegExp run on the raw command string and `allowIf` an optional
+// carve-out RegExp (see forbidden-patterns.core.js and the scaffold comment in
+// templates/core/.opencode/repo-configs/forbidden-patterns.project.js). This
+// validator does not check for `re`: a JSON rule that carries `pattern` and
+// `why` but no `re` is accepted here and then makes the engine throw on every
+// command that reaches that rule (one not already denied as file authoring or
+// by any earlier rule in the list).
 type forbiddenPatternRule struct {
 	Pattern     string `json:"pattern"`
 	Why         string `json:"why"`
@@ -25,10 +32,13 @@ type forbiddenPatternRule struct {
 }
 
 // Validate reports structural problems in a forbidden-patterns.project.js file.
-// The file is expected to be a JS module exporting a JSON array of deny rules:
+// The file is a JS module exporting a `FORBIDDEN_PATTERNS` array of
+// `{ id, re, allowIf?, why }` rule objects:
 //
-//	export const FORBIDDEN_PATTERNS = [ { pattern, why, alternative }, ... ]
+//	export const FORBIDDEN_PATTERNS = [ { id, re: /.../, allowIf, why }, ... ]
 //
+// A rule MUST carry a non-empty `why`. When the array happens to be strict
+// JSON it is read through the lenient forbiddenPatternRule shape above.
 // Parsing is lenient but comment-aware (Slice 5 hardening): we strip JS line
 // comments (// ...), block comments (/* ... */), and trailing commas in a
 // string-aware pass, then locate the deny-rule array (the whole file if it is

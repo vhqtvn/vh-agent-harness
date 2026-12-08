@@ -126,13 +126,17 @@ read-only exec-sandbox grant.
 
 Routing and reporting are separate. Choose the correct route before invoking a
 command; do not treat this decision tree as a fallback sequence (an `exec-ro`
-DENY is final — never rewrite or rerun the denied command through another verb).
+DENY is final for that invocation: exec-ro never rewrites or re-runs the
+command).
 
 ### Routing decision tree
 
 1. **`exec-ro` classifier DENY:** the command was not proven read-only and was
-   not executed. DENY is final: do not rewrite or rerun the command through
-   another verb. The deny notice names the active mode-floor and routes you.
+   not executed. DENY is final: exec-ro never rewrites or re-runs it, and the
+   same command must not be re-issued through another verb merely to dodge the
+   verdict. The deny notice names the active mode-floor and routes you; each
+   rung it names is a separately gated route for the WORK, not a way around
+   the verdict.
 2. **Real permission denial:** if opencode or shell-guard blocks a command that
    is otherwise appropriate, follow the reporting protocol below and request
    handoff. Do not attempt workaround commands.

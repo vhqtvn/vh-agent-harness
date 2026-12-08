@@ -76,7 +76,7 @@ Most recurring prompts come from commands the matcher's safe-parser cannot parse
 4. **Sanctioned wrappers** — `.opencode/scripts/readonly-scripts.sh gen-uuid` / `prep-tempdir`; never raw `cat /proc/…` or ad-hoc `mkdir`.
 5. **Git ops → `committer` subagent** (only where `core/gated-commit` is selected) — pass ONLY this session's explicit file list. A concurrently-dirty tree is normal; do not let unrelated dirty files dominate your handoff (the private-index gate excludes them). Never run `commit-gate.sh` / `git add` / `git commit` / `git checkout` / `git status`-driven cleanup from build. To revert a stray file you don't own, use `commit-gate.sh revert <paths>`. On profiles without the capability there is no committer route — never raw git; preserve the work, report the missing route, and request activation or operator handling (see "Git commit routing" above).
 6. **Env vars and `timeout` INSIDE `vh-agent-harness exec bash -c '...'`** — never as a host prefix before `harness` (a prefix runs on the host, never reaches the container, and is now rejected by shell-guard). Good: `vh-agent-harness exec bash -c 'FOO=bar python -m mymodule'`. Bad: `FOO=bar vh-agent-harness exec python -m mymodule`.
-7. **Repo-relative paths only — never hardcode absolute `/home/<user>/...` paths.** Always reference files repo-relative (`docs/...`, `tmp/...`, `.opencode/...`) or resolve them from the project root. Hardcoded absolute home-dir paths are the recurring cause of the `external_directory` permission prompts — agents fat-finger the username (e.g. `/home/<operator-typo>`, `/home/<operator-typo>`) and the out-of-project path trips the matcher. The `shell-guard` plugin already resolves repo-relative paths against the repo root; matching that convention here kills the noise at the source. See `docs/ai/shell-execution.md` for the enforcement rationale.
+7. **Repo-relative paths only — never hardcode absolute `/home/<user>/...` paths.** Always reference files repo-relative (`docs/...`, `tmp/...`, `.opencode/...`) or resolve them from the project root. Hardcoded absolute home-dir paths are the recurring cause of the `external_directory` permission prompts — agents fat-finger the username (e.g. `/home/<operator-typo>`, `/home/<operator-typo>`) and the out-of-project path trips the matcher. The `shell-guard` plugin resolves a repo-relative path against the repo root only for the `read` tool; it never resolves or rewrites path operands inside a bash command — there a repo-relative reference simply keeps the command inside the project, and the plugin's own path-sensitive bash rules (system `/tmp`, a relative git `-C`) still apply. See `docs/ai/shell-execution.md` for the enforcement rationale.
 
 ## Wrapped subcommands you should reach for
 
@@ -89,7 +89,9 @@ Most recurring prompts come from commands the matcher's safe-parser cannot parse
      agents/build.extend.custom-verbs.md snippets (see the extension model).
      A selected snippet with no body, or no snippet at all, leaves this marker empty. -->
 
-## Absolute forbiddens (mirror of shell-guard)
+## Absolute forbiddens (charter rules)
+
+These are charter rules. The `shell-guard` core engine mechanically denies only parts of this list — the apt item, the `groupmod`/`usermod` half of the Docker-socket item, the ssh item and the scp item; the rest is denied only where the project has added a rule to its own `forbidden-patterns.project.js`. Treat every item below as forbidden regardless.
 
 - mounting `/var/run/docker.sock` into the dev container, or `chmod` / `groupmod` / `usermod` on the socket or its group
 - `apt-get install` at runtime — packages belong in the Dockerfile

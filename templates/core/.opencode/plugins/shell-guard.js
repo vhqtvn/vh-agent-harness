@@ -77,7 +77,12 @@ import {
 //     supported. It must NEVER suggest engine-allowlist addition via overlay —
 //     no allow-side project seam exists (ALLOWED_PATTERNS is closed over the
 //     generated tables; only forbidden-patterns.project.js is project-
-//     extensible, and it is deny-side).
+//     extensible, and it is deny-side). Remedy (3) states its own limit: the
+//     exec route refuses git mutations and every wrapped git verb the binary
+//     refuses (the list forms of `tag` and `worktree` included), so the text
+//     says where such a command goes instead of implying exec would pass it —
+//     to the committer route only where `core/gated-commit` is selected; a
+//     read-only query of one of those verbs runs bare, under the table.
 //   - Multiple matching grants list deterministically (agent, pattern, action
 //     sort order).
 //
@@ -287,7 +292,13 @@ function unreachableGrantNotice(command) {
         " grants that cannot rescue this command: " + listed + "." +
         " Remedies: (1) remove the grant, (2) downgrade the grant, or (3)" +
         " route the command through vh-agent-harness exec where the verb" +
-        " family is supported."
+        " family is supported. That route refuses git mutations and every" +
+        " wrapped git verb the binary refuses (the list forms of tag and" +
+        " worktree included). A git mutation goes to the committer and the" +
+        " commit gate where the gated-commit capability is selected. A" +
+        " read-only query of one of those verbs is not helped by that" +
+        " route: run it bare (`git tag -l`, not a wrapped or flagged" +
+        " spelling) and the normal permission rules decide."
     );
 }
 

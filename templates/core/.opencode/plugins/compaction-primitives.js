@@ -20,10 +20,10 @@ export const server = async ({ client, directory }) => {
 ### Git Mutation Routing
 - Only the \`committer\` agent (C) may execute git mutations, through the gated-commit protocol — and only where \`core/gated-commit\` is selected in \`.vh-agent-harness/vh-harness-profile.yml\`.
 - All other agents MUST delegate to \`committer\` for any git write where that route is wired. On profiles without the capability the committer agent is NOT wired: preserve the work, report the missing route, and request separately-authorized activation (\`capabilities: [core/gated-commit]\`) or operator handling — never probe the route or fall back to raw git. See \`.opencode/docs/git-execution-routing.md\`.
-- Operator escape hatch: SKIP_COMMIT_GATE=1 suppresses only the git-mutation-bypass forbidden-pattern check (all other patterns remain enforced); commit-gate.sh also enters bypass mode under this flag.
+- Operator escape hatch: \`SKIP_COMMIT_GATE=1\` is honored only by \`commit-gate.sh\` run from a host terminal; inside OpenCode it is refused, and it has no effect on the shell-guard plugin, which suppresses no rule.
 
 ### Shell Guard
-- The shell-guard plugin refuses high-risk patterns (Docker socket, apt installs, JWT secrets on CLI, etc.).
+- The shell-guard plugin mechanically refuses six generic high-risk patterns (ad-hoc apt installs, user/group mutation, ssh host-key bypass, scp deploys, system \`/tmp\` access, raw git mutation). The Docker-socket, secret-on-CLI and similar project classes are NOT core rules — they are denied only where a project adds them to its own \`forbidden-patterns.project.js\`; treat them as forbidden regardless.
 - Do NOT paraphrase commands to evade the guard — read the rule's \`why\` and use the canonical alternative.
 
 ### Temporary File Hygiene
