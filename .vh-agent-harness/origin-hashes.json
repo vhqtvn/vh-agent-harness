@@ -158,7 +158,7 @@
     ".vh-agent-harness/AGENTS.core.md": "sha256:1d78b479a66d7a494032661d8e0b015399ba14560128d797d48354c6cf4d97ab",
     ".vh-agent-harness/config-transform.core.mjs": "sha256:ba1868f1c5e98a32e1394d2a972df50ef1104de19360335abe81ae8dcd609283",
     "docs/ai/f2-rendering-family.md": "sha256:1be7ec5f7bd33955856200d13c3f9fd634a07bbf75159c492c13610657b614bb",
-    "docs/ai/shell-execution.md": "sha256:9e7385964c794928c8b7a260d010bfb0ace09a66e6ca7c39b94b20d6357d752a",
+    "docs/ai/shell-execution.md": "sha256:3727072eb1c5c258eaa1a32865e3b34767d19736772cc9bd91f93945ac46d9ec",
     "docs/ai/stream-stall-recovery.md": "sha256:62fbd9f00212489957e6e0afee8b3e35f6f844a6b93f254f770eacfd62f47061",
     "docs/coordination/AGENTS.md": "sha256:4e6fb44f3a54ff0cd2a50abd4354ff28434043ca0748bf84c806a295959a1822",
     "docs/coordination/AUTHORITY_CLASSES.md": "sha256:898c31c9527a7db0d652177e67c6dbc55f4a7ef4bb25d07eb06cbbcfe967d4a4",

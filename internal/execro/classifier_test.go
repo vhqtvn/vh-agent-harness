@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/vhqtvn/vh-agent-harness/internal/runshape"
 )
@@ -135,12 +136,16 @@ func TestClassify(t *testing.T) {
 		{"empty DENY", "", false},
 		{"whitespace-only DENY", "   ", false},
 
-		// A-F4: exec_ro.go joins argv with a space before classifying, so a
-		// single arg containing a space (e.g. `--format=%H %s`) is re-split by
-		// strings.Fields into separate trailing tokens. The security boundary is
-		// over-deny: splitting can only expose MORE tokens to the classifier
-		// (never hide a mutation), so a readonly verb with space-split args stays
-		// a safe ALLOW. These cases lock that space-join behavior.
+		// The string form re-splits an argument that carries whitespace, so
+		// `--format="%H %s"` arrives here as two tokens. For these two rows that
+		// is harmless — neither token is a denied flag: the split leaves
+		// `--format=%H` (allowed for a readonly verb) and an operand `%s`. The
+		// split is NOT harmless in
+		// general — it can also plant a terminator, as the rg rows in
+		// TestClassifyExecRO show — which is why exec-ro no longer calls the
+		// string form. These rows characterise the retained string-only
+		// reference; the real-argv behaviour of exec-ro is pinned by the
+		// TestClassifyExecRO* tests below.
 		{"git log --format=%H %s ALLOW (space-split arg, readonly verb)", "git log --format=%H %s", true},
 		{"git log --format=\"%H %s\" ALLOW (quoted space-split arg)", "git log --format=\"%H %s\"", true},
 
@@ -205,6 +210,7 @@ func TestClassify(t *testing.T) {
 		{"find . -fls /path DENY (D-F1)", "find . -fls /path", false},
 		{"find . -ok rm {} \\; DENY (D-F1, \\; trips ; metachar first)", "find . -ok rm {} \\;", false},
 		{"sort -o out in DENY (D-F1)", "sort -o out in", false},
+		{"sort -oout in DENY (D-F1, value attached to -o)", "sort -oout in", false},
 		{"sort --output=out in DENY (D-F1)", "sort --output=out in", false},
 		{"sed -n '10p' f DENY (D-F1, no --sandbox)", "sed -n '10p' f", false},
 		{"sed -n --sandbox -i f DENY (D-F1, -i not blocked by --sandbox)", "sed -n --sandbox -i f", false},
@@ -216,6 +222,49 @@ func TestClassify(t *testing.T) {
 		{"sort -k2 f ALLOW (control, D-F1)", "sort -k2 f", true},
 		{"sed -n --sandbox '10,20p' f ALLOW (control, D-F1)", "sed -n --sandbox '10,20p' f", true},
 		{"sed -n --sandbox 's/x/y/' f ALLOW (control, D-F1)", "sed -n --sandbox 's/x/y/' f", true},
+
+		// rg: program-running flags. ripgrep executes the COMMAND named by
+		// --pre (a preprocessor run over every searched file) and by
+		// --hostname-bin (run to determine the system's hostname). rg is in the
+		// readonly group as `rg *`, so under the allowlisted exec-ro path these
+		// flags are a prompt-free exec vector — the non-git twin of git grep's
+		// -O. Presence alone is fatal, bare and `=`-attached forms. See
+		// TestClassify_NonGitWriteFlagDeny for the notice-naming assertions.
+		{"rg --pre=./x.sh pat . DENY (rg exec flag, = form)", "rg --pre=./x.sh pat .", false},
+		{"rg --pre ./x.sh pat . DENY (rg exec flag, space form)", "rg --pre ./x.sh pat .", false},
+		{"rg --hostname-bin=./x.sh pat . DENY (rg exec flag, = form)", "rg --hostname-bin=./x.sh pat .", false},
+		{"rg --hostname-bin ./x.sh pat . DENY (rg exec flag, space form)", "rg --hostname-bin ./x.sh pat .", false},
+		{"rg -n --pre=x pat docs/ DENY (rg exec flag after an option)", "rg -n --pre=x pat docs/", false},
+		// A `--` that ripgrep consumes as the VALUE of the option before it is
+		// no terminator: ripgrep reads the next word as an option
+		// (rgOptionConsumesNext).
+		{"rg -e -- --pre=./x.sh pat . DENY (rg exec flag after a consumed terminator)", "rg -e -- --pre=./x.sh pat .", false},
+		{"rg --regexp -- --hostname-bin=x pat . DENY (long value option, consumed terminator)", "rg --regexp -- --hostname-bin=x pat .", false},
+		{"rg -ne -- --pre=x pat . DENY (cluster ending in a value letter)", "rg -ne -- --pre=x pat .", false},
+		{"rg --maxdepth -- --pre=x pat . DENY (alias --maxdepth takes a value)", "rg --maxdepth -- --pre=x pat .", false},
+		// Controls: plain searches stay ALLOW, the operand after the `--`
+		// terminator included, and --pre-glob with no --pre (ripgrep: "This
+		// flag has no effect if the --pre flag is not used").
+		{"rg -n pat docs/ ALLOW (control, plain search)", "rg -n pat docs/", true},
+		{"rg pat file ALLOW (control, plain search)", "rg pat file", true},
+		{"rg -- --pre=x file ALLOW (control, operand after the terminator)", "rg -- --pre=x file", true},
+		{"rg -q -- --pre=x file ALLOW (control, terminator after a no-value option)", "rg -q -- --pre=x file", true},
+		{"rg --no-pcre2 -- --pre=x file ALLOW (control, a negation takes no value)", "rg --no-pcre2 -- --pre=x file", true},
+		{"rg -e pat -- --pre=x ALLOW (control, terminator after an option's value)", "rg -e pat -- --pre=x", true},
+		{"rg -ne5 -- --pre=x pat ALLOW (control, cluster-attached value then a real terminator)", "rg -ne5 -- --pre=x pat", true},
+		{"rg -en -- --pre=x pat ALLOW (control, value letter not last in the cluster)", "rg -en -- --pre=x pat", true},
+		{"rg -e -- -c README.agent.md ALLOW (control, consumed terminator and no flag)", "rg -e -- -c README.agent.md", true},
+		// A word ripgrep reads as the VALUE of the option before it is an
+		// operand, not an option: the next `--` is a real terminator.
+		{"rg -e -e -- --pre=x f ALLOW (control, option-looking word read as a value)", "rg -e -e -- --pre=x f", true},
+		// Boolean long options take no value: the `--` after them terminates.
+		{"rg --null -- --pre=x file ALLOW (control, boolean long option)", "rg --null -- --pre=x file", true},
+		{"rg --null-data -- --pre=x file ALLOW (control, boolean long option)", "rg --null-data -- --pre=x file", true},
+		{"rg --passthru -- --pre=x file ALLOW (control, boolean long option)", "rg --passthru -- --pre=x file", true},
+		{"rg --passthrough -- --pre=x file ALLOW (control, boolean long option)", "rg --passthrough -- --pre=x file", true},
+		{"rg --print0 -- --pre=x file ALLOW (control, boolean long option)", "rg --print0 -- --pre=x file", true},
+		{"rg --pre-glob *.sh pat . ALLOW (control, --pre-glob is not --pre)", "rg --pre-glob *.sh pat .", true},
+		{"rg --no-config -n pat docs/ ALLOW (control, --no-config)", "rg --no-config -n pat docs/", true},
 	}
 
 	for _, tt := range tests {
@@ -232,6 +281,28 @@ func TestClassify(t *testing.T) {
 			}
 		})
 	}
+
+	// Parity lock for the production path. runExecRo classifies the REAL argv
+	// (ClassifyExecRO); this table drives the string form. For every row whose
+	// command the shell would split on whitespace exactly as strings.Fields
+	// does (no quotes, no backslashes, no newline), the argv-form verdict
+	// must equal the table's expectation — so no must-deny row of this table
+	// depends on the re-split the production path no longer performs.
+	parity := 0
+	for _, tt := range tests {
+		if strings.ContainsAny(tt.cmd, "'\"\\\n") {
+			continue
+		}
+		args := strings.Fields(tt.cmd)
+		if got := ClassifyExecRO(args, repoRoot); got.Allow != tt.want {
+			t.Errorf("ClassifyExecRO(%q) Allow = %v, want %v (parity with the string form); notice=%q", args, got.Allow, tt.want, got.Notice)
+		}
+		parity++
+	}
+	if parity < 100 {
+		t.Errorf("parity lock covered only %d rows; the table shrank", parity)
+	}
+	t.Logf("argv-form parity lock covered %d rows of the decision table", parity)
 }
 
 // assertDenyFooterLadder checks the shared exec-ro deny-footer decision ladder
@@ -518,6 +589,7 @@ func TestClassify_NonGitWriteFlagDeny(t *testing.T) {
 		{"find . -fprintf /path %p", "'-fprintf'", false},
 		// sort write flag.
 		{"sort -o out in", "'-o'", false},
+		{"sort -oout in", "'-o'", false},
 		{"sort --output out in", "'--output'", false},
 		{"sort --output=out in", "'--output'", false},
 		// sed: --sandbox required (absent) — fires first regardless of -i.
@@ -528,6 +600,15 @@ func TestClassify_NonGitWriteFlagDeny(t *testing.T) {
 		// sed: --sandbox present but -i present (the -i is NOT disabled by --sandbox).
 		{"sed -n --sandbox -i f", "'-i'", false},
 		{"sed -n --sandbox --in-place f", "'-i'", false},
+		// rg: program-running flags (bare, `=`-attached, after an option, and
+		// after a `--` an option before it consumed as its value).
+		{"rg --pre=./x.sh pat .", "'--pre'", false},
+		{"rg --pre ./x.sh pat .", "'--pre'", false},
+		{"rg --hostname-bin=./x.sh pat .", "'--hostname-bin'", false},
+		{"rg --hostname-bin ./x.sh pat .", "'--hostname-bin'", false},
+		{"rg -n --pre=x pat docs/", "'--pre'", false},
+		{"rg -e -- --pre=./x.sh pat .", "'--pre'", false},
+		{"rg --regexp -- --hostname-bin=x pat .", "'--hostname-bin'", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.cmd, func(t *testing.T) {
@@ -574,6 +655,22 @@ func TestClassify_NonGitWriteFlagNoFalsePositive(t *testing.T) {
 		// group entry is `sed -n *`, so --sandbox must come AFTER -n.
 		"sed -n --sandbox '10,20p' f",
 		"sed -n --sandbox 's/x/y/' f",
+		// rg read-only searches: no program-running flag. The operand after
+		// the `--` terminator is a pattern or a path, never an option.
+		"rg -n pat docs/",
+		"rg pat file",
+		"rg -F /x/y docs/",
+		"rg --no-config -n pat docs/",
+		"rg --pre-glob *.sh pat .",
+		"rg -- --pre=x file",
+		// a real `--` terminator after a no-value option, after a negation,
+		// after an option's value, and after a cluster-attached value
+		"rg -q -- --pre=x file",
+		"rg --no-pcre2 -- --pre=x file",
+		"rg -e pat -- --pre=x",
+		"rg -ne5 -- --pre=x pat",
+		"rg -en -- --pre=x pat",
+		"rg -e -- -c README.agent.md",
 	}
 	for _, cmd := range allow {
 		got := Classify(cmd, repoRoot)
@@ -629,6 +726,9 @@ func TestClassifyArgs(t *testing.T) {
 			{"sed w-command write vector", "sed", []string{"-n", "w /path", "f"}},
 			{"sed e-command exec vector", "sed", []string{"-n", "e cmd", "f"}},
 			{"sed -i not blocked by --sandbox", "sed", []string{"-n", "--sandbox", "-i", "f"}},
+			// rg: program-running flag (prompt-free exec through `rg *`).
+			{"rg --pre", "rg", []string{"--pre=./x.sh", "pat", "."}},
+			{"rg --hostname-bin", "rg", []string{"--hostname-bin", "./x.sh", "pat", "."}},
 			// git mutations (default-deny at the verb level).
 			{"git commit", "git", []string{"commit"}},
 			{"git push", "git", []string{"push"}},
@@ -641,6 +741,42 @@ func TestClassifyArgs(t *testing.T) {
 				}
 				if got.Notice == "" {
 					t.Fatalf("ClassifyArgs(%q, %v) denied with EMPTY notice — exec-ro must explain every deny", tc.target, tc.args)
+				}
+			})
+		}
+	})
+
+	// Option text carrying whitespace in ONE argument: the fallback runs the
+	// command directly, with no kernel isolation, so the argv form gets the
+	// same quoted-option guard as ClassifyExecRO. A whole-argument flag rule
+	// cannot read inside `sort "-ro --output"` (-r, then -o with the file
+	// name " --output").
+	t.Run("deny_option_text_in_one_argument", func(t *testing.T) {
+		optionText := []struct {
+			name   string
+			target string
+			args   []string
+		}{
+			{"sort \"-ro --output\"", "sort", []string{"-ro --output"}},
+			{"sort \"-ro out\" in", "sort", []string{"-ro out", "in"}},
+			{"sort \"-nro out\" in", "sort", []string{"-nro out", "in"}},
+			{"rg \"-e a b\" pat", "rg", []string{"-e a b", "pat"}},
+			{"git log \"--grep a --output=b\"", "git", []string{"log", "--grep a --output=b"}},
+			{"find . \"-name -delete\"", "find", []string{".", "-name -delete"}},
+			// The whitespace set is the whole one the string form split on. This
+			// entry point has no metacharacter gate, so a newline lands here too.
+			{"sort \"-ro\\r--output\" (carriage return)", "sort", []string{"-ro\r--output"}},
+			{"sort \"-n\u00a0-o\" in (no-break space)", "sort", []string{"-n\u00a0-o", "in"}},
+			{"sort \"-k\\n2\" f (newline)", "sort", []string{"-k\n2", "f"}},
+			{"git diff \"-O\\vx\" (vertical tab)", "git", []string{"diff", "-O\vx"}},
+			{"git \"--git-d=/external x\" log (abbreviated global)", "git", []string{"--git-d=/external x", "log"}},
+		}
+		for _, tc := range optionText {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				got := ClassifyArgs(tc.target, tc.args, repoRoot)
+				if got.Allow || !strings.Contains(got.Notice, "is option text that contains whitespace") {
+					t.Errorf("ClassifyArgs(%q, %v) = %v; want the quoted-option deny: %q", tc.target, tc.args, got.Allow, got.Notice)
 				}
 			})
 		}
@@ -659,6 +795,20 @@ func TestClassifyArgs(t *testing.T) {
 			{"git log oneline", "git", []string{"log", "--oneline"}},
 			{"git diff HEAD", "git", []string{"diff", "HEAD"}},
 			{"sed with --sandbox", "sed", []string{"-n", "--sandbox", "10,20p", "f"}},
+			{"rg plain search", "rg", []string{"-n", "pat", "docs/"}},
+			{"rg operand after terminator", "rg", []string{"--", "--pre=x", "file"}},
+			// The guard passes whitespace inside an OPERAND, and inside the
+			// value a long option carries after `=`, as data.
+			{"sort operand with spaces", "sort", []string{"a -o b"}},
+			{"git log format value with spaces", "git", []string{"log", "--format=%H %s"}},
+			{"git log quoted grep operand", "git", []string{"log", "--grep", "a --output=b"}},
+			{"rg quoted pattern operand", "rg", []string{"-e", "x -- y", "pat"}},
+			// The value an option takes as the next argument, carrying
+			// whitespace: the walker still classifies the path (in-repo here).
+			{"git -C in-repo directory with spaces", "git", []string{"-C", filepath.Join(repoRoot, "a commit"), "log"}},
+			// Whitespace inside an operand, in the other whitespace classes.
+			{"sort operand with a no-break space", "sort", []string{"a\u00a0-o b"}},
+			{"git log format value with a carriage return", "git", []string{"log", "--format=%H\r%s"}},
 		}
 		for _, tc := range allowCases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -826,6 +976,798 @@ func TestClassify_SedInPlaceAlphaSuffixIsAcceptedResidual(t *testing.T) {
 			}
 			if !got.Allow && got.Notice == "" {
 				t.Errorf("Classify(%q) denied with EMPTY notice", tc.cmd)
+			}
+		})
+	}
+}
+
+// TestClassifyExecRO pins the argv-true path runExecRo takes. The shell-
+// metacharacter gate is unchanged (it runs on the space-joined command); the
+// token classification runs on the real argv, so ONE argument that contains
+// whitespace stays one token and cannot plant a `--` terminator ahead of a real
+// program-executing flag — the re-split that Classify's string form performs
+// would end the flag scan early and the backend would receive the flag.
+func TestClassifyExecRO(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	// The string form documents the weakness the argv form closes: the same
+	// command as a joined string re-splits into a bare `--`.
+	joined := Classify(`rg -e x -- y --pre=./x.sh f`, repoRoot)
+	if !joined.Allow {
+		t.Fatalf("string form unexpectedly denies the re-split command (notice %q); the control below would not show anything", joined.Notice)
+	}
+	got := ClassifyExecRO([]string{"rg", "-e", "x -- y", "--pre=./x.sh", "f"}, repoRoot)
+	if got.Allow {
+		t.Fatalf("ClassifyExecRO([rg -e 'x -- y' --pre=./x.sh f]) ALLOWED — a quoted operand must not end the flag scan")
+	}
+	if !strings.Contains(got.Notice, "'--pre'") {
+		t.Errorf("deny notice must name the offending flag; got %q", got.Notice)
+	}
+
+	denyCases := []struct {
+		name string
+		args []string
+	}{
+		{"pre attached", []string{"rg", "--pre=./x.sh", "pat", "."}},
+		{"pre spaced", []string{"rg", "--pre", "./x.sh", "pat"}},
+		{"hostname-bin attached", []string{"rg", "--hostname-bin=./x.sh", "pat"}},
+		{"hostname-bin spaced", []string{"rg", "--hostname-bin", "./x.sh", "pat"}},
+		{"operand with a terminator then the flag", []string{"rg", "-e", "x -- y", "--pre=./x.sh", "f"}},
+		// a `--` that ripgrep consumes as the VALUE of the option before it
+		{"consumed terminator after -e", []string{"rg", "-e", "--", "--pre=./x.sh", "pat"}},
+		{"consumed terminator after --regexp", []string{"rg", "--regexp", "--", "--hostname-bin=x", "pat"}},
+		{"consumed terminator after a cluster", []string{"rg", "-ne", "--", "--pre=x", "pat"}},
+		{"consumed terminator after --maxdepth", []string{"rg", "--maxdepth", "--", "--pre=x", "pat"}},
+		{"find delete", []string{"find", ".", "-delete"}},
+		{"sort output", []string{"sort", "-o", "out", "in"}},
+		// getopt reads the value attached to -o, whatever it contains: the
+		// string form re-split this ONE argument into the bare flag
+		{"sort output with the value attached in one argument", []string{"sort", "-o out", "in"}},
+		{"sort output attached", []string{"sort", "-oout", "in"}},
+		{"git mutation", []string{"git", "commit", "-m", "x"}},
+		{"git write flag", []string{"git", "diff", "--output=tmp/o"}},
+		{"metachar in an argument still denies (unchanged gate)", []string{"rg", "-n", "a|b", "docs/"}},
+		{"empty argument list", nil},
+		{"only an empty argument", []string{""}},
+	}
+	for _, tc := range denyCases {
+		tc := tc
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			verdict := ClassifyExecRO(tc.args, repoRoot)
+			if verdict.Allow {
+				t.Fatalf("ClassifyExecRO(%q) ALLOWED; want deny", tc.args)
+			}
+			if verdict.Notice == "" {
+				t.Fatalf("ClassifyExecRO(%q) denied with EMPTY notice — exec-ro must explain every deny", tc.args)
+			}
+		})
+	}
+
+	allowCases := []struct {
+		name string
+		args []string
+	}{
+		{"plain search", []string{"rg", "-n", "pat", "docs/"}},
+		{"operand with a terminator, no flag", []string{"rg", "-e", "x -- y", "pat"}},
+		{"literal after the terminator", []string{"rg", "--", "--pre=x", "file"}},
+		{"literal after a real terminator following a no-value option", []string{"rg", "-q", "--", "--pre=x", "file"}},
+		{"literal after a real terminator following an option's value", []string{"rg", "-e", "pat", "--", "--pre=x"}},
+		{"consumed terminator and no flag", []string{"rg", "-e", "--", "-c", "README.agent.md"}},
+		// a word read as an option's value is an operand: the next `--` is a
+		// real terminator
+		{"option-looking word read as a value, then a real terminator", []string{"rg", "-e", "-e", "--", "--pre=x", "f"}},
+		{"terminator after the boolean --null", []string{"rg", "--null", "--", "--pre=x", "file"}},
+		{"terminator after the boolean --print0", []string{"rg", "--print0", "--", "--pre=x", "file"}},
+		{"empty argument in the tail", []string{"rg", "pat", ""}},
+		{"git log", []string{"git", "log", "--oneline", "-3"}},
+		// The disclosed loosening: a flag-shaped fragment INSIDE a quoted
+		// operand is not the flag. The string form re-splits it and denies
+		// (`Classify` below); the real argv keeps it one argument.
+		{"flag-shaped fragment inside a quoted operand is not the flag", []string{"git", "log", "--grep", "a --output=b"}},
+	}
+	for _, tc := range allowCases {
+		tc := tc
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			verdict := ClassifyExecRO(tc.args, repoRoot)
+			if !verdict.Allow {
+				t.Errorf("ClassifyExecRO(%q) denied — control case must ALLOW: %q", tc.args, verdict.Notice)
+			}
+		})
+	}
+	// The same command as a joined string: the string form sees the fragment
+	// and denies it. This is the behaviour the argv form replaces.
+	if got := Classify(`git log --grep "a --output=b"`, repoRoot); got.Allow {
+		t.Errorf("string form unexpectedly allows the re-split command; the loosening note above would be inaccurate")
+	}
+}
+
+// TestReadToolExecFlagViolation pins the scope of the exec-gate backstop: rg's
+// program-executing flags on the REAL argv, and nothing else.
+func TestReadToolExecFlagViolation(t *testing.T) {
+	deny := []struct {
+		name string
+		args []string
+		flag string
+	}{
+		{"pre attached", []string{"rg", "--pre=./x.sh", "pat"}, "--pre"},
+		{"pre spaced", []string{"rg", "--pre", "./x.sh", "pat"}, "--pre"},
+		{"hostname-bin", []string{"rg", "--hostname-bin=./x.sh", "pat"}, "--hostname-bin"},
+		{"operand with a terminator then the flag", []string{"rg", "-e", "x -- y", "--pre=x", "f"}, "--pre"},
+		{"a -- consumed as the value of -e", []string{"rg", "-e", "--", "--pre=x", "f"}, "--pre"},
+		{"a -- consumed as the value of --regexp", []string{"rg", "--regexp", "--", "--hostname-bin=x", "f"}, "--hostname-bin"},
+	}
+	for _, tc := range deny {
+		tc := tc
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			flag, ok := ReadToolExecFlagViolation(tc.args)
+			if !ok || flag != tc.flag {
+				t.Fatalf("ReadToolExecFlagViolation(%q) = (%q,%v); want (%q,true)", tc.args, flag, ok, tc.flag)
+			}
+			if !strings.Contains(RgExecFlagRationale(flag), "COMMAND") {
+				t.Errorf("rationale for %q must say what the flag runs: %q", flag, RgExecFlagRationale(flag))
+			}
+		})
+	}
+	allow := []struct {
+		name string
+		args []string
+	}{
+		{"plain search", []string{"rg", "-n", "pat", "docs/"}},
+		{"literal after the terminator", []string{"rg", "--", "--pre=x", "file"}},
+		{"literal after a real terminator following a no-value option", []string{"rg", "-q", "--", "--pre=x", "file"}},
+		{"option-looking word read as a value, then a real terminator", []string{"rg", "-e", "-e", "--", "--pre=x", "f"}},
+		{"terminator after the boolean --null", []string{"rg", "--null", "--", "--pre=x", "file"}},
+		{"pre-glob", []string{"rg", "--pre-glob", "*.sh", "pat"}},
+		{"find delete is not this rule", []string{"find", ".", "-delete"}},
+		{"sort output is not this rule", []string{"sort", "-o", "out", "in"}},
+		{"git write flag is not this rule", []string{"git", "diff", "--output=tmp/o"}},
+		{"bash payload is not read", []string{"bash", "-c", "rg --pre=x pat"}},
+		{"empty", nil},
+	}
+	for _, tc := range allow {
+		tc := tc
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if flag, ok := ReadToolExecFlagViolation(tc.args); ok {
+				t.Fatalf("ReadToolExecFlagViolation(%q) = (%q,true); want no violation", tc.args, flag)
+			}
+		})
+	}
+}
+
+// TestRgOptionConsumesNext pins the arity decision itself on the words the
+// terminator logic turns on. It exercises the Go function and the Go tables
+// only; it reads no file.
+func TestRgOptionConsumesNext(t *testing.T) {
+	cases := []struct {
+		word string
+		want bool
+	}{
+		{"-e", true},              // value-taking letter last in the cluster
+		{"-ne", true},             //
+		{"-en", false},            // the value letter carries the rest as its value
+		{"-ne5", false},           //
+		{"-q", false},             //
+		{"--regexp", true},        //
+		{"--regexp=x", false},     // value attached after `=`
+		{"--null", false},         // boolean
+		{"--null-data", false},    //
+		{"--passthru", false},     //
+		{"--passthrough", false},  //
+		{"--print0", false},       //
+		{"--no-such-flag", false}, // a negation takes none
+		{"--no-config", false},    //
+		{"--no-pre", false},       //
+		{"--maxdepth", true},      // alias of --max-depth
+		{"--some-new-flag", true}, // unknown long: value-taking, fail closed
+		{"pat", false},            // operand
+		{"-", false},              // stdin operand
+		{"--", false},             // the terminator itself
+	}
+	for _, tc := range cases {
+		if got := rgOptionConsumesNext(tc.word); got != tc.want {
+			t.Errorf("rgOptionConsumesNext(%q) = %v, want %v", tc.word, got, tc.want)
+		}
+	}
+	// Sanity: a name never sits in both long tables (that would be decided
+	// by table order, not by ripgrep), and no negation is listed as
+	// value-taking (rgOptionConsumesNext never reaches the value table for
+	// a `--no-…` word).
+	for name := range rgBoolLong {
+		if rgValueLong[name] {
+			t.Errorf("%q is in both long tables", name)
+		}
+	}
+	for name := range rgValueLong {
+		if strings.HasPrefix(name, "no-") {
+			t.Errorf("negation %q listed as value-taking", name)
+		}
+	}
+	// Sanity: every denied flag is a long, value-taking option (the scan
+	// relies on the `flag` / `flag=value` spellings only).
+	for _, flag := range rgExecFlags {
+		if !strings.HasPrefix(flag, "--") || strings.Contains(flag, "=") {
+			t.Errorf("denied flag %q is not a plain long option", flag)
+		}
+		if !rgValueLong[strings.TrimPrefix(flag, "--")] {
+			t.Errorf("denied flag %q is not in the value table", flag)
+		}
+	}
+}
+
+// assertExecRODeniesNaming asserts the production path (ClassifyExecRO) denies
+// args and that the notice names the offending flag and the remedy.
+func assertExecRODeniesNaming(t *testing.T, repoRoot string, args []string, wantSubstr string) {
+	t.Helper()
+	got := ClassifyExecRO(args, repoRoot)
+	if got.Allow {
+		t.Fatalf("ClassifyExecRO(%q) ALLOWED; want deny", args)
+	}
+	if !strings.Contains(got.Notice, wantSubstr) {
+		t.Errorf("ClassifyExecRO(%q) notice does not name %q: %q", args, wantSubstr, got.Notice)
+	}
+	if !strings.Contains(got.Notice, RgFlagLiteralRemedy) {
+		t.Errorf("ClassifyExecRO(%q) notice does not name the remedy %q: %q", args, RgFlagLiteralRemedy, got.Notice)
+	}
+	assertDenyFooterLadder(t, got.Notice)
+}
+
+// TestClassifyExecRO_RgExecFlagForms is the form matrix of the rg rule on the
+// path runExecRo takes (the REAL argv): both program-executing flags, attached
+// and separated, in every position; a `--` an option consumes as its value is
+// no terminator; after a real `--` the spelling is an operand. It only
+// classifies — no command here is ever executed.
+func TestClassifyExecRO_RgExecFlagForms(t *testing.T) {
+	repoRoot := t.TempDir()
+	positions := []struct {
+		name string
+		pre  []string // words before the flag
+		post []string // words after the flag (or after its value)
+	}{
+		{"first", nil, []string{"pat", "."}},
+		{"after a boolean short option", []string{"-n"}, []string{"pat", "docs/"}},
+		{"after a boolean long option", []string{"--no-config"}, []string{"pat", "docs/"}},
+		{"after the pattern", []string{"-n", "pat", "docs/"}, nil},
+		{"after a path operand", []string{"docs/"}, []string{"pat"}},
+	}
+	for _, flag := range []string{"--pre", "--hostname-bin"} {
+		flag := flag
+		for _, pos := range positions {
+			pos := pos
+			t.Run("deny/"+flag[2:]+"/"+pos.name+"/attached", func(t *testing.T) {
+				args := append([]string{"rg"}, pos.pre...)
+				args = append(args, flag+"=./x.sh")
+				args = append(args, pos.post...)
+				assertExecRODeniesNaming(t, repoRoot, args, "'"+flag+"'")
+			})
+			t.Run("deny/"+flag[2:]+"/"+pos.name+"/separated", func(t *testing.T) {
+				args := append([]string{"rg"}, pos.pre...)
+				args = append(args, flag, "./x.sh")
+				args = append(args, pos.post...)
+				assertExecRODeniesNaming(t, repoRoot, args, "'"+flag+"'")
+			})
+		}
+	}
+
+	// Option-value consumption, terminator side: a `--` that ripgrep consumes
+	// as the VALUE of the option before it ends nothing, so the flag after it
+	// is still an option.
+	consumedTerminator := []struct {
+		name string
+		args []string
+	}{
+		{"-e", []string{"rg", "-e", "--", "--pre=x", "pat"}},
+		{"--regexp", []string{"rg", "--regexp", "--", "--pre=x", "pat"}},
+		{"--maxdepth (alias)", []string{"rg", "--maxdepth", "--", "--pre=x", "f"}},
+		{"-g", []string{"rg", "-g", "--", "--hostname-bin=./x.sh", "f"}},
+		{"-f", []string{"rg", "-f", "--", "--pre", "./x.sh", "f"}},
+		{"-ne (value letter last in the cluster)", []string{"rg", "-ne", "--", "--hostname-bin", "./x.sh", "f"}},
+	}
+	for _, tc := range consumedTerminator {
+		tc := tc
+		t.Run("deny/consumed terminator after "+tc.name, func(t *testing.T) {
+			assertExecRODeniesNaming(t, repoRoot, tc.args, "rg flag")
+		})
+	}
+
+	// Option-value consumption, conservative side. The denied spelling is
+	// checked BEFORE the value-position step, so a flag-shaped PATTERN is
+	// denied although ripgrep would read it as data. This is deliberate
+	// (scanRgExecFlags): skipping a value position would make the deny depend
+	// on the arity tables, and an unknown long option is read as value-taking.
+	// Named here so that changing it is a conscious decision, never a drift.
+	valuePosition := []struct {
+		name string
+		args []string
+	}{
+		{"flag-shaped pattern after -e", []string{"rg", "-e", "--pre=x", "pat"}},
+		{"flag-shaped pattern after --regexp", []string{"rg", "--regexp", "--hostname-bin=./x.sh", "pat"}},
+		{"separated flag-shaped pattern after -e", []string{"rg", "-e", "--pre", "./x.sh"}},
+		{"flag-shaped pattern after an unknown long option", []string{"rg", "--some-new-flag", "--pre=x", "pat"}},
+	}
+	for _, tc := range valuePosition {
+		tc := tc
+		t.Run("deny/flag-shaped value/"+tc.name, func(t *testing.T) {
+			got := ClassifyExecRO(tc.args, repoRoot)
+			if got.Allow {
+				t.Fatalf("ClassifyExecRO(%q) ALLOWED — the conservative value-position deny regressed; see scanRgExecFlags", tc.args)
+			}
+			if !strings.Contains(got.Notice, "rg flag") {
+				t.Errorf("notice must name the rg flag rule: %q", got.Notice)
+			}
+		})
+	}
+
+	// Safe operands: after a real `--`, and words ripgrep reads as values.
+	operands := []struct {
+		name string
+		args []string
+	}{
+		{"attached literal after the terminator", []string{"rg", "--", "--pre=x", "file"}},
+		{"separated literal after the terminator", []string{"rg", "--", "--pre", "./x.sh", "file"}},
+		{"hostname-bin literal after the terminator", []string{"rg", "--", "--hostname-bin=./x.sh", "file"}},
+		{"literal after the pattern and a terminator", []string{"rg", "-n", "pat", "--", "--pre=x"}},
+		{"literal after a no-value option and a terminator", []string{"rg", "-q", "--", "--pre", "./x.sh", "file"}},
+		{"literal after a negation and a terminator", []string{"rg", "--no-pcre2", "--", "--hostname-bin", "./x.sh", "file"}},
+		{"literal after an option's value and a terminator", []string{"rg", "-e", "pat", "--", "--pre=x"}},
+		{"literal after a cluster-attached value and a terminator", []string{"rg", "-ne5", "--", "--pre=x", "pat"}},
+		{"literal after a boolean long option and a terminator", []string{"rg", "--null", "--", "--pre=x", "file"}},
+		// a long option with its value after `=` consumes nothing: the `--`
+		// after it is a real terminator
+		{"literal after an attached value and a terminator", []string{"rg", "--regexp=pat", "--", "--pre=x", "f"}},
+		// an option-looking word read as a value is an operand: the `--`
+		// after it is a real terminator
+		{"option-looking word read as a value", []string{"rg", "-e", "-e", "--", "--pre=x", "f"}},
+		{"consumed terminator and no flag", []string{"rg", "-e", "--", "-c", "README.agent.md"}},
+		{"a quoted operand holding a terminator, no flag", []string{"rg", "-e", "x -- y", "pat"}},
+		{"a flag-shaped fragment inside one operand", []string{"rg", "-e", "x --pre=y", "pat"}},
+		{"an operand with a leading space is not an option", []string{"rg", " --pre=./x.sh", "pat"}},
+		{"plain searches", []string{"rg", "-n", "pat", "docs/"}},
+		{"--pre-glob is a filter, not --pre", []string{"rg", "--pre-glob", "*.sh", "pat", "."}},
+		{"--no-pre is a negation, not --pre", []string{"rg", "--no-pre", "pat", "."}},
+		{"--pre-glob=x is not --pre", []string{"rg", "--pre-glob=x", "pat", "."}},
+		{"a path that merely contains the flag name", []string{"rg", "pat", "docs/--pre=x"}},
+	}
+	for _, tc := range operands {
+		tc := tc
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if got := ClassifyExecRO(tc.args, repoRoot); !got.Allow {
+				t.Errorf("ClassifyExecRO(%q) denied — safe operand must ALLOW: %q", tc.args, got.Notice)
+			}
+		})
+	}
+}
+
+// TestClassifyExecRO_QuotedOperandLoosening pins the three named exceptions
+// of the switch to the REAL argv. Under exec-ro a flag-shaped fragment INSIDE
+// ONE quoted operand is data (the receiving program cannot read it as an
+// option); the same fragment as its own argument is still the flag.
+func TestClassifyExecRO_QuotedOperandLoosening(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	// ALLOWED: a flag-shaped fragment inside ONE operand.
+	if got := ClassifyExecRO([]string{"git", "log", "--grep", "a --output=b"}, repoRoot); !got.Allow {
+		t.Errorf("git log --grep \"a --output=b\" denied — a fragment inside ONE operand is data: %q", got.Notice)
+	}
+	// The string form re-splits the operand and denies it: the behaviour the
+	// real argv replaces (it reads the fragment as a bare flag).
+	if got := Classify(`git log --grep "a --output=b"`, repoRoot); got.Allow {
+		t.Errorf("string form unexpectedly allows the re-split command; the loosening note would be inaccurate")
+	}
+
+	// STILL DENIED: the flag as its own argument, attached value included.
+	deny := []struct {
+		name string
+		args []string
+	}{
+		{"git diff --output=tmp/out.txt", []string{"git", "diff", "--output=tmp/out.txt"}},
+		{"git log --grep=x --output=f", []string{"git", "log", "--grep=x", "--output=f"}},
+		{"git log --grep x --output=f (separated grep value)", []string{"git", "log", "--grep", "x", "--output=f"}},
+		{"git log --output f (separated output value)", []string{"git", "log", "--output", "f"}},
+		{"git diff --ext-diff", []string{"git", "diff", "--ext-diff"}},
+		{"git grep -Opager (stuck short form)", []string{"git", "grep", "-Opager", "pat"}},
+		{"find . -delete", []string{"find", ".", "-delete"}},
+		{"sort -oout (value attached)", []string{"sort", "-oout", "in"}},
+		{"sed -n --sandbox -i f", []string{"sed", "-n", "--sandbox", "-i", "f"}},
+		{"rg --pre=./x.sh pat .", []string{"rg", "--pre=./x.sh", "pat", "."}},
+		{"rg -e 'x -- y' --pre=./x.sh f (the flag is still its own argument)", []string{"rg", "-e", "x -- y", "--pre=./x.sh", "f"}},
+		// The same payload behind a launcher or a path-spelled binary never
+		// reaches the flag scan: the leading binary is not in the read-only
+		// set, so exec-ro denies by default.
+		{"env rg --pre=x . (default-deny: env is not a read-only binary)", []string{"env", "rg", "--pre=x", "."}},
+		{"./rg --pre=x . (default-deny: a path-spelled binary is not in the set)", []string{"./rg", "--pre=x", "."}},
+		{"RIPGREP_CONFIG_PATH=x rg -n pat (default-deny: an env assignment is not a binary)", []string{"RIPGREP_CONFIG_PATH=x", "rg", "-n", "pat"}},
+	}
+	for _, tc := range deny {
+		tc := tc
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			got := ClassifyExecRO(tc.args, repoRoot)
+			if got.Allow {
+				t.Fatalf("ClassifyExecRO(%q) ALLOWED; want deny", tc.args)
+			}
+			if got.Notice == "" {
+				t.Fatalf("ClassifyExecRO(%q) denied with EMPTY notice", tc.args)
+			}
+		})
+	}
+}
+
+// TestClassifyExecRO_QuotedOptionGuard pins the limit of that loosening: it
+// covers OPERANDS, and the value a long option carries after `=`. Other
+// option text that carries whitespace is read by the receiving program as
+// options, differently per tool (`sort "-ro out" in` is -r, then -o with the
+// file name " out"; `sort "-ro --output"` writes a file named " --output"), so
+// exec-ro denies it rather than classify it under a whole-argument flag rule.
+// The write/exec flags of the `--name=value` shape are still denied by their
+// own rules.
+func TestClassifyExecRO_QuotedOptionGuard(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	deny := []struct {
+		name string
+		args []string
+	}{
+		// GNU sort reads this ONE argument as -r, then -o with the attached
+		// file name " --output": a write the whole-argument rule cannot see.
+		{`sort "-ro --output"`, []string{"sort", "-ro --output"}},
+		{`sort "-ro out" in`, []string{"sort", "-ro out", "in"}},
+		{`sort "-nro out" in`, []string{"sort", "-nro out", "in"}},
+		{`sort "-k 2" f`, []string{"sort", "-k 2", "f"}},
+		{`rg "-e a b" pat`, []string{"rg", "-e a b", "pat"}},
+		{`rg -- "-e x" (after the terminator; denied alike)`, []string{"rg", "--", "-e x"}},
+		{`git log "--grep a --output=b"`, []string{"git", "log", "--grep a --output=b"}},
+		{`git diff "--output x"`, []string{"git", "diff", "--output x"}},
+		{`find . "-name -delete"`, []string{"find", ".", "-name -delete"}},
+		{`sed -n --sandbox "-e p" f`, []string{"sed", "-n", "--sandbox", "-e p", "f"}},
+		{`tab inside: sort "-k<TAB>2" f`, []string{"sort", "-k\t2", "f"}},
+		// An abbreviation of a denied long flag, with its value attached. Some
+		// tools accept an unambiguous abbreviation (GNU sort does — `--o=` is
+		// `--output=`; so does `git grep` — `--open=` is
+		// `--open-files-in-pager=`), so this is option text, not data. The
+		// guard denies the spelling for every tool alike, including those
+		// that would reject it themselves (ripgrep and git's top-level
+		// options match long names exactly).
+		{`git grep "--open=x y" pat (--open abbreviates --open-files-in-pager)`, []string{"git", "grep", "--open=x y", "pat"}},
+		{`git grep "--open=x y --output=f" pat`, []string{"git", "grep", "--open=x y --output=f", "pat"}},
+		{`sort "--o=out file" in (--o abbreviates --output)`, []string{"sort", "--o=out file", "in"}},
+		{`rg "--pr=x y" pat (unknown option text; ripgrep matches exactly)`, []string{"rg", "--pr=x y", "pat"}},
+		{`sed -n --sandbox "--in-plac=.bak x" f (--in-plac abbreviates --in-place)`, []string{"sed", "-n", "--sandbox", "--in-plac=.bak x", "f"}},
+		// A git GLOBAL flag abbreviated before the verb, with whitespace in
+		// the attached value: the walker consumes an unknown `--x=y`
+		// argument without classifying it, so the guard denies the
+		// abbreviation of every git global flag — denied, path-classified, or
+		// value-bearing (the spaced form keeps the registry's own verdict).
+		{`git "--git-d=/external x" log`, []string{"git", "--git-d=/external x", "log"}},
+		{`git "--exec-p=/x y" log`, []string{"git", "--exec-p=/x y", "log"}},
+		{`git "--work-tre=x y" log`, []string{"git", "--work-tre=x y", "log"}},
+		{`git "--namespac=a b" log`, []string{"git", "--namespac=a b", "log"}},
+		// The same with the flag's full name: the attached value is one
+		// argument, the spaced form is the allowed data shape.
+		{`git "--namespace=a b" log`, []string{"git", "--namespace=a b", "log"}},
+		// The flag name before the verb: the write-flag scan reads only the
+		// arguments after the verb, and git itself rejects an unknown option
+		// there; the guard does not rely on that.
+		{`git "--output=b f" log`, []string{"git", "--output=b f", "log"}},
+	}
+	for _, tc := range deny {
+		tc := tc
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			got := ClassifyExecRO(tc.args, repoRoot)
+			if got.Allow {
+				t.Fatalf("ClassifyExecRO(%q) ALLOWED; want deny (quoted option)", tc.args)
+			}
+			if !strings.Contains(got.Notice, "is option text that contains whitespace") {
+				t.Fatalf("ClassifyExecRO(%q) denied for another reason; want the quoted-option notice: %q", tc.args, got.Notice)
+			}
+			assertDenyFooterLadder(t, got.Notice)
+		})
+	}
+
+	// The notice names the offending argument and its position, and the two
+	// ways to pass data with whitespace. It carries no `--` remedy: the guard
+	// denies option text before and after a terminator alike.
+	got := ClassifyExecRO([]string{"sort", "-n", "-ro out", "in"}, repoRoot)
+	for _, want := range []string{"argument 2", `"-ro out"`, "separate arguments", "with `=`"} {
+		if !strings.Contains(got.Notice, want) {
+			t.Errorf("quoted-option notice lacks %q: %q", want, got.Notice)
+		}
+	}
+	if strings.Contains(got.Notice, "after `--`") {
+		t.Errorf("quoted-option notice offers the rg `--` remedy, which this deny cannot use: %q", got.Notice)
+	}
+	// A long argument is shortened, not dumped.
+	got = ClassifyExecRO([]string{"sort", "-" + strings.Repeat("k", 300) + " x"}, repoRoot)
+	if strings.Contains(got.Notice, strings.Repeat("k", 100)) || !strings.Contains(got.Notice, "…") {
+		t.Errorf("quoted-option notice does not shorten a long argument: %.120q", got.Notice)
+	}
+
+	// A write/exec flag of the `--name=value` shape keeps its own rule's
+	// notice: the guard passes the value through as data, the flag rule does
+	// not pass the flag.
+	flagDeny := []struct {
+		name, want string
+		args       []string
+	}{
+		{"git diff --output=x y", "git subcommand flag", []string{"git", "diff", "--output=x y"}},
+		{"git grep --open-files-in-pager=x y", "git subcommand flag", []string{"git", "grep", "--open-files-in-pager=x y", "pat"}},
+		{"sort --output=out file", "sort flag '--output'", []string{"sort", "--output=out file", "in"}},
+		{"rg --pre=./x y", "rg flag '--pre'", []string{"rg", "--pre=./x y", "pat"}},
+		{"rg --hostname-bin=./x y", "rg flag '--hostname-bin'", []string{"rg", "--hostname-bin=./x y", "pat"}},
+		{"sed -n --sandbox --in-place=.bak x", "sed flag '-i'", []string{"sed", "-n", "--sandbox", "--in-place=.bak x", "f"}},
+		{"git grep -Opager x", "git subcommand flag", []string{"git", "grep", "-Opager x", "pat"}},
+		// A config/exec global keeps the registry's own notice.
+		{"git --config-env=x y log", "git global flag '--config-env'", []string{"git", "--config-env=x y", "log"}},
+		{"git -c \"x y\" log", "git global flag '-c'", []string{"git", "-c", "x y", "log"}},
+		{`rg "-e x -- y" --pre=./x.sh f (a quoted option ahead of the real flag)`, "rg flag '--pre'", []string{"rg", "-e x -- y", "--pre=./x.sh", "f"}},
+		// A short cluster is never passed through, with or without a `=`.
+		{`sort "-k=2 3"`, "is option text", []string{"sort", "-k=2 3", "f"}},
+		{`sort "-- x=y"`, "is option text", []string{"sort", "-- x=y"}},
+		{`sort "--=x y"`, "is option text", []string{"sort", "--=x y"}},
+	}
+	for _, tc := range flagDeny {
+		got := ClassifyExecRO(tc.args, repoRoot)
+		if got.Allow || !strings.Contains(got.Notice, tc.want) {
+			t.Errorf("ClassifyExecRO(%q) = %v; want deny naming %q: %q", tc.args, got.Allow, tc.want, got.Notice)
+		}
+	}
+
+	// ALLOWED: whitespace inside an OPERAND (no leading dash) or inside the
+	// value a long option carries after `=` is data.
+	allow := []struct {
+		name string
+		args []string
+	}{
+		{`sort "a -o b"`, []string{"sort", "a -o b"}},
+		{`sort "in file" "out file"`, []string{"sort", "in file", "out file"}},
+		{`sort -- " -o out" (leading space: an operand)`, []string{"sort", "--", " -o out"}},
+		{`git log --grep "x --output=y" -n`, []string{"git", "log", "--grep", "x --output=y", "-n"}},
+		{`rg "pat tern" .`, []string{"rg", "pat tern", "."}},
+		{`rg -e "x -- y" .`, []string{"rg", "-e", "x -- y", "."}},
+		{`rg -`, []string{"rg", "-"}},
+		// What the shell hands the program for `--format="%H %s"`, for
+		// `--since="2 days ago"`, for `--grep="a --output=b"`.
+		{`git log --format="%H %s"`, []string{"git", "log", "--format=%H %s"}},
+		{`git log --since="2 days ago"`, []string{"git", "log", "--since=2 days ago"}},
+		{`git log --grep="a --output=b"`, []string{"git", "log", "--grep=a --output=b"}},
+		{`rg --replace="a b" pat`, []string{"rg", "--replace=a b", "pat"}},
+		{`find . -name "*.go x"`, []string{"find", ".", "-name", "*.go x"}},
+		{`git diff "--src-prefix=x y"`, []string{"git", "diff", "--src-prefix=x y"}},
+		{`git log "--pretty=format:%h x"`, []string{"git", "log", "--pretty=format:%h x"}},
+		{`git log "--max-count=3 x"`, []string{"git", "log", "--max-count=3 x"}},
+		{`git diff -n 1 (an option without whitespace is not the guard's business)`, []string{"git", "diff", "-n", "1"}},
+	}
+	for _, tc := range allow {
+		tc := tc
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if got := ClassifyExecRO(tc.args, repoRoot); !got.Allow {
+				t.Errorf("ClassifyExecRO(%q) denied — whitespace inside an OPERAND is data: %q", tc.args, got.Notice)
+			}
+		})
+	}
+}
+
+// TestClassifyExecRO_OptionGuardWhitespaceClasses pins the whitespace set the
+// quoted-option guard reads: every character the string form split on
+// (strings.Fields, i.e. unicode.IsSpace), not only the space and the tab. The
+// metacharacter gate denies a newline and lets a carriage return, a vertical
+// tab, a form feed, a next line and the Unicode spaces through, and an option
+// parser reads `sort "-ro\r--output"` exactly like the space spelling: -r,
+// then -o with a file name. For each class the sort row and the git row were
+// a DENY under the string form (the re-split exposed the flag), which the
+// first loop re-asserts, so the real argv must not turn them into an allow.
+func TestClassifyExecRO_OptionGuardWhitespaceClasses(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	classes := []struct {
+		name string
+		sep  string
+	}{
+		{"space", " "},
+		{"tab", "\t"},
+		{"carriage return", "\r"},
+		{"vertical tab", "\v"},
+		{"form feed", "\f"},
+		{"next line", "\u0085"},
+		{"no-break space", "\u00a0"},
+		{"ogham space mark", "\u1680"},
+		{"ideographic space", "\u3000"},
+	}
+	// Every class is whitespace to the guard's predicate.
+	for _, c := range classes {
+		if !hasUnicodeSpace("a"+c.sep+"b") || !unicode.IsSpace([]rune(c.sep)[0]) {
+			t.Errorf("class %q: fixture is not whitespace", c.name)
+		}
+	}
+	// …and the characters the string form split on are exactly these.
+	for _, r := range " \t\n\v\f\r\u0085\u00a0" {
+		if fields := strings.Fields("a" + string(r) + "b"); len(fields) != 2 {
+			t.Errorf("strings.Fields does not split on %q; the guard's set claim would be wrong", r)
+		}
+	}
+	// A newline and a carriage return are the two the metacharacter gate
+	// treats differently; both must end in a deny either way.
+	for _, c := range classes {
+		c := c
+		t.Run("sort/"+c.name, func(t *testing.T) {
+			args := []string{"sort", "-ro" + c.sep + "--output", "in"}
+			// The string form denied it: the re-split exposed `--output`.
+			if got := Classify(strings.Join(args, " "), repoRoot); got.Allow {
+				t.Fatalf("Classify(%q) allows; the row is not a string-form deny", strings.Join(args, " "))
+			}
+			got := ClassifyExecRO(args, repoRoot)
+			if got.Allow || !strings.Contains(got.Notice, "is option text that contains whitespace") {
+				t.Fatalf("ClassifyExecRO(%q) = %v; want the quoted-option deny: %q", args, got.Allow, got.Notice)
+			}
+		})
+		t.Run("git/"+c.name, func(t *testing.T) {
+			args := []string{"git", "diff", "-O" + c.sep + "x"}
+			if got := Classify(strings.Join(args, " "), repoRoot); got.Allow {
+				t.Fatalf("Classify(%q) allows; the row is not a string-form deny", strings.Join(args, " "))
+			}
+			got := ClassifyExecRO(args, repoRoot)
+			if got.Allow || !strings.Contains(got.Notice, "is option text that contains whitespace") {
+				t.Fatalf("ClassifyExecRO(%q) = %v; want the quoted-option deny: %q", args, got.Allow, got.Notice)
+			}
+		})
+	}
+
+	// The same option text behind other tools, for every class at once: the
+	// guard reads the argument, not the tool.
+	for _, c := range classes {
+		rows := []struct {
+			name string
+			args []string
+		}{
+			{`sort "-n<sep>-o" in`, []string{"sort", "-n" + c.sep + "-o", "in"}},
+			{`rg "-e<sep>a b" pat`, []string{"rg", "-e" + c.sep + "a b", "pat"}},
+			{`find . "-name<sep>-delete"`, []string{"find", ".", "-name" + c.sep + "-delete"}},
+			{`sed -n --sandbox "-e<sep>p" f`, []string{"sed", "-n", "--sandbox", "-e" + c.sep + "p", "f"}},
+			{`git log "--grep<sep>a --output=b"`, []string{"git", "log", "--grep" + c.sep + "a --output=b"}},
+		}
+		for _, row := range rows {
+			row := row
+			t.Run(c.name+"/"+row.name, func(t *testing.T) {
+				got := ClassifyExecRO(row.args, repoRoot)
+				if got.Allow || !strings.Contains(got.Notice, "is option text that contains whitespace") {
+					t.Fatalf("ClassifyExecRO(%q) = %v; want the quoted-option deny: %q", row.args, got.Allow, got.Notice)
+				}
+			})
+		}
+	}
+
+	// A whitespace-bearing value the tools read as data stays allowed, for
+	// every class: the guard reads the shape, not the character.
+	for _, c := range classes {
+		rows := []struct {
+			name string
+			args []string
+		}{
+			{`sort "a<sep>-o b" (operand)`, []string{"sort", "a" + c.sep + "-o b"}},
+			{`git log --format="%H<sep>%s" (value after =)`, []string{"git", "log", "--format=%H" + c.sep + "%s"}},
+		}
+		for _, row := range rows {
+			row := row
+			t.Run("allow/"+c.name+"/"+row.name, func(t *testing.T) {
+				if got := ClassifyExecRO(row.args, repoRoot); !got.Allow {
+					t.Fatalf("ClassifyExecRO(%q) denied — the whitespace is inside data: %q", row.args, got.Notice)
+				}
+			})
+		}
+	}
+}
+
+// TestClassifyExecRO_SeparatedGlobalValue pins the second declared shape of
+// the switch to the REAL argv: the value an option takes as the NEXT argument.
+// `git -C "<repo>/a commit" log` hands git ONE directory name; the string form
+// re-split it and read `commit` as the verb. The whitespace is all that
+// changes — the walker still classifies the path against the repo, still
+// reads the verb after the value, and the config/exec globals still deny.
+func TestClassifyExecRO_SeparatedGlobalValue(t *testing.T) {
+	repoRoot := t.TempDir()
+	inRepo := filepath.Join(repoRoot, "a commit")
+	outRepo := filepath.Join(filepath.Dir(repoRoot), "out side")
+
+	allow := []struct {
+		name string
+		args []string
+	}{
+		{`git -C "<repo>/a commit" log`, []string{"git", "-C", inRepo, "log"}},
+		{`git -C "<repo>/a commit" status`, []string{"git", "-C", inRepo, "status"}},
+		{`git --git-dir "<repo>/a b" status`, []string{"git", "--git-dir", filepath.Join(repoRoot, "a b"), "status"}},
+		{`git --work-tree "<repo>/a b" status`, []string{"git", "--work-tree", filepath.Join(repoRoot, "a b"), "status"}},
+		{`git --namespace "a b" log`, []string{"git", "--namespace", "a b", "log"}},
+	}
+	for _, tc := range allow {
+		tc := tc
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if got := ClassifyExecRO(tc.args, repoRoot); !got.Allow {
+				t.Fatalf("ClassifyExecRO(%q) denied: %q", tc.args, got.Notice)
+			}
+			// Unchanged against the argv form HEAD already had.
+			if got := ClassifyArgs(tc.args[0], tc.args[1:], repoRoot); !got.Allow {
+				t.Fatalf("ClassifyArgs(%q) denied — the shape predates this change: %q", tc.args, got.Notice)
+			}
+		})
+	}
+
+	deny := []struct {
+		name string
+		args []string
+	}{
+		{`git -C "<repo>/../out side" log (outside the repo)`, []string{"git", "-C", outRepo, "log"}},
+		{`git -C "rela tive" log (a relative path)`, []string{"git", "-C", "rela tive", "log"}},
+		{`git --git-dir "<repo>/../out side" status`, []string{"git", "--git-dir", outRepo, "status"}},
+		{`git --work-tree "<repo>/../out side" status`, []string{"git", "--work-tree", outRepo, "status"}},
+		{`git -c "core.x y" log (config global)`, []string{"git", "-c", "core.x y", "log"}},
+		{`git --config-env "core.x y" log`, []string{"git", "--config-env", "core.x y", "log"}},
+		{`git --exec-path "<repo>/x y" log`, []string{"git", "--exec-path", filepath.Join(repoRoot, "x y"), "log"}},
+		// The verb is still read after the value, and the verb's own flag
+		// rules still run.
+		{`git -C "<repo>/a commit" commit`, []string{"git", "-C", inRepo, "commit"}},
+		{`git -C "<repo>/a commit" push`, []string{"git", "-C", inRepo, "push"}},
+		{`git -C "<repo>/a commit" log --output=f`, []string{"git", "-C", inRepo, "log", "--output=f"}},
+		// A value that is itself option text is not a path the walker passes.
+		{`git -C "-o x" log (option text as the value)`, []string{"git", "-C", "-o x", "log"}},
+	}
+	for _, tc := range deny {
+		tc := tc
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			got := ClassifyExecRO(tc.args, repoRoot)
+			if got.Allow || got.Notice == "" {
+				t.Fatalf("ClassifyExecRO(%q) = %v; want deny with a notice: %q", tc.args, got.Allow, got.Notice)
+			}
+			if got := ClassifyArgs(tc.args[0], tc.args[1:], repoRoot); got.Allow {
+				t.Fatalf("ClassifyArgs(%q) ALLOWED; the deny must hold on both argv entry points", tc.args)
+			}
+		})
+	}
+
+	// What the string form made of the loosened row: `commit` as the verb.
+	if got := Classify("git -C "+inRepo+" log", repoRoot); got.Allow {
+		t.Fatalf("Classify(%q) allows; the row does not contrast with the string form", "git -C "+inRepo+" log")
+	}
+}
+
+// TestClassifyExecRO_ResidualForms CHARACTERISES forms the flag rules do not
+// match today. They are listed as residuals under "Flag rules for read tools"
+// in docs/ai/shell-execution.md, and none of them is new: the string form
+// allowed each as well (asserted per row). A change that closes one flips its
+// row from ALLOW to DENY here DELIBERATELY, together with the doc — do not
+// add a row to keep a gap testable.
+func TestClassifyExecRO_ResidualForms(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	residuals := []struct {
+		name string
+		args []string
+	}{
+		{"sort -ro out in (a short cluster)", []string{"sort", "-ro", "out", "in"}},
+		{"sort -nro out in (a short cluster)", []string{"sort", "-nro", "out", "in"}},
+		{"sort --o=out in (an abbreviation of --output)", []string{"sort", "--o=out", "in"}},
+		{"sort --compress-program=prog in (runs a program)", []string{"sort", "--compress-program=prog", "in"}},
+		// The same --name=value residual with whitespace in its value: the name
+		// abbreviates no denied flag, so the option-text guard treats the value
+		// as data (the doc says so; step 2a and later decide the rule).
+		{"sort --compress-program=./p x in, value in ONE argument (data by the guard's rule)", []string{"sort", "--compress-program=./p x", "in"}},
+		{"sort --temporary-directory=./d x in, value in ONE argument (data by the guard's rule)", []string{"sort", "--temporary-directory=./d x", "in"}},
+		{"sort -T /elsewhere in (a temporary directory)", []string{"sort", "-T", "/elsewhere", "in"}},
+		{"sed -n --sandbox -ni p f (a short cluster containing i)", []string{"sed", "-n", "--sandbox", "-ni", "p", "f"}},
+		{"git grep --open=x pat (an abbreviation of a denied flag)", []string{"git", "grep", "--open=x", "pat"}},
+	}
+	for _, tc := range residuals {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClassifyExecRO(tc.args, repoRoot)
+			if !got.Allow {
+				t.Errorf("ClassifyExecRO(%q) is no longer a residual: %q\n drop the row and the doc entry together", tc.args, got.Notice)
+			}
+			// Both entry paths agree: the exec-sandbox fallback calls the argv
+			// form, which shares the flag rules and the option-text guard.
+			if argsv := ClassifyArgs(tc.args[0], tc.args[1:], repoRoot); argsv.Allow != got.Allow {
+				t.Errorf("ClassifyArgs(%q) = %v but ClassifyExecRO = %v (%q)", tc.args, argsv.Allow, got.Allow, argsv.Notice)
+			}
+			// The gap predates the real-argv switch.
+			if want := Classify(strings.Join(tc.args, " "), repoRoot); want.Allow != got.Allow {
+				t.Errorf("the string form and the real argv disagree on %q: string=%v argv=%v", tc.args, want.Allow, got.Allow)
 			}
 		})
 	}

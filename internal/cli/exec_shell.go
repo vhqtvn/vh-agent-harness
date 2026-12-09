@@ -135,6 +135,21 @@ func runExec(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("denied by git mutation guard: %s", reason)
 	}
 
+	// The exec gate's read-tool flag guard (rg --pre / --hostname-bin),
+	// decided on the REAL payload argv, before the JS gate. This Go guard is
+	// the only flag scan for rg at this gate: the shell-guard plugin carries
+	// no rg flag rule, and a scan that read the payload as one joined string
+	// could mistake an operand such as `-e "x -- y"` for the terminator.
+	// Like the git backstop it is rule-scoped, never a default-deny. The
+	// reason names the flag, what it runs, the remedy and the authority
+	// (docs/ai/shell-execution.md → 'Flag rules for read tools'); no
+	// forbidden-patterns rule fired, so the footer passes an empty authority
+	// pointer.
+	if deny, reason := denyExecReadToolFlagPayload(args); deny {
+		fmt.Fprintln(cmd.ErrOrStderr(), "denied: "+reason+execDenyFooter(""))
+		return fmt.Errorf("denied by read-tool flag guard: %s", reason)
+	}
+
 	// Evaluate the command AS INVOKED — wrapped in `vh-agent-harness exec` — so
 	// the shell-guard "harness branch" applies: it trusts the exec boundary and
 	// guards the payload via the forbidden-patterns scan + the commit-gate rule.

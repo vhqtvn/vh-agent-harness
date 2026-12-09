@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -98,7 +97,13 @@ func runExecRo(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("pre_exec hook: %w", err)
 	}
 
-	verdict := execro.Classify(strings.Join(args, " "), lm.dir)
+	// Classify the REAL argv, never a joined string: a joined string re-split
+	// on whitespace would let a quoted operand (`-e "x -- y"`) plant a `--`
+	// terminator ahead of a real --pre=./x.sh that be.Exec then receives. The
+	// classifier's quoted-option guard covers the other side of the same
+	// difference — option text that carries whitespace in ONE argument
+	// (`sort "-ro --output"`) is denied, not admitted as an unread operand.
+	verdict := execro.ClassifyExecRO(args, lm.dir)
 	if !verdict.Allow {
 		fmt.Fprintln(os.Stderr, verdict.Notice)
 		return fmt.Errorf("denied by exec-ro classifier")

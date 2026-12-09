@@ -44,9 +44,7 @@ package cli
 //     an inline `alternative`) — see
 //     templates/core/.opencode/repo-configs/forbidden-patterns.core.js, and
 //     AGENTS.md → "Shell, container, and workspace hygiene" restates the
-//     operator contract. (docs/ai/shell-execution.md is referenced from
-//     AGENTS.md but is currently a dangling reference; the plugin + AGENTS.md
-//     are the real friction-time authorities, so the footer points there.)
+//     operator contract.
 //   - the git-mutation Go backstop (denyExecGitMutationPayload) passes ""
 //     because its reason ALREADY names the canonical authority
 //     (commit-gate.sh / the committer agent / git-execution-routing.md) AND,
@@ -61,6 +59,10 @@ package cli
 //     authority pointer is already in the reason, so it is not re-stated (an
 //     empty authority omits the second bullet rather than emit a wrong/redundant
 //     one).
+//   - the read-tool flag guard (denyExecReadToolFlagPayload) passes "" for the
+//     same reason: no forbidden-patterns rule fired (it also runs BEFORE the
+//     JS gate), and its reason already names its authority
+//     (docs/ai/shell-execution.md → "Flag rules for read tools").
 func execDenyFooter(authority string) string {
 	s := "\n" +
 		"- This denial is final: do not retry the command, paraphrase it, or route it " +

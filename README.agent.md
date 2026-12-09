@@ -2062,7 +2062,9 @@ export default function transform({ context }) {
 - **Run a command in the runtime:** `vh-agent-harness exec -- <cmd>` (the `--` is
   optional — the command's own flags pass through, e.g. `exec bash -c '…'`,
   `exec pytest -k x`; put any harness flags BEFORE the command). Mutating
-  commands are allowed; only forbidden-patterns and the commit-gate are blocked.
+  commands are allowed. Blocked: the forbidden patterns, the commit gate, a
+  git mutation in the payload, and a direct `rg` payload carrying a
+  program-executing flag (the two bullets below).
   Put env vars / `timeout` INSIDE the command (`exec bash -c 'FOO=1 cmd'`), never
   as a host prefix.
   - **Exit code + output honesty (exec family):** `exec`/`exec-ro`/`shell`
@@ -2086,6 +2088,23 @@ export default function transform({ context }) {
     git (`exec bash -c 'git …'`) is governed by the existing forbidden-pattern
     chain-guard scan, not this guard. (F1 fix, v0.5.0; see
     `templates/migrations/v0.5.0.md`.)
+  - **A direct `rg` payload carrying a program-executing flag is denied.**
+    `vh-agent-harness exec rg --pre=./x.sh pat` and
+    `vh-agent-harness exec rg --hostname-bin=./x.sh pat` (attached or
+    separated form) are denied by the Go binary BEFORE the JS gate runs. The
+    scan runs on the REAL payload arguments — it is the only flag scan for rg
+    at this gate, the shell-guard plugin carrying no rg flag rule — so an
+    operand such as `-e "x -- y"` is an operand, not a terminator. The rule is
+    rg-only and does not default-deny (other writes
+    through `exec` are what `exec` exists to run), and it reads a DIRECT `rg`
+    payload only — a launcher or a path-spelled binary in front of it
+    (`exec env rg --pre=x .`, `exec ./rg --pre=x .`) and a shell payload
+    (`exec bash -c 'rg --pre=x .'`) are not scanned. **KNOWN LIMIT:** the
+    shell-guard plugin does not deny a BARE `rg --pre=…` and `rg *` is
+    allowlisted, so nothing prompts for it; a raw-string rule cannot converge
+    because a command substitution can assemble the flag at run time. The
+    remedy is `vh-agent-harness exec-ro rg …`, which denies the flag. See
+    `docs/ai/shell-execution.md` → "Flag rules for read tools".
 - **Use an existing wrapper for execution:** in `run-shape.yml` set
   `backend: proxy` and `proxy_command: ["./dev.sh", "exec"]`.
 - **Run a command as read-only intent, classified host-side (no prompt):** `vh-agent-harness exec-ro -- <cmd>`.
@@ -2105,11 +2124,23 @@ export default function transform({ context }) {
     `python script.py`) → DENY. A matching binary ALSO cannot carry a known
     write/exec-capable flag — exec-ro denies find's `-delete`/`-exec`/`-execdir`/
     `-ok`/`-okdir`/`-fls`/`-fprint`/`-fprint0`/`-fprintf` (delete files, run a
-    program, or write the listing to a file), sort's `-o`/`--output[=file]`
-    (writes sorted output to a file), and requires `sed` to carry `--sandbox`
+     program, or write the listing to a file), sort's `-o` (its value attached
+     or next)/`--output[=file]` (writes sorted output to a file; a combined
+     short cluster with another letter ahead of the `o`, such as `-ro` in
+     `sort -ro out in` given as separate arguments, and an abbreviation of
+     `--output`, such as `--o=out`, are not read as `-o` — known residuals),
+     rg's
+    `--pre`/`--hostname-bin` (attached or separated; ripgrep executes the
+    named program as a pre-processor over every searched file, or to determine
+    the system's hostname), and requires `sed` to carry `--sandbox`
     (which disables its `e`/`r`/`w` commands) AND independently denies `sed`'s
     `-i`/`--in-place` (which `--sandbox` does NOT disable) — so under exec-ro
-    the only ALLOWED sed form is `sed -n --sandbox …`. **Accepted heuristic
+    the only ALLOWED sed form is `sed -n --sandbox …`. For rg the scan stops
+    at a `--` that is an options terminator, so `rg -- '--pre=x' file`
+    searches for the literal; a `--` that an option before it consumes as its
+    value is no terminator (`rg -e -- --pre=./x.sh .` runs the pre-processor).
+    `--pre-glob` is a filter with no effect unless `--pre` is given and is not
+    denied. **Accepted heuristic
     residual (F7):** the `-i` matcher only recognizes bare `-i`,
     `--in-place`/`--in-place=`, and `-i<suffix>` forms where the suffix starts
     with a NON-ALPHA character (`.`, digit, `_`, …). Alpha-leading suffixes
@@ -2118,17 +2149,30 @@ export default function transform({ context }) {
     `sed -n --sandbox -ibak f` is accepted as a residual because exec-ro is
     explicitly heuristic (exec-sandbox is authoritative) and the cost of
     false-tripping on a future `-iX` was judged higher than the cost of
-    accepting this residual. See
-    `TestClassify_SedInPlaceAlphaSuffixIsAcceptedResidual`. (Binary-level
+     accepting this residual. See
+     `TestClassify_SedInPlaceAlphaSuffixIsAcceptedResidual`. A sed short
+     cluster that contains `i` (`sed -n --sandbox -ni p f`) is not read
+     either. (Binary-level
     heuristic denylist of the known prompt-free non-git write/exec vectors; a
     per-binary safe-flag allowlist is deferred and the OS-level exec-sandbox is
     the authoritative layer for the long tail of unknown flags ON THE HOST-SHELL
     BACKEND — exec-sandbox is host-local-only and does not follow the payload
     into a proxy/docker-compose container. The `readonly`
-    group entry itself is left as `find *` / `sort *` / `sed -n *` on purpose:
-    it also feeds the shell-guard L2 permission.bash emission for ALL agents,
-    and widening it would emit a broader prompt-free rule for every agent and
-    reopen the vector at the L2 layer — the flag rules are exec-ro-internal.)
+    group entry itself is left as `find *` / `sort *` / `sed -n *` / `rg *` on
+    purpose: it also feeds the shell-guard L2 permission.bash emission for ALL
+    agents, and widening it would emit a broader prompt-free rule for every
+    agent and reopen the vector at the L2 layer. The flag rules live in the Go
+    binary — the exec-ro classifier and the `exec` gate's rg rule — never in
+    the group entry; the shell-guard plugin has no structural flag rule for a
+     bare command. See `docs/ai/shell-execution.md` → "Flag rules for read
+     tools" for the residuals NOT closed by the flag rules: a configuration
+     file named by the inherited `RIPGREP_CONFIG_PATH` environment variable can
+     carry `--pre`, and `-z`/`--search-zip` runs decompression binaries found
+     on `PATH`; an abbreviation of a denied long flag that carries no
+     whitespace is not matched in a tool that accepts abbreviations
+     (`git grep --open=x pat`; `git diff` and `git log` match their own
+     option names exactly); sort's `--compress-program=PROG` (runs PROG) and
+     `-T DIR` (writes temporary files under DIR) are not matched.)
   - **Git:** the verb is isolated past global flags (a Go port of the
     shell-guard `walkGitGlobals` walker — same flag registry, same `-C`
     classification). The verb must be in `git_readonly`; mutation verbs
@@ -2146,6 +2190,41 @@ export default function transform({ context }) {
     a proxy/docker-compose container) — including diff/log textconv, which is
     default-on when configured via gitattributes and is therefore a residual the
     flag-level denylist cannot fully close).
+  - **The classifier reads the REAL arguments** of the command, never a
+    string re-split on whitespace. One consequence is a reviewed loosening:
+    under exec-ro a flag-shaped fragment INSIDE ONE quoted operand is data,
+    because the receiving program cannot read it as an option —
+    `exec-ro git log --grep "a --output=b"` is ALLOWED, while
+    `exec-ro git diff --output=tmp/out.txt` is STILL DENIED and
+    `exec-ro git log --grep=x --output=f` is DENIED (the flag is its own
+    argument). Whitespace inside ONE argument is data in three shapes: an
+    operand; the value an option takes as the next argument
+    (`exec-ro git -C "<repo>/a commit" log` — the path is still classified: an
+    absolute path inside the repo is accepted, a relative or outside path is
+    denied, and the config/exec git globals still deny); and the value a
+    long option carries after `=` (`exec-ro git log --format="%H %s"` is
+    ALLOWED). The loosening assumes the runtime backend hands the program the
+    same arguments (the `proxy` backend's wrapper must forward them unchanged,
+    as `"$@"`). The loosening stops there: an argument that begins with `-` and
+    carries whitespace — a space, a tab, a carriage return, … — is option
+    text, which a tool reads as options (GNU sort reads the single argument
+    `"-ro --output"` as `-r`, then `-o` with a file name), so exec-ro DENIES
+    it — `exec-ro sort "-ro --output"` is DENIED, and so is
+    `exec-ro git log "--grep a --output=b"`. An abbreviation of a
+    denied long flag, or of a git global flag the classifier reads, is not
+    passed through as one argument (`exec-ro sort "--o=out file" in`
+    is DENIED: GNU sort reads `--o` as `--output`; so is
+    `exec-ro git "--namespace=a b" log` — pass such a value as the next
+    argument). The VALUE an option takes
+    as the next argument is still read, and a flag-shaped word there is
+    denied all the same (`exec-ro rg -e --pre=x pat`): skipping a value
+    position would make the
+    deny depend on ripgrep's option table. To search for a flag literal that
+    carries no whitespace, write the pattern after `--`; a flag-shaped
+    argument that carries whitespace is option text and is denied. The
+    exec-sandbox best-effort fallback runs
+    the same classifier's argv form on the real arguments — the same flag
+    rules, but without the shell-metacharacter gate.
   - **Shell metacharacters are refused** (conservative deny-on-unparseable): any
     of `|`, `;`, `&`, `$`, backtick, `>`, `<`, newline → DENY. exec-ro is a fast
     script-level heuristic (spoofable by complex shell), so it refuses pipelines
@@ -2266,7 +2345,8 @@ export default function transform({ context }) {
   - `off` — no sandbox; run directly.
   - `best-effort` (default) — use OS sandbox if available; otherwise print a
     LOUD warning and fall back to exec-ro classification level (import
-    `execro.Classify` read-only, run if allowed, deny if not).
+    `execro.ClassifyArgs` read-only, on the REAL arguments; run if allowed,
+    deny if not).
   - `strict` — require OS primitives; fail-closed (exit non-zero, do not run)
     if unavailable.
 

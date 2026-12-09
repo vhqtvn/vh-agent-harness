@@ -14,7 +14,9 @@ package execro
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/vhqtvn/vh-agent-harness/internal/permconfig"
 	"github.com/vhqtvn/vh-agent-harness/internal/runshape"
@@ -127,9 +129,199 @@ var metacharNames = map[string]string{
 //
 // Classify NEVER rewrites the command. The CLI either executes cmd exactly as
 // given or exits non-zero with the notice.
+//
+// Classify is the STRING form: it splits cmd on whitespace, so it cannot tell
+// a quoted operand from separate arguments (a regex such as "x -- y" re-splits
+// into a bare `--`). Production callers that hold the real argv use
+// ClassifyArgs (exec-sandbox's fallback) or ClassifyExecRO (exec-ro); Classify
+// is kept as the reference for tests and string-only callers.
 func Classify(cmd, repoRoot string) Verdict {
+	if v, hit := metacharGate(cmd, repoRoot); hit {
+		return v
+	}
+	tokens := strings.Fields(cmd)
+	return classifyTokens(tokens, repoRoot)
+}
+
+// ClassifyExecRO classifies the REAL argv of an exec-ro payload (the path
+// runExecRo takes). The shell-metacharacter gate runs on the space-joined
+// command exactly as Classify runs it — that contract is unchanged — and the
+// token classification runs on the argv slice itself, so an argument that
+// contains whitespace stays ONE token: `rg -e "x -- y" --pre=./x.sh f` cannot
+// plant a `--` terminator ahead of a real flag the backend then receives
+// (the strings.Fields re-split could).
+//
+// Reading the real argv loosens exactly one thing against the string form,
+// which re-split every argument on whitespace: a shell-like fragment (a flag,
+// a git verb) inside ONE argument that the receiving program reads as DATA
+// is no longer seen as a token of its own. Three shapes, all declared:
+//
+//   - an operand — `git log --grep "a --output=b"` is a search;
+//   - the value an option takes as the next argument — `git -C "<repo>/a
+//     commit" log` runs `log` in that in-repo directory (the path is still
+//     classified: absolute-in-repo proceeds, relative or outside denies; the
+//     config/exec globals still deny);
+//   - the value a long option carries after `=` — `git log --format="%H %s"`.
+//
+// Other option text that carries whitespace is NOT data — a tool reads it as
+// options (`sort "-ro out" in` is -r, then -o with the file name " out";
+// `--open=x` abbreviates `--open-files-in-pager=x`) — so quotedOption denies
+// it instead of guessing per tool. Every other verdict is the string form's
+// or stricter.
+func ClassifyExecRO(args []string, repoRoot string) Verdict {
+	if v, hit := metacharGate(strings.Join(args, " "), repoRoot); hit {
+		return v
+	}
+	return guardQuotedOption(args, classifyTokens(append([]string(nil), args...), repoRoot), repoRoot)
+}
+
+// guardQuotedOption applies the quoted-option guard to a token-level verdict:
+// a command a flag rule already denies keeps that rule's more specific notice,
+// so the guard only ever turns an ALLOW into a DENY. ClassifyExecRO and
+// ClassifyArgs — the two entry points that read a real argv — both end here,
+// so neither admits option text the other denies.
+func guardQuotedOption(tokens []string, v Verdict, repoRoot string) Verdict {
+	if !v.Allow {
+		return v
+	}
+	i, ok := quotedOption(tokens)
+	if !ok {
+		return v
+	}
+	return Verdict{
+		Allow: false,
+		Notice: "exec-ro: argument " + strconv.Itoa(i) + " (" + showArgument(tokens[i]) + ") is option text that contains whitespace, " +
+			"so exec-ro cannot tell a quoted option from an operand; not admitted under exec-ro's read-only contract. " +
+			"Pass options and their values as separate arguments, or attach a long option's value with `=`." +
+			denyFooter(repoRoot),
+	}
+}
+
+// quotedOption reports the first argument that is option text carrying
+// whitespace (its index, and whether there is one).
+//
+// It matches an argument that begins with `-`, contains whitespace, and is
+// neither of the two shapes whose whitespace is DATA to the receiving
+// program:
+//
+//   - a long option with its value attached. The value after `=` is data
+//     (`git log --format="%H %s"` arrives as `--format=%H %s`; so does
+//     `--since="2 days ago"`), and a write/exec flag of that shape is denied
+//     by its own rule (`--output=…`, `--open-files-in-pager=…`, `--pre=…`);
+//   - unless its option name abbreviates one of those flags: some tools
+//     accept an unambiguous abbreviation of a long option (GNU sort does —
+//     `--o=…` is `--output=…` — and so does `git grep`), and the flag rules
+//     compare whole names. The guard denies the abbreviation itself, for
+//     every denied flag alike: it does not model which tool abbreviates.
+//
+// Anything else that starts with `-` and carries whitespace is option text to
+// the receiving program, read differently per tool — a short cluster (`sort
+// "-ro out" in` is -r, then -o with the file name " out"), a long name
+// (`git log "--grep a b"` is an unknown option) — and the flag rules compare
+// whole arguments, so ClassifyExecRO denies it rather than classify it under a
+// rule that was not written for it.
+//
+// "Whitespace" is the whole set the string form split on (strings.Fields, i.e.
+// unicode.IsSpace), not only the space and the tab: the metacharacter gate
+// denies a newline but lets a carriage return, a vertical tab, a form feed or
+// a no-break space through, and GNU getopt reads `sort "-ro\r--output"` as
+// -r, then -o with the file name "\r--output". Under ClassifyExecRO a
+// newline is already denied by that gate; under ClassifyArgs (no gate) the
+// guard catches it here.
+func quotedOption(args []string) (int, bool) {
+	for i, a := range args {
+		if isQuotedOption(a) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// isQuotedOption is quotedOption's predicate for one argument.
+func isQuotedOption(a string) bool {
+	if !strings.HasPrefix(a, "-") || !hasUnicodeSpace(a) {
+		return false
+	}
+	if name := attachedLongName(a); name != "" {
+		return abbreviatesDeniedFlag(name)
+	}
+	return true
+}
+
+// hasUnicodeSpace reports whether s contains a whitespace character — the
+// set strings.Fields splits on, which is the set the string form treated as
+// a token boundary.
+func hasUnicodeSpace(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// attachedLongName returns the option name of an argument of the shape
+// `--name=value` (the value may carry whitespace), or "" for any other shape
+// — a short option, or a name that itself carries whitespace.
+func attachedLongName(a string) string {
+	eq := strings.IndexByte(a, '=')
+	if !strings.HasPrefix(a, "--") || eq <= 2 || hasUnicodeSpace(a[2:eq]) {
+		return ""
+	}
+	return a[2:eq]
+}
+
+// abbreviatesDeniedFlag reports whether name is, or is a prefix of, one of
+// the long flags the classifier denies or path-classifies.
+func abbreviatesDeniedFlag(name string) bool {
+	for _, denied := range deniedLongNames() {
+		if strings.HasPrefix(denied, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// deniedLongNames lists, without their leading dashes, the long flags denied
+// by name in scanGitWriteFlags, scanNonGitWriteFlags and scanRgExecFlags,
+// plus the long git global flags of gitGlobalFlagRegistry (denied, path-
+// classified, or value-bearing there). It is derived from those tables so the
+// guard cannot fall behind a flag they add.
+func deniedLongNames() []string {
+	names := []string{"output", "in-place"} // sort --output; sed --in-place
+	for _, f := range gitWriteFlags {
+		if strings.HasPrefix(f, "--") {
+			names = append(names, f[2:])
+		}
+	}
+	for _, f := range rgExecFlags {
+		names = append(names, f[2:])
+	}
+	for _, e := range gitGlobalFlagRegistry {
+		for _, f := range e.flags {
+			if strings.HasPrefix(f, "--") {
+				names = append(names, f[2:])
+			}
+		}
+	}
+	return names
+}
+
+// showArgument renders one argument for a deny notice, shortened.
+func showArgument(a string) string {
+	const keep = 60
+	r := []rune(a)
+	if len(r) > keep {
+		a = string(r[:keep]) + "…"
+	}
+	return strconv.Quote(a)
+}
+
+// metacharGate is the unchanged leading gate of Classify: an empty command and
+// any shell metacharacter deny. The second result reports whether it decided.
+func metacharGate(cmd, repoRoot string) (Verdict, bool) {
 	if strings.TrimSpace(cmd) == "" {
-		return Verdict{Allow: false, Notice: "exec-ro: empty command." + denyFooter(repoRoot)}
+		return Verdict{Allow: false, Notice: "exec-ro: empty command." + denyFooter(repoRoot)}, true
 	}
 	if idx := strings.IndexAny(cmd, metachars); idx >= 0 {
 		name := metacharNames[string(cmd[idx])]
@@ -139,10 +331,9 @@ func Classify(cmd, repoRoot string) Verdict {
 				"that exec-ro cannot safely classify. " +
 				"For pipelines, sequences, redirects, or command substitution, " +
 				"run the bare command directly." + denyFooter(repoRoot),
-		}
+		}, true
 	}
-	tokens := strings.Fields(cmd)
-	return classifyTokens(tokens, repoRoot)
+	return Verdict{}, false
 }
 
 // ClassifyArgs classifies an already-split argv (target + args). It is the
@@ -167,9 +358,14 @@ func Classify(cmd, repoRoot string) Verdict {
 // readonly-verb mutation guard, the git write/exec SUBCOMMAND-flag denylist, and
 // the non-git per-binary write/exec flag denylist ALL run over the full argv
 // slice — that is the classification contract the graceful-skip fallback needs.
+//
+// The fallback then runs the command directly, with no kernel isolation, so it
+// gets the same quoted-option guard as ClassifyExecRO: an argument that is
+// option text carrying whitespace (`sort "-ro --output" in`) is denied rather
+// than admitted by a whole-argument flag rule that cannot read inside it.
 func ClassifyArgs(target string, args []string, repoRoot string) Verdict {
 	tokens := append([]string{target}, args...)
-	return classifyTokens(tokens, repoRoot)
+	return guardQuotedOption(tokens, classifyTokens(tokens, repoRoot), repoRoot)
 }
 
 // classifyTokens is the token-level core shared by Classify (which splits a
@@ -250,10 +446,13 @@ func classifyGit(tokens []string, repoRoot string) Verdict {
 //
 // The per-binary denylist runs INSIDE the exec-ro classifier ONLY (after the
 // readonly match). The readonly group entry (tables.go) is intentionally left
-// as `find *` / `sort *` / `sed -n *`: that group also feeds the shell-guard L2
-// permission.bash emission for ALL agents, and widening it (e.g. to `sed *` or
-// `sed --sandbox *`) would emit a broader prompt-free rule for every agent and
-// reopen the write vector at the L2 layer. The flag rules are exec-ro-internal.
+// as `find *` / `sort *` / `sed -n *` / `rg *`: that group also feeds the
+// shell-guard L2 permission.bash emission for ALL agents, and widening it
+// (e.g. to `sed *` or `sed --sandbox *`) would emit a broader prompt-free rule
+// for every agent and reopen the write vector at the L2 layer. A flag rule
+// belongs in a classifier — this one for exec-ro, and for rg's program-
+// executing flags only also the exec gate (ReadToolExecFlagViolation) — never
+// in the group entry.
 func classifyNonGit(tokens []string, repoRoot string) Verdict {
 	patterns := readonlyInspectionPatterns()
 	for _, p := range patterns {
@@ -754,11 +953,14 @@ func scanGitWriteFlags(verb string, postVerb []string) string {
 //     past the metachar gate — `\;` still trips the `;` metachar first, but the
 //     `+` terminator is NOT a metachar so `find . -exec rm {} +` reaches this
 //     scan and is caught by `-exec`.)
-//   - sort: denylist -o (bare) and --output / --output= (attached) — writes
-//     sorted output to a file (`sort -o file in` rewrites file in place).
-//     `sort -n`, `sort -k2` stay ALLOW. Bare `-o` is an EXACT token match so
-//     combined short forms like `-ro` are NOT matched (a residual —
-//     exec-sandbox-authoritative, same framing as the git long tail).
+//   - sort: denylist -o and --output / --output= — writes the sorted output
+//     to a file (`sort -o file in` rewrites file in place). sort's -o takes
+//     its value attached or next, so every `-o…` token is matched
+//     (`-oout`; and the ONE argument "-o out", which a string re-split would
+//     read as the bare flag). `sort -n`, `sort -k2` stay ALLOW. A combined
+//     short form with another letter ahead of the o (`-ro`) is NOT matched (a
+//     residual — exec-sandbox-authoritative, same framing as the git long
+//     tail).
 //   - sed: REQUIRE --sandbox AND DENY -i. GNU sed's --sandbox disables its
 //     e (exec)/r (read-file)/w (write-file) commands, so under exec-ro sed is
 //     only read-only with --sandbox present. --sandbox does NOT block
@@ -769,6 +971,27 @@ func scanGitWriteFlags(verb string, postVerb []string) string {
 //     `--in-place=`, and `-i<suffix>` forms where the char after -i is non-alpha
 //     are matched (see isSedInPlaceFlag). `sed -n --sandbox '10,20p' f` stays
 //     ALLOW.
+//   - rg: denylist the two flags that make ripgrep RUN A PROGRAM — `--pre`
+//     (a preprocessor executed over every searched file) and
+//     `--hostname-bin` (executed to determine the system's hostname); bare-token
+//     and `=`-attached forms. ripgrep has no short spelling for either, and
+//     `--pre-glob` is a filter that "has no effect if the --pre flag is not
+//     used" (rg --help), so it is not denied. A `--` that is an options
+//     TERMINATOR ends the scan: what follows is a pattern or a path, never an
+//     option (which is also the spelling for searching for one of these flag
+//     literals). A `--` an option before it consumes as its VALUE is no
+//     terminator (`rg -e -- --pre=./x.sh .`); rgOptionConsumesNext tells the
+//     two apart. A denied flag's spelling is denied in an option's value
+//     position as well, conservatively (`rg -e --pre=x pat`; see
+//     scanRgExecFlags). The terminator is only meaningful on the REAL argv
+//     (ClassifyArgs / ClassifyExecRO): a command string re-split on whitespace
+//     cannot tell a quoted operand such as "x -- y" from a terminator.
+//     `rg -n pattern docs/` stays ALLOW. NOT closed here (documented
+//     residuals, same framing as the git long tail): a configuration file
+//     named by the inherited RIPGREP_CONFIG_PATH environment variable can
+//     carry `--pre`, and `-z`/`--search-zip` runs decompression binaries
+//     found on PATH. exec-sandbox does not close those either (its profile
+//     restricts writes and network, not programs ripgrep itself runs).
 //
 // Presence alone is fatal (both bare and `=`-attached forms matched where
 // applicable), mirroring the git write-flag denylist pattern (B-F1/b-F1). This
@@ -800,15 +1023,208 @@ var findWriteFlagRationale = map[string]string{
 }
 
 // sortWriteFlagRationale names the denylisted sort write flag's read-only
-// violation for the operator-facing deny notice. sort's -o is bare-only;
-// --output is the long form (bare or --output=path attached).
+// violation for the operator-facing deny notice. sort's -o takes its value
+// attached or next; --output is the long form (bare or --output=path attached).
 var sortWriteFlagRationale = map[string]string{
 	"-o":       "writes the sorted output to the named file (sort -o file in rewrites file in place)",
 	"--output": "long form of -o; writes the sorted output to the named file",
 }
 
+// isSortOutputFlag reports whether tok is sort's -o with or without its value
+// attached (`-o`, `-oout`, the one argument "-o out"): getopt reads everything
+// after the `o` as the output file.
+func isSortOutputFlag(tok string) bool {
+	return strings.HasPrefix(tok, "-o")
+}
+
+// rgExecFlags is the denylist of ripgrep flags that execute a program named on
+// the command line. rg is in the readonly command group as `rg *`, so under
+// exec-ro (allowlisted in opencode.jsonc, never prompted) they are a
+// prompt-free exec vector. Bare-token and `=`-attached forms are both
+// matched; ripgrep defines no short spelling for either flag. See the block
+// comment above for the two documented residuals that are NOT closed here.
+var rgExecFlags = []string{
+	"--pre",
+	"--hostname-bin",
+}
+
+// rgExecFlagRationale names each denylisted rg flag's read-only violation for
+// the operator-facing deny notice (wording follows `rg --help`: with
+// --hostname-bin "ripgrep will run this executable, with no arguments, and
+// treat its output as your system's hostname").
+var rgExecFlagRationale = map[string]string{
+	"--pre":          "runs COMMAND as a pre-processor for every searched file (--pre=COMMAND or --pre COMMAND)",
+	"--hostname-bin": "runs COMMAND, with no arguments, to determine this system's hostname (--hostname-bin=COMMAND or --hostname-bin COMMAND)",
+}
+
+// RgExecFlagRationale returns the rationale text of one denylisted rg flag.
+func RgExecFlagRationale(flag string) string {
+	return rgExecFlagRationale[flag]
+}
+
+// RgFlagLiteralRemedy is the remedy every rg flag denial names, shared by the
+// exec-ro notice and the exec-gate reason so the two cannot drift apart. The
+// remedy is for a flag-shaped literal that carries no whitespace: an argument
+// that begins with `-` and carries whitespace is option text, and the
+// quoted-option guard denies it even after a terminator.
+const RgFlagLiteralRemedy = "To search for a flag literal that carries no whitespace, write the pattern after `--`."
+
+// rgOptionConsumesNext reports whether ripgrep reads the word AFTER `word` as
+// the value of the option `word`. That is what makes a `--` written there no
+// options terminator: ripgrep consumes it as the value and reads on
+// (`rg -e -- --pre=./x.sh .` runs the pre-processor). After an option that
+// takes none, or after an operand, `--` terminates the options.
+//
+// The arity tables were read from ripgrep 14.1.0's `rg --help` (an option
+// header written with `=` takes a value) and cross-checked with harmless
+// searches (a `--` after -e, --regexp, -f, -g, --engine, -A or --maxdepth is
+// consumed; after -q, -n, --files or --crlf it terminates). TestRgOptionConsumesNext
+// pins the decision on the words the terminator logic turns on.
+//
+//   - a long option carries its value after `=` and then consumes nothing;
+//   - a long option in neither table is read as value-taking (fail closed: a
+//     newer ripgrep may add one, and ripgrep rejects an unknown option before
+//     it runs anything); every `--no-…` negation takes none;
+//   - a short option consumes the next word only when its value-taking letter
+//     is the LAST of the cluster (`-ne`, not `-en` or `-ne5`);
+//   - an operand (no leading dash, or `-` alone) consumes nothing.
+func rgOptionConsumesNext(word string) bool {
+	if !strings.HasPrefix(word, "-") || word == "-" {
+		return false
+	}
+	if strings.HasPrefix(word, "--") {
+		if word == "--" || strings.Contains(word, "=") {
+			return false
+		}
+		name := word[2:]
+		if rgValueLong[name] {
+			return true
+		}
+		return !strings.HasPrefix(name, "no-") && !rgBoolLong[name]
+	}
+	for k := 1; k < len(word); k++ {
+		// The first value-taking letter decides: last in the cluster it
+		// consumes the next word; otherwise the rest of the cluster is its
+		// value. Every other letter takes none.
+		if rgValueShort[word[k]] {
+			return k+1 == len(word)
+		}
+	}
+	return false
+}
+
+// Long options of ripgrep 14.1.0 that take a value (rgOptionConsumesNext).
+var rgValueLong = map[string]bool{
+	"after-context": true, "before-context": true, "color": true, "colors": true,
+	"context": true, "context-separator": true, "dfa-size-limit": true,
+	"encoding": true, "engine": true, "field-context-separator": true,
+	"field-match-separator": true, "file": true, "generate": true, "glob": true,
+	"hostname-bin": true, "hyperlink-format": true, "iglob": true,
+	"ignore-file": true, "max-columns": true, "max-count": true,
+	"max-depth": true, "max-filesize": true, "maxdepth": true,
+	"path-separator": true, "pre": true, "pre-glob": true,
+	"regex-size-limit": true, "regexp": true, "replace": true, "sort": true,
+	"sortr": true, "threads": true, "type": true, "type-add": true,
+	"type-clear": true, "type-not": true,
+}
+
+// Long options of ripgrep 14.1.0 that take none (rgOptionConsumesNext).
+var rgBoolLong = map[string]bool{
+	"auto-hybrid-regex": true, "binary": true, "block-buffered": true,
+	"byte-offset": true, "case-sensitive": true, "column": true, "count": true,
+	"count-matches": true, "crlf": true, "debug": true, "files": true,
+	"files-with-matches": true, "files-without-match": true,
+	"fixed-strings": true, "follow": true, "glob-case-insensitive": true,
+	"heading": true, "help": true, "hidden": true, "ignore": true,
+	"ignore-case": true, "ignore-dot": true, "ignore-exclude": true,
+	"ignore-file-case-insensitive": true, "ignore-files": true,
+	"ignore-global": true, "ignore-messages": true, "ignore-parent": true,
+	"ignore-vcs": true, "include-zero": true, "invert-match": true,
+	"json": true, "line-buffered": true, "line-number": true,
+	"line-regexp": true, "max-columns-preview": true, "messages": true,
+	"mmap": true, "multiline": true, "multiline-dotall": true,
+	"no-config": true, "null": true, "null-data": true, "one-file-system": true,
+	"only-matching": true, "passthru": true, "passthrough": true, "pcre2": true,
+	"pcre2-unicode": true, "pcre2-version": true, "pretty": true, "print0": true,
+	"quiet": true, "require-git": true,
+	"search-zip": true, "smart-case": true, "sort-files": true, "stats": true,
+	"stop-on-nonmatch": true, "text": true, "trace": true, "trim": true,
+	"type-list": true, "unicode": true, "unrestricted": true, "version": true,
+	"vimgrep": true, "with-filename": true, "word-regexp": true,
+}
+
+// Short letters of ripgrep 14.1.0 that take a value (rgOptionConsumesNext).
+var rgValueShort = map[byte]bool{
+	'A': true, 'B': true, 'C': true, 'E': true, 'M': true, 'T': true,
+	'd': true, 'e': true, 'f': true, 'g': true, 'j': true, 'm': true,
+	'r': true, 't': true,
+}
+
+// scanRgExecFlags reports the first program-executing rg flag present in
+// args (the arguments AFTER the `rg` binary), or "". The scan stops at a `--`
+// that is an options TERMINATOR — the first word, or a word after an operand,
+// after an option that takes no value, or after a word an option read as its
+// VALUE. A `--` an option before it consumes as its value ends nothing
+// (rgOptionConsumesNext); a word read as such a value is itself an operand,
+// so it is never read as a second option (`rg -e -e -- --pre=x f`: the second
+// -e is the pattern, the `--` terminates). args must be the REAL argv — a
+// string re-split on whitespace would let a quoted operand such as "x -- y"
+// plant a terminator ahead of a real --pre=./x.sh.
+//
+// A denied flag's spelling is checked BEFORE the value-position step, so it is
+// denied in an option's value position too (`rg -e --pre=x pat` is denied,
+// although ripgrep would read `--pre=x` as the pattern). That is deliberate
+// and conservative: skipping a value position would make the deny depend on
+// the arity tables, and an unknown long option is read as value-taking — a
+// future boolean option would then turn the word after it into an unchecked
+// "value". To search for a flag-shaped literal that carries no whitespace,
+// write the pattern after a real `--`; one that carries whitespace is option
+// text, which the quoted-option guard denies.
+func scanRgExecFlags(args []string) string {
+	expectingValue := false // the previous word was an option that takes one
+	for _, tok := range args {
+		if tok == "--" && !expectingValue {
+			break
+		}
+		for _, f := range rgExecFlags {
+			if tok == f || strings.HasPrefix(tok, f+"=") {
+				return f
+			}
+		}
+		if expectingValue {
+			// This word is the option's value, not an option.
+			expectingValue = false
+		} else {
+			expectingValue = rgOptionConsumesNext(tok)
+		}
+	}
+	return ""
+}
+
+// ReadToolExecFlagViolation reports the program-executing flag of a read tool
+// that the binary's own exec gate denies in the bare `exec` payload: rg's
+// --pre / --hostname-bin. The scan runs on the REAL argv (argv[0] is the
+// binary), so an operand that contains ` -- ` stays one argument and cannot be
+// read as a terminator ahead of a real flag — the failure mode of any flag
+// rule written against the command as one string.
+//
+// It is rg's rule ONLY. The flag rules of find / sort / sed and of the git
+// read verbs are exec-ro-internal: a write of that kind through
+// `vh-agent-harness exec` is what exec exists to run, and the exec boundary
+// keeps its trust for them. Unlike exec-ro this does NOT default-deny and
+// does NOT read a quoted `bash -c '…'` payload.
+func ReadToolExecFlagViolation(argv []string) (string, bool) {
+	if len(argv) == 0 || argv[0] != "rg" {
+		return "", false
+	}
+	if flag := scanRgExecFlags(argv[1:]); flag != "" {
+		return flag, true
+	}
+	return "", false
+}
+
 // scanNonGitWriteFlags applies the per-binary write/exec flag denylist to a
-// non-git readonly command (find / sort / sed). It is invoked AFTER
+// non-git readonly command (find / sort / sed / rg). It is invoked AFTER
 // matchReadonlyPattern succeeds; returns "" when the command is safe to ALLOW,
 // or a notice PREFIX (without the denyFooter — the caller appends it) naming the
 // offending flag and the read-only-contract violation.
@@ -821,6 +1237,9 @@ var sortWriteFlagRationale = map[string]string{
 // sed ordering: the --sandbox-required check fires BEFORE the -i check, so a
 // command missing --sandbox (regardless of -i) reports the --sandbox violation;
 // a command with --sandbox present and -i present reports the -i violation.
+//
+// rg: the scan stops at a `--` that is an options terminator — the tokens
+// after it are operands (patterns, paths), never options.
 func scanNonGitWriteFlags(tokens []string) string {
 	if len(tokens) == 0 {
 		return ""
@@ -837,7 +1256,7 @@ func scanNonGitWriteFlags(tokens []string) string {
 		}
 	case "sort":
 		for _, tok := range tokens[1:] {
-			if tok == "-o" {
+			if isSortOutputFlag(tok) {
 				return "exec-ro: sort flag '-o' " + sortWriteFlagRationale["-o"] +
 					"; not permitted under exec-ro's read-only contract."
 			}
@@ -863,6 +1282,11 @@ func scanNonGitWriteFlags(tokens []string) string {
 				return "exec-ro: sed flag '-i' writes files in place and is not disabled by --sandbox; " +
 					"not permitted under exec-ro's read-only contract."
 			}
+		}
+	case "rg":
+		if f := scanRgExecFlags(tokens[1:]); f != "" {
+			return "exec-ro: rg flag '" + f + "' " + rgExecFlagRationale[f] +
+				"; not permitted under exec-ro's read-only contract. " + RgFlagLiteralRemedy
 		}
 	}
 	return ""
