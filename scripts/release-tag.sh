@@ -1138,7 +1138,7 @@ fi
 # pinned in prose here (this comment has said 21, then 28, and drifted both
 # times): the release-context routing map in internal/cli/doctor.go
 # (doctorReleaseRouting) is the source of truth — every name doctor can emit
-# carries a target/control/both class there (31 names today), and
+# carries a target/control/both class there, and
 # doctor_json_test.go fails when a new check is added without one.
 # This is the mandatory machine gate that makes `vh-agent-harness doctor` a
 # HARD ceremony stop: any
