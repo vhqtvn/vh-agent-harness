@@ -401,3 +401,161 @@ func TestProjectInput_ReadersWithoutAnErrorChannel(t *testing.T) {
 	}
 	restore()
 }
+
+// --- the dry-run's selector account (bundle 1, F08) -------------------------------
+//
+// On a dry-run, executeRepoUpdate returns the agent-model selectors the live
+// run would seed and that are absent (selectorsApplyWouldSeed) — the only
+// write after the seam's managed apply that a preview accounts for. `fleet
+// preview` decides would-change and restart on it, so it must mirror the
+// seeder's own rule, entry for entry, and must never open what the
+// inspect-first reader refuses to open. (What the fleet does with the list is
+// pinned in fleet_test.go.)
+
+// TestUpdateDryRun_Selectors_MirrorTheSeeder pins the dry-run's selector rule
+// against seedAgentModelDefaults's own: a reference is listed exactly when the
+// seeder would create the file — the reference is admitted by the matcher and
+// validated by fileRefRel, and os.Lstat finds nothing at its path. An entry of
+// any kind already there is never listed; a refused reference (a ".." segment,
+// a parent that is a symbolic link to a location outside the repository) is
+// neither listed nor read — the pipe outside the repository proves the read
+// half under bounded. A config that is not a regular file yields no selector
+// at all and is never opened.
+func TestUpdateDryRun_Selectors_MirrorTheSeeder(t *testing.T) {
+	f := newSelectorFixture(t)
+	sentinel := fleetSha256(t, f.sentinel)
+	buildRel := agentModelDirRel + "/build"
+	build := filepath.Join(f.agentModelDir(), "build")
+
+	seed := func(t *testing.T, what string) (got []string) {
+		t.Helper()
+		bounded(t, what, func() { got = selectorsApplyWouldSeed(f.root, nil) })
+		return got
+	}
+
+	// A removed selector is listed; an entry that sits there is not.
+	if err := os.Remove(build); err != nil {
+		t.Fatalf("remove a selector: %v", err)
+	}
+	if got := seed(t, "the dry-run's selector rule over an absent selector"); !fleetSamePaths(got, []string{buildRel}) {
+		t.Errorf("an absent selector the seeder would create must be listed; got %q", got)
+	}
+	fleetMkdir(t, build)
+	if got := seed(t, "the dry-run's selector rule over a directory at a selector path"); len(got) != 0 {
+		t.Errorf("the seeder never writes over an entry that is already there; got %q", got)
+	}
+	if err := os.RemoveAll(build); err != nil {
+		t.Fatalf("remove the directory planted at the selector path: %v", err)
+	}
+
+	// Refused references, one to a location that must never be CREATED
+	// outside the repository and one to a NAMED PIPE outside it, beside the
+	// absent valid selector.
+	symlinkOrSkip(t, f.home, filepath.Join(f.agentModelDir(), "escape"))
+	pipe := filepath.Join(f.home, "escape-pipe")
+	mkfifo(t, pipe)
+	traversal := f.ref(f.traversalRel(t, f.outsideTarget()))
+	createEscape := f.ref("escape/" + filepath.Base(f.outsideTarget()))
+	readEscape := f.ref("escape/" + filepath.Base(pipe))
+	f.preserveOpencodeJSONC(t, traversal, createEscape, readEscape)
+
+	if got := seed(t, "the dry-run's selector rule over refused selector references"); !fleetSamePaths(got, []string{buildRel}) {
+		t.Errorf("only the valid absent selector is listed; refused references are skipped; got %q", got)
+	}
+	f.assertOutsideUntouched(t, sentinel)
+	assertStillFIFO(t, pipe)
+	if isRegularEntry(build) {
+		t.Errorf("a dry-run must not create the selector it lists")
+	}
+
+	// A config that is not a regular file: no selector is read from it.
+	restore := projectInputFIFO(t, f.root, opencodeJSONCRel)
+	for _, rel := range seed(t, "the dry-run's selector rule over a named pipe at opencode.jsonc") {
+		if strings.HasPrefix(rel, agentModelDirRel+"/") {
+			t.Errorf("a non-regular config is never opened; no selector can be listed from it: %q", rel)
+		}
+	}
+	restore()
+	assertStillFIFO(t, pipe)
+}
+
+// TestUpdateDryRun_SelectorsFollowThePlannedConfig pins the one input the
+// dry-run cannot take from disk: the config the seam's plan REWRITES. The
+// selectors are seeded after the managed writes, so the seeder reads the
+// regenerated opencode.jsonc, never the file as it stands at preview time.
+// Here the live config was edited by hand until it carries no selector
+// reference at all and every selector is gone; the plan overwrites the config
+// with the canonical one, which carries them again. The dry-run must list
+// those selectors — and the live run must seed exactly them.
+func TestUpdateDryRun_SelectorsFollowThePlannedConfig(t *testing.T) {
+	f := newSelectorFixture(t)
+	p := filepath.Join(f.root, opencodeJSONCRel)
+	canonical := string(mustRead(t, p))
+
+	// Hand-edit the live config until it references no selector (inline
+	// model ids keep it valid), and remove every selector.
+	mustWrite(t, p, agentModelRefRe.ReplaceAllString(canonical, `"inline-model"`))
+	entries, err := os.ReadDir(f.agentModelDir())
+	if err != nil {
+		t.Fatalf("read the selector directory: %v", err)
+	}
+	for _, e := range entries {
+		if err := os.RemoveAll(filepath.Join(f.agentModelDir(), e.Name())); err != nil {
+			t.Fatalf("remove the selector %s: %v", e.Name(), err)
+		}
+	}
+	// What the seeder will create once the canonical config is back: every
+	// selector it references, each absent now.
+	expected := selectorsApplyWouldSeed(f.root, []byte(canonical))
+	if len(expected) == 0 {
+		t.Skipf("fixture: the installed config references no selector; nothing to follow")
+	}
+	// The contrast: from the file on disk no selector can be derived.
+	if got := selectorsApplyWouldSeed(f.root, nil); len(got) != 0 {
+		t.Fatalf("fixture guard: the live config must reference no selector; got %q", got)
+	}
+
+	var buf, diag bytes.Buffer
+	before := fleetTreeDigest(t, f.root)
+	report, wouldSeed, err := executeRepoUpdate(repoUpdateOptions{Target: f.root, Out: &buf, DryRun: true, CohortDiagOut: &diag})
+	if err != nil {
+		t.Fatalf("dry-run update: %v\n%s%s", err, buf.String(), diag.String())
+	}
+	rewrites := false
+	for _, o := range report.Outcomes {
+		if o.Path == opencodeJSONCRel && fleetWrites(o.Action) {
+			rewrites = true
+		}
+	}
+	if !rewrites {
+		t.Fatalf("fixture guard: the plan must rewrite %s; outcomes:\n%s", opencodeJSONCRel, buf.String())
+	}
+	if !fleetSamePaths(wouldSeed, expected) {
+		t.Errorf("the dry-run must list the selectors of the config the plan writes, not of the file on disk; got %q, want %q", wouldSeed, expected)
+	}
+	if got := fleetTreeDigest(t, f.root); got != before {
+		t.Errorf("the dry-run must write nothing")
+	}
+
+	// The live run: the config is regenerated and exactly those selectors
+	// are seeded.
+	buf.Reset()
+	diag.Reset()
+	if _, _, err := executeRepoUpdate(repoUpdateOptions{Target: f.root, Out: &buf, CohortDiagOut: &diag}); err != nil {
+		t.Fatalf("live update: %v\n%s%s", err, buf.String(), diag.String())
+	}
+	if body := string(mustRead(t, p)); !strings.Contains(body, agentModelDirRel+"/") {
+		t.Fatalf("fixture guard: the live run must regenerate the config with its selector references:\n%s", body)
+	}
+	var seeded []string
+	live, err := os.ReadDir(f.agentModelDir())
+	if err != nil {
+		t.Fatalf("read the selector directory after the live run: %v", err)
+	}
+	for _, e := range live {
+		seeded = append(seeded, agentModelDirRel+"/"+e.Name())
+	}
+	if !fleetSamePaths(fleetSortedUnique(seeded), expected) {
+		t.Errorf("the live run must seed exactly the selectors the dry-run listed; seeded %q, listed %q", seeded, expected)
+	}
+}

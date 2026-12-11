@@ -2721,6 +2721,25 @@ export default function transform({ context }) {
     operator configuration: the update dry-run stages under the system temp
     directory and removes it.
     `status=<would-change|unchanged|skipped|refused|failed> restart=<likely|no|->`.
+    The change status and the restart hint cover two things and nothing
+    else: the writes the seam's dry-run reports, and the agent-model
+    selectors `fleet apply` would seed — a missing
+    `.local/config/agent-model/*` file referenced by the `opencode.jsonc`
+    this update would leave behind (the one the plan writes, else the one on
+    disk, read only when it is a regular file) and admitted by the update's
+    own reference rule (under `.local/config/agent-model/`, no absolute
+    path, no `..` segment, its parent inside the repository). A reference
+    the update refuses is left out and never read, and nothing is written.
+    `fleet preview` does NOT predict what the update writes after the seam
+    apply by its own rule — the composed `AGENTS.md`, the context documents
+    under `.vh-agent-harness/docs/`, a missing run-shape file — because
+    their bytes are derived only by the live run. `fleet apply` computes
+    `restart` from real byte changes, so a repository whose only change is
+    a recomposition of `AGENTS.md` or a context document can preview
+    `restart=no` and apply `restart=required` (when `opencode.jsonc`
+    references that path through `{file:}`), and — where the seam's plan
+    has no write of its own — preview `unchanged` where the apply reports
+    `updated`.
     A stale source checkout only warns here (the preview shows the BINARY's
     corpus). A repository whose LIVE update would be refused by the
     cohort-link preflight is reported as `refused` here too, with its remedy
@@ -2744,13 +2763,13 @@ export default function transform({ context }) {
     seeded run-shape file, the seeded `.local/config/agent-model/*`
     selectors), and the paths snapshotted before the apply (`opencode.jsonc`,
     the roster artifact, every `{file:}`-referenced path). The composed
-    `AGENTS.md` is tracked only while `.vh-agent-harness/AGENTS.mission.md`
-    is itself a regular file: a symbolic link there is followed by the
-    composer, but the composed output is then outside the tracked set, so a
-    change confined to it can report `unchanged`. A tracked path
-    absent before the apply counts as changed. Per-run records (lineage, the
-    rendered-outputs manifest, the origin store, the proposals ledger) are
-    not tracked: their bytes change on every apply by design. So a clean
+    `AGENTS.md` is tracked whenever it would be written — whenever
+    `.vh-agent-harness/AGENTS.mission.md` resolves to a regular file, a
+    symbolic link to one included: the composer's own condition and the
+    destination preflight's, so a recomposition is always counted. A tracked
+    path absent before the apply counts as changed. Per-run records (lineage,
+    the rendered-outputs manifest, the origin store, the proposals ledger)
+    are not tracked: their bytes change on every apply by design. So a clean
     rerun reports `unchanged`, and a documentation-only change reports
     `updated` with `restart=no`. A stale source checkout is `refused` here
     (run `make update` there). `restart=required` means THIS run changed an
@@ -2835,14 +2854,14 @@ export default function transform({ context }) {
      `internal/renderstate/manifest.go`), which the seam apply — dry-run and
      live alike — reads for its orphan report before it writes (the
      destination preflight refuses a non-regular entry at the manifest path
-     before that read, so what remains is the window between the two). The restart
-    hint of `fleet preview` is likewise narrower than the apply's: it
-    covers only the writes the seam's dry-run REPORTS, and a selector the
-    update seeds AFTER the seam apply (a missing
-    `.local/config/agent-model/*` file the config references) is not among
-    them, so such a repository can show `restart=no` in the preview and
-    `restart=required` in the apply that follows — only apply decides by
-    bytes.
+     before that read, so what remains is the window between the two); and
+     the restart hint of `fleet preview` is narrower than the apply's: it
+     covers the writes the seam's dry-run reports and the agent-model
+     selectors the update would seed, and NOT the composed `AGENTS.md` or
+     the context documents the update writes after the seam apply, so a
+     repository whose only change is one of them can show `restart=no` in
+     the preview and `restart=required` in the apply that follows — only
+     apply decides by bytes.
 - **Cohort-link preflight (refusal + `--allow-broken-cohort`):** before any
   write, `install` and `update` scan the EFFECTIVE `.opencode/` JS tree the
   apply would leave behind (advancing files at staged bytes, preserved/diverged

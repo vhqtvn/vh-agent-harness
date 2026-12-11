@@ -354,42 +354,65 @@ func TestUpdatePostApplyPaths_ValidatesSelectorRefs(t *testing.T) {
 	}
 }
 
-// TestUpdatePostApplyPaths_AgentsMdCondition_IsLstatRegularOnly: AGENTS.md is
-// tracked only when the mission source is, by Lstat, a regular file — a
-// symbolic link (whatever it points at) and a named pipe are not.
-func TestUpdatePostApplyPaths_AgentsMdCondition_IsLstatRegularOnly(t *testing.T) {
+// TestUpdatePostApplyPaths_AgentsMdCondition_FollowsTheComposer: AGENTS.md is
+// tracked exactly when the composer would write it — when the mission source
+// resolves to a regular file, a symbolic link to one included. The listing
+// and the composer are judged by the ONE predicate
+// (agentsMdWillBeComposed) the destination preflight uses too. Before, this
+// listing judged by os.Lstat alone: a symbolic link at the mission source was
+// followed by the composer but put the recomposed AGENTS.md outside the
+// tracked set, so a change confined to it reported unchanged. A dangling
+// link, a named pipe and a directory resolve to nothing and track nothing.
+func TestUpdatePostApplyPaths_AgentsMdCondition_FollowsTheComposer(t *testing.T) {
 	f := newSelectorFixture(t)
 	mission := filepath.Join(f.root, runshape.DirName, "AGENTS.mission.md")
 	has := func() bool {
 		paths, _ := updatePostApplyPaths(f.root)
 		for _, p := range paths {
-			if p == "AGENTS.md" {
+			if p == composedAgentsRel {
 				return true
 			}
 		}
 		return false
 	}
+	agree := func(what string, want bool) {
+		t.Helper()
+		if got := has(); got != want {
+			t.Errorf("%s: tracked = %v, want %v", what, got, want)
+		}
+		if got := agentsMdWillBeComposed(f.root); got != want {
+			t.Errorf("%s: the composer's predicate = %v, want %v", what, got, want)
+		}
+	}
 	if err := os.WriteFile(mission, []byte("# Mission\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !has() {
-		t.Errorf("a regular mission source must track AGENTS.md")
-	}
+	agree("a regular mission source", true)
+
 	regular := mission + ".regular"
 	if err := os.Rename(mission, regular); err != nil {
 		t.Fatal(err)
 	}
 	symlinkOrSkip(t, regular, mission)
-	if has() {
-		t.Errorf("a symbolic link at the mission source must not track AGENTS.md (Lstat, regular-only)")
+	agree("a symbolic link to a regular mission source", true)
+
+	if err := os.Remove(mission); err != nil {
+		t.Fatal(err)
 	}
+	symlinkOrSkip(t, regular+".missing", mission)
+	agree("a dangling link at the mission source", false)
+
 	if err := os.Remove(mission); err != nil {
 		t.Fatal(err)
 	}
 	mkfifo(t, mission)
-	if has() {
-		t.Errorf("a named pipe at the mission source must not track AGENTS.md")
+	agree("a named pipe at the mission source", false)
+
+	if err := os.Remove(mission); err != nil {
+		t.Fatal(err)
 	}
+	fleetMkdir(t, mission)
+	agree("a directory at the mission source", false)
 }
 
 // TestUpdate_SelectorRefsNeverLeaveTheRepository is the end-to-end proof

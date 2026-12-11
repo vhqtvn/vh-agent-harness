@@ -462,6 +462,14 @@ func postApplyWrites(target string) ([]applyWrite, error) {
 // resolves the chain and opens nothing): the same two inspections the
 // composer's reader makes, so the preflight never refuses a path the
 // composer would not write, nor passes one it would.
+//
+// It is the ONE predicate three consumers share, and they must not diverge:
+// the destination preflight (which entry it refuses), the composer's write
+// (whether AGENTS.md is written), and the update path's accounting
+// (updatePostApplyPaths — whether the fleet tracks the composed file). A
+// tracking consumer judging by a stricter rule than the writer (Lstat-regular
+// only) put the recomposed AGENTS.md of a symlinked mission source outside
+// the tracked set, where a change confined to it read as unchanged.
 func agentsMdWillBeComposed(target string) bool {
 	live := filepath.Join(target, filepath.FromSlash(agentsMissionRel))
 	info, err := os.Lstat(live)

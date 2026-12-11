@@ -280,6 +280,15 @@ type repoUpdateOptions struct {
 // — and is populated on the error path too: a caller accounting for live bytes
 // (the fleet) must see what may have landed before a failure. Paths in it that
 // were not written simply compare equal against a pre-apply snapshot.
+//
+// On a dry-run nothing is written, and the second return value is another
+// thing there: the agent-model selectors the live run would seed and that are
+// absent (selectorsApplyWouldSeed) — the one write after the seam's managed
+// apply that a preview can account for without running its writer. The
+// composed AGENTS.md and the context documents are NOT predicted: their bytes
+// are derived only by the live run. The selectors are computed and returned,
+// never printed: `update --dry-run` ignores them and prints what it always
+// did.
 func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string, error) {
 	out := opts.Out
 	abs := opts.Target
@@ -323,6 +332,13 @@ func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string
 	// map of its own. It stays nil when the apply fails, and nothing is
 	// pruned on that path.
 	var applyCls *substrate.Classifier
+	// plannedConfig holds, on a dry-run whose plan rewrites opencode.jsonc,
+	// the bytes a live apply would put there — handed over by the seam while
+	// its staging dir still exists, so the selector account of the dry-run
+	// reads the config the update will leave behind. It stays nil on a live
+	// run (the bytes are then written) and when the plan leaves the file
+	// alone.
+	var plannedConfig []byte
 	report, stalePreserved, err := seamApply(SeamApplyOptions{
 		Target:              abs,
 		Answers:             answers,
@@ -331,6 +347,7 @@ func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string
 		RosterPreview:       &rosterPreview,
 		EffectiveClassifier: &applyCls,
 		CohortDiagOut:       opts.CohortDiagOut,
+		PlannedConfig:       &plannedConfig,
 	})
 	if err != nil {
 		// The report travels WITH the error: nil when nothing was written, the
@@ -350,7 +367,9 @@ func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string
 		if opts.PruneOrphans {
 			applyPruneOrphans(out, abs, applyCls, report, true)
 		}
-		return report, nil, nil
+		// The selectors are computed and returned, never printed: a caller
+		// that ignores them (runUpdate) sees exactly the output it always did.
+		return report, selectorsApplyWouldSeed(abs, plannedConfig), nil
 	}
 
 	// The seam's live writes have LANDED by now; whatever happens below is
@@ -437,15 +456,18 @@ func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string
 // opened (a plain read would block on it here, and follow a symbolic link,
 // before the documented refusal could run); a non-regular entry yields no
 // selector and the preflight refuses it with its own message. The AGENTS.md
-// condition is Lstat-based and regular-only for the same reason.
+// condition opens nothing either: it is agentsMdWillBeComposed, the ONE
+// predicate the composer's write and the destination preflight are judged by,
+// so the composed file is tracked exactly when it would be written — for a
+// regular mission source and for a symbolic link to one alike.
 func updatePostApplyPaths(target string) (paths []string, rejected []string) {
 	paths = make([]string, 0, len(contextDocKeys)+3)
 	for _, key := range contextDocKeys {
 		paths = append(paths, filepath.ToSlash(filepath.Join(runshape.DirName, contextDocsSubdir, key+".md")))
 	}
 	paths = append(paths, filepath.ToSlash(filepath.Join(runshape.DirName, runshape.FileName)))
-	if isRegularEntry(filepath.Join(target, runshape.DirName, "AGENTS.mission.md")) {
-		paths = append(paths, "AGENTS.md")
+	if agentsMdWillBeComposed(target) {
+		paths = append(paths, composedAgentsRel)
 	}
 	e := readLiveEntry(target, opencodeJSONCRel)
 	if e.state != liveEntryRegular {
@@ -478,6 +500,54 @@ func updatePostApplyPaths(target string) (paths []string, rejected []string) {
 func isRegularEntry(p string) bool {
 	info, err := os.Lstat(p)
 	return err == nil && info.Mode().IsRegular()
+}
+
+// selectorsApplyWouldSeed lists the agent-model selectors the update would
+// seed after the seam apply and that are absent now: the repository-relative
+// (slash) paths of the files seedAgentModelDefaults would create. It is the
+// dry-run's account of that one step: a preview may list a write it can know
+// completely without running its writer, and a seeded selector is exactly
+// that (an empty file, at a path the config's references fix).
+//
+// It mirrors the seeder's walk over the config the update will leave behind:
+// plannedConfig when the seam's plan rewrites opencode.jsonc (the staged
+// bytes, handed over by the dry-run), else the live file — read through the
+// inspect-first reader, a regular file and nothing else, so a non-regular
+// entry (a symbolic link included) yields nothing and is never opened. A
+// reference is listed exactly when the seeder would create its file: admitted
+// by the matcher and validated by fileRefRel (under the selector directory,
+// no absolute path, no ".." segment, its parent inside the repository), with
+// nothing at its path by os.Lstat — an entry of any kind there is never
+// overwritten. A refused reference is skipped before anything is read for it.
+//
+// Nothing is written and nothing is printed.
+func selectorsApplyWouldSeed(target string, plannedConfig []byte) []string {
+	config := plannedConfig
+	if config == nil {
+		e := readLiveEntry(target, opencodeJSONCRel)
+		if e.state != liveEntryRegular {
+			return nil // absent or not a regular file: the seeder finds no reference
+		}
+		config = e.bytes
+	}
+	seen := map[string]bool{}
+	var paths []string
+	for _, m := range agentModelRefRe.FindAllSubmatch(config, -1) {
+		raw := string(m[1])
+		if seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		rel, refusal, isRef := fileRefRel(target, raw, agentModelDirRel)
+		if !isRef || refusal != "" || rel == "" {
+			continue // the literal <name> example, or a refused reference: never created, never read
+		}
+		if _, err := os.Lstat(filepath.Join(target, filepath.FromSlash(rel))); err == nil {
+			continue // something is already there — never overwritten, never followed
+		}
+		paths = append(paths, rel) // seeded EMPTY
+	}
+	return fleetSortedUnique(paths)
 }
 
 // updateTouchedSkills reports whether the apply actually wrote a file under

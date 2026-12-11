@@ -286,6 +286,15 @@ type SeamApplyOptions struct {
 	// classify a would-refuse preview (the fleet) passes a buffer instead.
 	// It carries that diagnostic only — no other seam output is routed here.
 	CohortDiagOut io.Writer
+	// PlannedConfig is an optional out-sink for a dry-run: when non-nil and
+	// the plan writes opencode.jsonc, the dry-run stores the bytes a live
+	// apply would put there (the staged copy, read while the staging dir
+	// still exists). It is left untouched on a live apply (the bytes are then
+	// on disk) and when the plan leaves the file alone. A caller that must
+	// judge what a step AFTER the managed writes reads from the config (the
+	// agent-model selectors the update seeds from its {file:} references)
+	// then knows which references the update will leave behind.
+	PlannedConfig *[]byte
 }
 
 // seamApplyFaultHook is a TEST seam for the failure-after-live-writes path:
@@ -611,6 +620,20 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// run-shape seed, and the AGENTS.md compose all WRITE to the live tree. The
 	// returned report is a pure preview (the stale-preserve set is part of it).
 	if opts.DryRun {
+		// While the staging dir is still alive: when the plan writes the
+		// config, the staged bytes are what the live apply would put there
+		// (writeArmedManaged copies them for exactly these two actions; the
+		// config is never armed-merged).
+		if opts.PlannedConfig != nil {
+			for _, o := range report.Outcomes {
+				if o.Path == opencodeJSONCRel && (o.Action == substrate.ActionManagedOverwrite || o.Action == substrate.ActionProjectSeeded) {
+					if data, rerr := os.ReadFile(filepath.Join(ps.staging, o.Path)); rerr == nil {
+						*opts.PlannedConfig = data
+					}
+					break
+				}
+			}
+		}
 		return report, stalePreserved, nil
 	}
 

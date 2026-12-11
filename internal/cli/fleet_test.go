@@ -29,6 +29,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/vhqtvn/vh-agent-harness/internal/eslink"
 	"github.com/vhqtvn/vh-agent-harness/internal/lineage"
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
@@ -2454,5 +2455,576 @@ func TestFleet_Apply_SelectorOnlyChange_IsUpdated(t *testing.T) {
 	}
 	if line = fleetRepoLine(out, root); !strings.Contains(line, "status=unchanged") || !strings.Contains(line, "restart=no") {
 		t.Errorf("a clean rerun must report unchanged / restart=no: %q", line)
+	}
+}
+
+// --- preview accounts for the selector seeds (bundle 1, F08) ---------------------
+
+// fleetDryRun runs the update path's dry-run on root and returns what it says
+// about the LIVE run: the seam plan's own writes (the report's) and the
+// agent-model selectors the seeder would create (executeRepoUpdate's second
+// value on a dry-run). Nothing else is predicted — the composed AGENTS.md and
+// the context documents are not — and a dry-run writes nothing.
+func fleetDryRun(t *testing.T, root string) (plan, wouldSeed []string) {
+	t.Helper()
+	var buf, diag bytes.Buffer
+	report, wouldSeed, err := executeRepoUpdate(repoUpdateOptions{Target: root, Out: &buf, DryRun: true, CohortDiagOut: &diag})
+	if err != nil {
+		t.Fatalf("dry-run update: %v\n%s%s", err, buf.String(), diag.String())
+	}
+	return fleetWrittenPaths(report), wouldSeed
+}
+
+// fleetSamePaths compares two path lists by content and order (nil and empty
+// are the same list).
+func fleetSamePaths(a, b []string) bool {
+	return strings.Join(a, "\n") == strings.Join(b, "\n")
+}
+
+// fleetTokens returns the status= and restart= values of a REPO line ("" when
+// the line carries the field not at all).
+func fleetTokens(repoLine string) (status, restart string) {
+	for _, field := range strings.Fields(repoLine) {
+		if v, ok := strings.CutPrefix(field, "status="); ok {
+			status = v
+		} else if v, ok := strings.CutPrefix(field, "restart="); ok {
+			restart = v
+		}
+	}
+	return status, restart
+}
+
+// TestFleet_Preview_MissingSelector_AgreesWithApply (F08) is the regression:
+// an up-to-date repository with ONE referenced selector missing. The seam's
+// dry-run plan sees nothing of it (the selector is seeded AFTER the seam
+// apply), so the preview used to say restart=no and the apply then reported
+// updated with restart=required. Now the update path's dry-run returns the
+// selector the seeder will create, the preview decides on it, and the two
+// agree on this write: would-change / updated, and a restart in both (the
+// preview's token is `likely`, the apply's `required` — the documented
+// machine contract of each verb). The preview still writes nothing.
+func TestFleet_Preview_MissingSelector_AgreesWithApply(t *testing.T) {
+	xdg := fleetIsolate(t)
+	root := fleetHealthyRepo(t, xdg)
+	fleetWriteAllowlist(t, xdg, fleetAllowlistJSON(fleetEntry(root)))
+	if out, err := executeCapture(t, []string{"fleet", "apply"}); err != nil {
+		t.Fatalf("baseline apply: %v\n%s", err, out)
+	}
+	const selectorRel = agentModelDirRel + "/build"
+	selector := filepath.Join(root, filepath.FromSlash(selectorRel))
+	if !isRegularEntry(selector) {
+		t.Fatalf("the fixture must carry the seeded selector %s", selectorRel)
+	}
+	if err := os.Remove(selector); err != nil {
+		t.Fatal(err)
+	}
+
+	// The dry-run names exactly the re-seeded selector, on top of a seam plan
+	// that carries no restart-relevant write.
+	plan, wouldSeed := fleetDryRun(t, root)
+	if !fleetSamePaths(wouldSeed, []string{selectorRel}) {
+		t.Errorf("the dry-run must name exactly the re-seeded selector; got %q", wouldSeed)
+	}
+	if containsString(plan, selectorRel) {
+		t.Errorf("the selector is seeded after the seam apply, not by the seam plan; plan %q", plan)
+	}
+
+	before := fleetTreeDigest(t, root)
+	out, err := executeCapture(t, []string{"fleet", "preview"})
+	if err != nil {
+		t.Fatalf("preview: %v\n%s", err, out)
+	}
+	if line := fleetRepoLine(out, root); !strings.Contains(line, "status=would-change") || !strings.Contains(line, "restart=likely") {
+		t.Errorf("preview must announce the change and the restart it requires: %q", line)
+	}
+	if !strings.Contains(out, "fleet preview summary: total=1 would-change=1 unchanged=0 skipped=0 refused=0 failed=0 incomplete=0\n") {
+		t.Errorf("summary line:\n%s", out)
+	}
+	if strings.Contains(out, fleetRestartGuidance) {
+		t.Errorf("restart guidance belongs to apply only:\n%s", out)
+	}
+	if got := fleetTreeDigest(t, root); got != before {
+		t.Errorf("preview must write nothing (the selector stays absent)")
+	}
+
+	out, err = executeCapture(t, []string{"fleet", "apply"})
+	if err != nil {
+		t.Fatalf("apply: %v\n%s", err, out)
+	}
+	if line := fleetRepoLine(out, root); !strings.Contains(line, "status=updated") || !strings.Contains(line, "restart=required") {
+		t.Errorf("apply must report updated with the restart the preview announced: %q", line)
+	}
+	if guidance := fleetGuidanceLine(out, root); !strings.Contains(guidance, selectorRel) {
+		t.Errorf("the restart guidance must name the re-seeded selector: %q", guidance)
+	}
+	if !strings.Contains(out, "fleet apply summary: total=1 updated=1 unchanged=0 skipped=0 refused=0 failed=0 incomplete=0\n") {
+		t.Errorf("summary line:\n%s", out)
+	}
+	if !isRegularEntry(selector) {
+		t.Errorf("the apply must re-seed the selector")
+	}
+	// Steady again: nothing is left to seed.
+	if _, left := fleetDryRun(t, root); len(left) != 0 {
+		t.Errorf("after the apply the dry-run must name no selector; got %q", left)
+	}
+}
+
+// TestFleet_PreviewAndApply_AgreeOnSelectorSeeds (F08): the selector seed of
+// the table, beside two rows that name no selector — a managed-only change
+// and a steady repository. For each scenario, on a repository that was up to
+// date:
+//
+//   - the dry-run names exactly the selectors the live run will seed;
+//   - the preview reports the expected status and restart and leaves the
+//     tree byte-identical;
+//   - the apply reports the expected status and restart;
+//   - the two agree on what the preview covers: a restart is announced by
+//     the preview (likely) exactly when the apply requires one, an updated
+//     apply was announced as would-change, and an unchanged preview is
+//     followed by an unchanged apply;
+//   - every selector the apply REALLY seeded was named by the dry-run, and
+//     every named selector was really seeded.
+//
+// The agreement holds for these rows only. The preview does NOT predict the
+// composed AGENTS.md or the context documents (see README.agent.md, `fleet
+// preview`): a repository whose only change is one of them is not a row.
+//
+// One status asymmetry is standing and documented, not new: the plan counts
+// the armed merge of the profile as a write even when its bytes equal the
+// live file, so a steady repository previews as would-change and applies as
+// unchanged.
+func TestFleet_PreviewAndApply_AgreeOnSelectorSeeds(t *testing.T) {
+	selectorRel := agentModelDirRel + "/build"
+
+	removeSelector := func(t *testing.T, root string) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(root, filepath.FromSlash(selectorRel))); err != nil {
+			t.Fatalf("remove the selector: %v", err)
+		}
+	}
+
+	rows := []struct {
+		name string
+		// change is the scenario, applied to a repository that is up to date.
+		change    func(t *testing.T, xdg, root string)
+		wouldSeed []string // the selectors the dry-run must name
+		preview   string   // preview's status / restart
+		previewR  string
+		apply     string // apply's status / restart
+		applyR    string
+	}{
+		{
+			name: "selector only", change: func(t *testing.T, _, root string) { removeSelector(t, root) },
+			wouldSeed: []string{selectorRel},
+			preview:   fleetStatusWouldChange, previewR: fleetRestartLikely,
+			apply: fleetStatusUpdated, applyR: fleetRestartRequired,
+		},
+		{
+			name: "managed only", change: func(t *testing.T, xdg, _ string) {
+				writeUserRoster(t, xdg, fleetUserDeclB) // opencode.jsonc and the roster artifact, both by the seam plan
+			},
+			wouldSeed: nil,
+			preview:   fleetStatusWouldChange, previewR: fleetRestartLikely,
+			apply: fleetStatusUpdated, applyR: fleetRestartRequired,
+		},
+		{
+			name: "steady", change: func(*testing.T, string, string) {},
+			wouldSeed: nil,
+			preview:   fleetStatusWouldChange, previewR: fleetRestartNo, // the standing armed merge of the profile
+			apply: fleetStatusUnchanged, applyR: fleetRestartNo,
+		},
+	}
+
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			xdg := fleetIsolate(t)
+			writeUserRoster(t, xdg, fleetUserDeclA)
+			root := fleetHealthyRepo(t, xdg)
+			fleetWriteAllowlist(t, xdg, fleetAllowlistJSON(fleetEntry(root)))
+			// Up to date: the first apply of a fresh fixture always lands one
+			// overwrite (the install leaves a file the update path renders
+			// differently); the one behind it must change nothing.
+			for i := 0; i < 2; i++ {
+				out, err := executeCapture(t, []string{"fleet", "apply"})
+				if err != nil {
+					t.Fatalf("baseline apply %d: %v\n%s", i+1, err, out)
+				}
+				if i == 1 {
+					if line := fleetRepoLine(out, root); !strings.Contains(line, "status=unchanged") {
+						t.Fatalf("fixture guard: the second baseline apply must leave the repository up to date: %q", line)
+					}
+				}
+			}
+			row.change(t, xdg, root)
+
+			// The dry-run, straight from the update path.
+			plan, wouldSeed := fleetDryRun(t, root)
+			if !fleetSamePaths(wouldSeed, row.wouldSeed) {
+				t.Errorf("the dry-run names %q, want %q", wouldSeed, row.wouldSeed)
+			}
+			// Every selector path the live run may touch: the named ones and
+			// those of the post-apply tracking set, digested before the preview.
+			listed, _ := updatePostApplyPaths(root)
+			beforeBytes := map[string]string{}
+			for _, rel := range fleetUnion(listed, wouldSeed) {
+				if strings.HasPrefix(rel, agentModelDirRel+"/") {
+					beforeBytes[rel] = fleetDigestEntry(root, rel)
+				}
+			}
+
+			// The preview: tokens, and nothing written.
+			var out string
+			var err error
+			before := fleetTreeDigest(t, root)
+			out, err = executeCapture(t, []string{"fleet", "preview"})
+			if err != nil {
+				t.Fatalf("preview: %v\n%s", err, out)
+			}
+			pLine := fleetRepoLine(out, root)
+			if pLine == "" {
+				t.Fatalf("preview must report the repository:\n%s", out)
+			}
+			pStatus, pRestart := fleetTokens(pLine)
+			if pStatus != row.preview || pRestart != row.previewR {
+				t.Errorf("preview: status=%s restart=%s, want status=%s restart=%s", pStatus, pRestart, row.preview, row.previewR)
+			}
+			if got := fleetTreeDigest(t, root); got != before {
+				t.Errorf("preview must leave the tree byte-identical")
+			}
+			if strings.Contains(out, fleetRestartGuidance) {
+				t.Errorf("restart guidance belongs to apply only:\n%s", out)
+			}
+
+			// The apply.
+			out, err = executeCapture(t, []string{"fleet", "apply"})
+			if err != nil {
+				t.Fatalf("apply: %v\n%s", err, out)
+			}
+			aLine := fleetRepoLine(out, root)
+			if aLine == "" {
+				t.Fatalf("apply must report the repository:\n%s", out)
+			}
+			aStatus, aRestart := fleetTokens(aLine)
+			if aStatus != row.apply || aRestart != row.applyR {
+				t.Errorf("apply: status=%s restart=%s, want status=%s restart=%s", aStatus, aRestart, row.apply, row.applyR)
+			}
+
+			// The agreement.
+			if (row.previewR == fleetRestartLikely) != (row.applyR == fleetRestartRequired) || (row.previewR == fleetRestartNo) != (row.applyR == fleetRestartNo) {
+				t.Errorf("fixture guard: the scenario's own expectations disagree on the restart (preview %s, apply %s)", row.previewR, row.applyR)
+			}
+			if aStatus == fleetStatusUpdated && pStatus != fleetStatusWouldChange {
+				t.Errorf("an updated apply must be announced by a would-change preview; preview status=%s", pStatus)
+			}
+			if pStatus == fleetStatusUnchanged && aStatus != fleetStatusUnchanged {
+				t.Errorf("an unchanged preview must be followed by an unchanged apply; apply status=%s", aStatus)
+			}
+
+			// The dry-run against what the apply REALLY seeded.
+			for rel, beforeDigest := range beforeBytes {
+				changed := fleetDigestEntry(root, rel) != beforeDigest
+				switch {
+				case containsString(wouldSeed, rel) && !changed:
+					t.Errorf("the preview promised %s, but the apply did not seed it", rel)
+				case changed && !containsString(wouldSeed, rel) && !containsString(plan, rel):
+					t.Errorf("the apply changed %s, which the preview did not account for (named %q, plan %q)", rel, wouldSeed, plan)
+				}
+			}
+			// Steady again: nothing is left to seed, whatever now exists.
+			if _, left := fleetDryRun(t, root); len(left) != 0 {
+				t.Errorf("after the apply the dry-run must name no selector; got %q", left)
+			}
+		})
+	}
+}
+
+// TestFleet_Apply_SymlinkedMissionSource_TracksComposedAgentsMd (F09): the
+// mission source is a symbolic link to a regular file kept elsewhere in the
+// repository (a dotfiles layout). The composer follows the link and writes
+// AGENTS.md; the fleet's tracked set used to demand a regular file by Lstat
+// and left the composed file outside it, so a change confined to AGENTS.md
+// reported unchanged. Now the tracking condition IS the composer's write
+// predicate (agentsMdWillBeComposed): AGENTS.md is listed as a post-apply
+// path, and the apply reports updated. (`fleet preview` does not predict the
+// composition — see README.agent.md — so the preview is not under test here.)
+func TestFleet_Apply_SymlinkedMissionSource_TracksComposedAgentsMd(t *testing.T) {
+	xdg := fleetIsolate(t)
+	root := fleetHealthyRepo(t, xdg)
+	fleetWriteAllowlist(t, xdg, fleetAllowlistJSON(fleetEntry(root)))
+	if out, err := executeCapture(t, []string{"fleet", "apply"}); err != nil {
+		t.Fatalf("baseline apply: %v\n%s", err, out)
+	}
+	// The composer needs both sources; neither ships in a default install.
+	// The mission source is a symbolic link to a regular file kept elsewhere
+	// in the repository (a dotfiles layout), spelled relative to the link.
+	real := filepath.Join(root, "docs", "AGENTS.mission.md")
+	mustWrite(t, filepath.Join(root, filepath.FromSlash(agentsCoreRel)), "# Core Rules\n")
+	mustWrite(t, real, "# Mission\n\nFirst revision.\n")
+	mission := filepath.Join(root, filepath.FromSlash(agentsMissionRel))
+	symlinkOrSkip(t, filepath.Join("..", "docs", "AGENTS.mission.md"), mission)
+
+	// AGENTS.md is tracked as soon as the mission source resolves to a
+	// regular file through the link.
+	listed, _ := updatePostApplyPaths(root)
+	if !containsString(listed, composedAgentsRel) {
+		t.Errorf("a symlinked mission source must put the composed AGENTS.md into the tracked set; got %q", listed)
+	}
+
+	// The first apply composes AGENTS.md through the link.
+	out, err := executeCapture(t, []string{"fleet", "apply"})
+	if err != nil {
+		t.Fatalf("apply with a symlinked mission source: %v\n%s", err, out)
+	}
+	agentsMd := filepath.Join(root, composedAgentsRel)
+	if line := fleetRepoLine(out, root); !strings.Contains(line, "status=updated") || !strings.Contains(line, "restart=no") {
+		t.Errorf("a first composition is updated without a restart: %q", line)
+	}
+	first := fleetSha256(t, agentsMd)
+	if body := string(mustRead(t, agentsMd)); !strings.Contains(body, "First revision.") {
+		t.Errorf("AGENTS.md must be composed from the mission source the link points at")
+	}
+
+	// The edit, through the real file: AGENTS.md is the ONLY change.
+	mustWrite(t, real, "# Mission\n\nSecond revision.\n")
+
+	out, err = executeCapture(t, []string{"fleet", "apply"})
+	if err != nil {
+		t.Fatalf("apply after the mission edit: %v\n%s", err, out)
+	}
+	if line := fleetRepoLine(out, root); !strings.Contains(line, "status=updated") || !strings.Contains(line, "restart=no") {
+		t.Errorf("a change confined to the recomposed AGENTS.md must report updated (it used to report unchanged): %q", line)
+	}
+	if !strings.Contains(out, "fleet apply summary: total=1 updated=1 unchanged=0 skipped=0 refused=0 failed=0 incomplete=0\n") {
+		t.Errorf("summary line:\n%s", out)
+	}
+	if got := fleetSha256(t, agentsMd); got == first || !strings.Contains(string(mustRead(t, agentsMd)), "Second revision.") {
+		t.Errorf("AGENTS.md must be recomposed from the edited mission source")
+	}
+	if strings.Contains(out, fleetRestartGuidance) {
+		t.Errorf("no OpenCode input changed, so no restart is required:\n%s", out)
+	}
+}
+
+// --- the incomplete outcome (bundle 1, F06) --------------------------------------
+
+// TestFleet_Apply_IncompleteGeneration_IsReportedThroughTheRootCommand (F06):
+// a live apply whose report says the generation did NOT fully apply — one
+// managed write failed after the others landed — is status=incomplete: never
+// updated or unchanged, and not failed either (the seam returned its report
+// with a nil error). Lineage was not advanced, so the prior lineage is the
+// standing authority. The restart is decided by the bytes that REALLY
+// changed, exactly as for an updated repository: required when the writes
+// that landed are OpenCode inputs, no when nothing but the failing write was
+// planned. The run keeps going under --keep-going (also the default), stops
+// under --fail-fast, and exits non-zero.
+//
+// The fault: a DIRECTORY at the standing armed merge's path — the profile,
+// which every apply plans to write and no restart depends on — planted by
+// the apply's test seam after the destination preflight (which would refuse
+// such an entry standing there, with zero writes). No permission bits are
+// involved, so the regression runs for any uid, as root too.
+func TestFleet_Apply_IncompleteGeneration_IsReportedThroughTheRootCommand(t *testing.T) {
+	const reason = "one or more live writes failed; lineage was NOT advanced (the prior lineage is the standing authority). Fix the failing write and re-run"
+	const faultRel = harnessProfileName
+	const summaryIncomplete = " incomplete=1\n"
+
+	// twoUpToDate returns two healthy repositories, a first and e second on
+	// the allowlist, both brought up to date under the user-level
+	// declaration A.
+	twoUpToDate := func(t *testing.T) (xdg, a, e string) {
+		t.Helper()
+		xdg = fleetIsolate(t)
+		writeUserRoster(t, xdg, fleetUserDeclA)
+		a, e = fleetHealthyRepo(t, xdg), fleetHealthyRepo(t, xdg)
+		fleetWriteAllowlist(t, xdg, fleetAllowlistJSON(fleetEntry(a), fleetEntry(e)))
+		if out, err := executeCapture(t, []string{"fleet", "apply"}); err != nil {
+			t.Fatalf("baseline apply: %v\n%s", err, out)
+		}
+		return xdg, a, e
+	}
+
+	t.Run("real writes landed: the restart they require, and the run keeps going", func(t *testing.T) {
+		xdg, a, e := twoUpToDate(t)
+		lineageBefore := fleetSha256(t, lineage.FilePath(a))
+		writeUserRoster(t, xdg, fleetUserDeclB) // the operator's edit: both repositories are behind
+		hookBefore := seamApplyFaultHook
+		restore := armPersistenceFault(t, a, filepath.Join(a, filepath.FromSlash(faultRel)))
+
+		// The seam's own warning goes to the process stderr (it bypasses the
+		// command's writers), so the run is made under captureStderr.
+		var out, stderr string
+		var err error
+		stderr = captureStderr(t, func() { out, err = executeCapture(t, []string{"fleet", "apply", "--keep-going"}) })
+		fleetAssertSilentNonZero(t, err, out)
+
+		aLine := fleetRepoLine(out, a)
+		if aLine == "" {
+			t.Fatalf("the incomplete repository must be reported:\n%s", out)
+		}
+		if status, restart := fleetTokens(aLine); status != fleetStatusIncomplete || restart != fleetRestartRequired {
+			t.Errorf("status=%s restart=%s, want status=%s restart=%s", status, restart, fleetStatusIncomplete, fleetRestartRequired)
+		}
+		if !strings.Contains(out, "  reason: "+reason+"\n") {
+			t.Errorf("the reason must state the standing authority and the remedy:\n%s", out)
+		}
+		// The seam's own warning goes to the process stderr (it bypasses the
+		// command's writers), so it is captured there.
+		for _, want := range []string{"seam: warning: generation did not fully apply", "1 live write(s) failed (" + faultRel + ")"} {
+			if !strings.Contains(stderr, want) {
+				t.Errorf("the seam's own warning must be printed, naming the failed write %q:\n%s", want, stderr)
+			}
+		}
+		// The restart is the one the REAL byte changes require: opencode.jsonc
+		// and the roster artifact were overwritten for real. The failed
+		// profile write is neither a trigger nor a real change.
+		guidance := fleetGuidanceLine(out, a)
+		for _, want := range []string{fleetOpencodeConfig, resolver.RosterArtifactRelPath} {
+			if !strings.Contains(guidance, want) {
+				t.Errorf("the restart guidance must name the writes that landed (%s): %q", want, guidance)
+			}
+		}
+		if strings.Contains(guidance, faultRel) {
+			t.Errorf("the failed write is not a restart trigger: %q", guidance)
+		}
+		if got := string(mustBlock(t, readAgentBlocks(t, a), "commit-reviewer-a").Model); got != `"user/model-b"` {
+			t.Errorf("the writes that landed are real; model = %s", got)
+		}
+		if got := fleetSha256(t, lineage.FilePath(a)); got != lineageBefore {
+			t.Errorf("lineage must NOT advance on an incomplete generation (the prior lineage is the standing authority)")
+		}
+		// --keep-going: the next repository still ran, and is updated.
+		eLine := fleetRepoLine(out, e)
+		if status, restart := fleetTokens(eLine); status != fleetStatusUpdated || restart != fleetRestartRequired {
+			t.Errorf("--keep-going must carry on to the next repository: status=%s restart=%s", status, restart)
+		}
+		if fleetGuidanceLine(out, e) == "" {
+			t.Errorf("the next repository's restart must be guided:\n%s", out)
+		}
+		if !strings.Contains(out, "fleet apply summary: total=2 updated=1 unchanged=0 skipped=0 refused=0 failed=0"+summaryIncomplete) {
+			t.Errorf("summary line:\n%s", out)
+		}
+		// The remedy works: fix the failing write (disarm the fault, put the
+		// profile back) and re-run — the generation completes: no incomplete
+		// line, the repository is unchanged (the edit had landed), exit 0.
+		restore()
+		seamApplyFaultHook = hookBefore
+		stderr = captureStderr(t, func() { out, err = executeCapture(t, []string{"fleet", "apply"}) })
+		if err != nil {
+			t.Fatalf("rerun after the fix: %v\n%s", err, out)
+		}
+		for _, forbidden := range []string{"status=incomplete", "incomplete=1"} {
+			if strings.Contains(out, forbidden) {
+				t.Errorf("the rerun must complete the generation; output carries %q:\n%s", forbidden, out)
+			}
+		}
+		if strings.Contains(stderr, "did not fully apply") {
+			t.Errorf("the rerun must complete the generation; stderr:\n%s", stderr)
+		}
+		if status, restart := fleetTokens(fleetRepoLine(out, a)); status != fleetStatusUnchanged || restart != fleetRestartNo {
+			t.Errorf("the rerun must report the repository unchanged / restart=no: status=%s restart=%s", status, restart)
+		}
+	})
+
+	t.Run("nothing else changed: incomplete with restart=no", func(t *testing.T) {
+		_, a, e := twoUpToDate(t)
+		lineageBefore := fleetSha256(t, lineage.FilePath(a))
+		cfgBefore := fleetSha256(t, filepath.Join(a, fleetOpencodeConfig))
+		armPersistenceFault(t, a, filepath.Join(a, filepath.FromSlash(faultRel)))
+
+		out, err := executeCapture(t, []string{"fleet", "apply"})
+		fleetAssertSilentNonZero(t, err, out)
+
+		aLine := fleetRepoLine(out, a)
+		if status, restart := fleetTokens(aLine); status != fleetStatusIncomplete || restart != fleetRestartNo {
+			t.Errorf("status=%s restart=%s, want status=%s restart=%s (no OpenCode input changed)", status, restart, fleetStatusIncomplete, fleetRestartNo)
+		}
+		if !strings.Contains(out, "  reason: "+reason+"\n") {
+			t.Errorf("the reason must state the standing authority and the remedy:\n%s", out)
+		}
+		if strings.Contains(out, fleetRestartGuidance) {
+			t.Errorf("no byte an OpenCode session reads changed, so no restart is required:\n%s", out)
+		}
+		if got := fleetSha256(t, lineage.FilePath(a)); got != lineageBefore {
+			t.Errorf("lineage must NOT advance on an incomplete generation")
+		}
+		if got := fleetSha256(t, filepath.Join(a, fleetOpencodeConfig)); got != cfgBefore {
+			t.Errorf("a steady repository's opencode.jsonc must not change")
+		}
+		if status, _ := fleetTokens(fleetRepoLine(out, e)); status != fleetStatusUnchanged {
+			t.Errorf("the next repository still ran (keep-going is the default): status=%s", status)
+		}
+		if !strings.Contains(out, "fleet apply summary: total=2 updated=0 unchanged=1 skipped=0 refused=0 failed=0"+summaryIncomplete) {
+			t.Errorf("summary line:\n%s", out)
+		}
+	})
+
+	t.Run("--fail-fast stops at the incomplete repository", func(t *testing.T) {
+		xdg, a, e := twoUpToDate(t)
+		writeUserRoster(t, xdg, fleetUserDeclB) // e would be updated, were it processed
+		eBefore := fleetTreeDigest(t, e)
+		armPersistenceFault(t, a, filepath.Join(a, filepath.FromSlash(faultRel)))
+
+		out, err := executeCapture(t, []string{"fleet", "apply", "--fail-fast"})
+		fleetAssertSilentNonZero(t, err, out)
+		if status, _ := fleetTokens(fleetRepoLine(out, a)); status != fleetStatusIncomplete {
+			t.Errorf("status=%s, want status=%s", status, fleetStatusIncomplete)
+		}
+		if !strings.Contains(out, "fleet apply: stopped at the first refused, failed, or incomplete repository (--fail-fast); 1 of 2 selected repos not processed.\n") {
+			t.Errorf("--fail-fast must stop at the incomplete repository:\n%s", out)
+		}
+		if fleetRepoLine(out, e) != "" || fleetGuidanceLine(out, e) != "" {
+			t.Errorf("the repository after the incomplete one must not be processed:\n%s", out)
+		}
+		if got := fleetTreeDigest(t, e); got != eBefore {
+			t.Errorf("--fail-fast must leave the unprocessed repository byte-identical")
+		}
+		if !strings.Contains(out, "fleet apply summary: total=2 updated=0 unchanged=0 skipped=0 refused=0 failed=0"+summaryIncomplete) {
+			t.Errorf("summary line:\n%s", out)
+		}
+	})
+}
+
+// --- the cohort headline coupling (bundle 1, F10) --------------------------------
+
+// TestFleet_WouldRefuseMark_IsTheCohortWritersHeadline (F10): the fleet's
+// preview classifier recognizes the diagnostic the cohort writer REALLY
+// prints for a would-refuse — built by formatCohortDiagnostic itself, so the
+// test does not restate the wording — and nothing else: the live refusal and
+// the --allow-broken-cohort framing carry the same evidence without being a
+// would-refuse preview, and an unrelated diagnostic is not one either. The
+// mark used to be a second copy of the literal string-matched against the
+// writer's; it is now the writer's own constant.
+func TestFleet_WouldRefuseMark_IsTheCohortWritersHeadline(t *testing.T) {
+	c := &cohortCheck{Refuse: []eslink.BrokenEdge{{
+		Importer:  ".opencode/plugins/consumer.js",
+		Specifier: "./provider.js",
+		Provider:  ".opencode/plugins/provider.js",
+		Symbol:    "run",
+		Reason:    "the required export is absent from the provider's closed surface",
+	}}}
+	const subject, claim = " for the target", "nothing was written"
+
+	diag := formatCohortDiagnostic(c, cohortModeWouldRefuse, subject, claim)
+	if !strings.Contains(diag, fleetWouldRefuseMark) {
+		t.Fatalf("the cohort writer's would-refuse diagnostic must carry its own headline %q:\n%s", fleetWouldRefuseMark, diag)
+	}
+	if got := fleetWouldRefuse(diag); got == "" || !strings.Contains(got, fleetWouldRefuseMark) {
+		t.Errorf("the fleet must classify the cohort writer's would-refuse diagnostic as a refusal; got %q", got)
+	}
+	for _, row := range []struct {
+		name string
+		mode cohortDiagMode
+	}{
+		{"the live refusal", cohortModeRefuse},
+		{"the --allow-broken-cohort framing", cohortModeOverride},
+	} {
+		if got := fleetWouldRefuse(formatCohortDiagnostic(c, row.mode, subject, claim)); got != "" {
+			t.Errorf("%s is not a would-refuse preview, yet it was classified as one: %q", row.name, got)
+		}
+	}
+	for _, diag := range []string{"", "vh-agent-harness: cohort-link preflight: no broken link\n"} {
+		if got := fleetWouldRefuse(diag); got != "" {
+			t.Errorf("a diagnostic without a would-refuse must not be classified; got %q", got)
+		}
 	}
 }

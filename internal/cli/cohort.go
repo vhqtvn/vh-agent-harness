@@ -414,6 +414,16 @@ const (
 	cohortModeOverride
 )
 
+// cohortWouldRefuseHeadline is the leading text of the headline the dry-run
+// diagnostic prints when the LIVE run would be refused (cohortModeWouldRefuse).
+// Two readers share it, which is why it is a constant and not a literal at
+// each site: the cohort writer composes its headline from it, and the fleet's
+// preview classifier (fleetWouldRefuse) looks for it in the captured
+// diagnostic to report a would-refuse repository as refused. A change of
+// wording here is a compile-time change there — not a classifier that quietly
+// stops matching and files would-refuse repositories under failed.
+const cohortWouldRefuseHeadline = "WOULD REFUSE on a live run"
+
 // formatCohortDiagnostic renders the full 6-element refusal contract (or its
 // would-refuse / override framings — identical evidence, different
 // disposition headline). preservationClaim carries the SITE- and
@@ -429,7 +439,7 @@ func formatCohortDiagnostic(c *cohortCheck, mode cohortDiagMode, subject, preser
 	case cohortModeRefuse:
 		headline = fmt.Sprintf("REFUSING%s: %d proven broken link(s) touch platform-managed files — zero files were written by the refused operation", subject, len(c.Refuse))
 	case cohortModeWouldRefuse:
-		headline = fmt.Sprintf("WOULD REFUSE on a live run%s: %d proven broken link(s) touch platform-managed files (dry-run preview; nothing written)", subject, len(c.Refuse))
+		headline = cohortWouldRefuseHeadline + fmt.Sprintf("%s: %d proven broken link(s) touch platform-managed files (dry-run preview; nothing written)", subject, len(c.Refuse))
 	case cohortModeOverride:
 		headline = fmt.Sprintf("proceeding with --allow-broken-cohort%s: %d proven broken link(s) touch platform-managed files — ALL diagnostics printed as WARN (one-shot, not persisted)", subject, len(c.Refuse))
 	}

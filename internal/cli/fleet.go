@@ -224,6 +224,14 @@ Per repository:
     reason: <error or refusal, with its remedy>
     rejected: <a {file:} reference of opencode.jsonc that would leave the repository (its rule) — not read, not created>
 
+The change status and the restart hint cover two things: the writes the
+seam's dry-run reports, and the agent-model selectors apply would seed (a
+missing .local/config/agent-model file that opencode.jsonc references). The
+composed AGENTS.md and the context documents are NOT predicted — apply
+computes restart from the bytes that really changed, so a repository whose
+only change is a recomposition or a context document can preview
+restart=no and apply with restart=required.
+
 A repository whose live update would be refused by the cohort-link preflight
 is reported as refused here too (the fleet has no --allow-broken-cohort).
 Exits non-zero when any selected enabled repository is refused or failed.`,
@@ -982,6 +990,20 @@ func fleetListRepo(e *fleetAllowlistEntry) *fleetRepoResult {
 // verb is fleetVerbPreview or fleetVerbApply; errOut receives the update
 // path's non-refusing diagnostics (what it would otherwise write to stderr).
 //
+// The preview's would-change and restart=likely are computed over two things
+// and nothing else: the paths the seam's dry-run plan says the apply writes,
+// and the agent-model selectors the update would seed (what its dry-run
+// returns). The writes the update makes after the seam apply from bytes only
+// the live run derives — the composed AGENTS.md, the context documents — are
+// not predicted. So the preview's restart hint covers what it covers and is
+// no promise about the apply: the apply decides on the bytes that really
+// changed, and a repository whose only change is a recomposition or a
+// context document previews restart=no where the apply reports
+// restart=required (an OpenCode input references that path). The status
+// differs in that direction too, and in one more: the plan counts an armed
+// merge whose bytes equal the live file as a write, so a steady repository
+// previews as would-change and applies as unchanged.
+//
 // The post-apply snapshot is taken on EVERY live-apply outcome, errors
 // included: a failure after live writes landed must still report the restart
 // those writes require.
@@ -1028,7 +1050,7 @@ func fleetRunRepo(verb string, e *fleetAllowlistEntry, out, errOut io.Writer, ve
 	// refuse is a refusal for the fleet, not a preview that exits 0).
 	fleetHeader(out, fleetVerbPreview, display)
 	var buf, diag bytes.Buffer
-	report, _, err := executeRepoUpdate(repoUpdateOptions{Target: root, Out: &buf, DryRun: true, CohortDiagOut: &diag})
+	report, wouldSeed, err := executeRepoUpdate(repoUpdateOptions{Target: root, Out: &buf, DryRun: true, CohortDiagOut: &diag})
 	previewReport := ""
 	if verbose {
 		previewReport = fleetMaskRoot(buf.String(), root, display)
@@ -1048,7 +1070,14 @@ func fleetRunRepo(verb string, e *fleetAllowlistEntry, out, errOut io.Writer, ve
 	// A non-refusing diagnostic (the warn side): forward it verbatim, as the
 	// update path would have written it to stderr itself.
 	fmt.Fprint(errOut, diag.String())
-	written := fleetWrittenPaths(report)
+	// What the preview covers: the paths the seam's plan reports, plus the
+	// agent-model selectors the update's dry-run says the seeder would
+	// create (the dry-run report stops before that step). would-change and
+	// the preview's restart hint are decided on this set alone; the composed
+	// AGENTS.md and the context documents are written after the seam apply
+	// from bytes only the live run derives, and are not predicted here (the
+	// apply accounts for them by bytes — see fleetRunRepo).
+	written := fleetUnion(fleetWrittenPaths(report), wouldSeed)
 	res := &fleetRepoResult{
 		Path:           display,
 		Outcomes:       fleetOutcomesSummary(report),
@@ -1148,9 +1177,11 @@ func fleetRunRepo(verb string, e *fleetAllowlistEntry, out, errOut io.Writer, ve
 }
 
 // fleetWouldRefuseMark is the headline the update path prints when its
-// dry-run previews a live cohort-link refusal (emitSeamCohortDiagnostics,
-// cohort.go). The fleet matches that line in the captured diagnostic.
-const fleetWouldRefuseMark = "WOULD REFUSE on a live run"
+// dry-run previews a live cohort-link refusal. It IS the cohort writer's own
+// constant (cohortWouldRefuseHeadline, cohort.go), so the coupling is
+// compile-time: the writer cannot reword the headline without this classifier
+// following. The fleet matches that line in the captured diagnostic.
+const fleetWouldRefuseMark = cohortWouldRefuseHeadline
 
 // fleetWouldRefuse classifies a captured cohort diagnostic: when the update
 // path's dry-run announced that the LIVE update would refuse, it returns the

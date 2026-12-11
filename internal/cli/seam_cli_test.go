@@ -24,6 +24,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/renderstate"
 	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
+	"github.com/vhqtvn/vh-agent-harness/internal/runshape"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
 
@@ -177,7 +178,9 @@ func TestSeamUpdate_FailClosedOnBadOverlay(t *testing.T) {
 // — stronger than before — writes nothing at all. (A genuinely partial
 // generation — lineage not advanced, prior lineage preserved — is pinned
 // where a write can still fail, on Apply itself: the live-write-failure tests
-// in internal/substrate.)
+// in internal/substrate; and for the install path at the CLI level, by
+// TestSeamInstall_IncompleteApply_ReportsPartialStateAndKeepsTheLandedWrites,
+// whose fault is injected after every preflight.)
 func TestSeamInstall_NonRegularDestinationRefused_LineageNotAdvanced(t *testing.T) {
 	target := t.TempDir()
 	// A regular file where a directory is expected: every staged path under
@@ -226,6 +229,137 @@ func TestSeamInstall_NonRegularDestinationRefused_LineageNotAdvanced(t *testing.
 	}
 	if b, _ := os.ReadFile(filepath.Join(target, ".opencode")); string(b) != "BLOCKER-not-a-directory" {
 		t.Errorf("the blocker must be left as planted; got %q", b)
+	}
+}
+
+// TestSeamInstall_IncompleteApply_ReportsPartialStateAndKeepsTheLandedWrites is
+// the CLI-level proof of install's incomplete-apply branch (runInstall — the
+// install verb's own handler, as seamInstallInto drives it): a live apply
+// whose generation did not fully apply reports the PARTIAL state, returns the
+// error main turns into a non-zero exit, and leaves every write that landed
+// in place. The branch had no CLI-level test once the two seam tests around it
+// were re-targeted to the destination preflight, which refuses a non-regular
+// destination BEFORE any write — so this test injects its fault where no
+// preflight can see it.
+//
+// The injection is not a permission trick, so the test runs for any uid: the
+// apply's own test seam (seamApplyFaultHook) plants a DIRECTORY at one staged
+// managed leaf AFTER every preflight and right before the live apply. Writing
+// a regular file onto a directory fails (EISDIR), so exactly that write fails
+// while every other write of the generation lands; substrate.Apply continues
+// past the failure and reports GenerationFullyApplied=false without advancing
+// lineage.
+//
+// The partial-write contract, as the operator reads it:
+//   - the report names the failed write and says the install is PARTIAL;
+//   - the command fails (an automated operator never reads it as success),
+//     and the returned error is not silenced;
+//   - lineage is not advanced (no lineage.yml on a greenfield target) and the
+//     rendered-outputs manifest is not persisted;
+//   - the writes that landed are real and stay: no rollback was attempted;
+//   - fixing the failing write and re-running completes the install.
+func TestSeamInstall_IncompleteApply_ReportsPartialStateAndKeepsTheLandedWrites(t *testing.T) {
+	fleetIsolate(t) // the greenfield full recipe compiles a roster; never the shared user base
+	root := t.TempDir()
+	const faultedRel = ".opencode/agents/planner.md"
+	faulted := filepath.Join(root, filepath.FromSlash(faultedRel))
+	hookBefore := seamApplyFaultHook
+	restore := armPersistenceFault(t, root, faulted)
+	// The handler is driven the way seamInstallInto drives it (a fresh flag
+	// struct per run), not through rootCmd's `install --target`: tests that
+	// rebind the installFl global leave the command's flags bound to the
+	// init-time struct, so a root-command install would act on a stale target.
+	run := func() (string, error) {
+		t.Helper()
+		installFl = newInstallFlags()
+		installFl.target = root
+		cmd, buf := newOutCmd()
+		err := runInstall(cmd, []string{})
+		return buf.String(), err
+	}
+
+	var out string
+	var err error
+	stderr := captureStderr(t, func() { out, err = run() })
+
+	// The exit: a returned error (main exits non-zero), and not silenced — the
+	// reason reaches the operator.
+	if err == nil {
+		t.Fatalf("an incomplete install must fail (non-zero exit); output:\n%s", out)
+	}
+	var silent errSilent
+	if errors.As(err, &silent) {
+		t.Fatalf("the incomplete-install error must carry its reason, not be silenced; output:\n%s", out)
+	}
+	if want := "install: applied incompletely (1 failed live write(s)); lineage not advanced"; err.Error() != want {
+		t.Errorf("the returned error must be exactly %q; got %q", want, err.Error())
+	}
+
+	// The report: the partial state, the failed write named, no rollback.
+	want := "incomplete: 1 live write(s) failed (" + faultedRel + "); lineage was NOT advanced and the install is PARTIAL (no rollback was attempted — the writes that landed are real). Fix the failing write and re-run.\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("the report must carry %q; got:\n%s", want, out)
+	}
+	if strings.Contains(out, "lineage: ") {
+		t.Errorf("an incomplete install reports no lineage path; got:\n%s", out)
+	}
+	for _, want := range []string{
+		"seam: warning: generation did not fully apply — 1 live write(s) failed (" + faultedRel + ")",
+		"lineage NOT advanced and rendered-outputs manifest NOT persisted",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr must carry %q; got:\n%s", want, stderr)
+		}
+	}
+
+	// Lineage not advanced; the manifest not persisted.
+	if pathExists(t, lineage.FilePath(root)) {
+		t.Errorf("an incomplete install must not write lineage")
+	}
+	if pathExists(t, renderstate.FilePath(root)) {
+		t.Errorf("an incomplete install must not persist the rendered-outputs manifest")
+	}
+
+	// The faulted path is left exactly as planted: no rollback, no retry.
+	if info, lerr := os.Lstat(faulted); lerr != nil || !info.IsDir() {
+		t.Errorf("the planted directory must be left as planted; got info=%v err=%v", info, lerr)
+	}
+
+	// The partial-write contract: the writes that landed are real and remain —
+	// the seam's managed output, and the post-apply writes that follow it.
+	for _, rel := range []string{
+		"opencode.jsonc",
+		".opencode/agents/build.md",
+		".vh-agent-harness/vh-harness-profile.yml",
+		contextDocRel(contextDocKeys[0]),
+		filepath.ToSlash(filepath.Join(runshape.DirName, runshape.FileName)),
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		info, lerr := os.Lstat(p)
+		if lerr != nil || !info.Mode().IsRegular() {
+			t.Errorf("a write that landed must remain at %s; info=%v err=%v", rel, info, lerr)
+			continue
+		}
+		if info.Size() == 0 {
+			t.Errorf("a write that landed must keep its bytes; %s is empty", rel)
+		}
+	}
+
+	// The remedy the report names: fix the failing write and re-run.
+	restore()
+	seamApplyFaultHook = hookBefore
+	out, err = run()
+	if err != nil {
+		t.Fatalf("re-running the install once the write is fixed must succeed; err=%v; output:\n%s", err, out)
+	}
+	if strings.Contains(out, "incomplete:") || !strings.Contains(out, "lineage: ") {
+		t.Errorf("the re-run must complete the install and advance lineage; got:\n%s", out)
+	}
+	if !pathExists(t, lineage.FilePath(root)) {
+		t.Errorf("the completed install must write lineage")
+	}
+	if info, lerr := os.Lstat(faulted); lerr != nil || !info.Mode().IsRegular() {
+		t.Errorf("the re-run must write the managed leaf the fault blocked; info=%v err=%v", info, lerr)
 	}
 }
 
