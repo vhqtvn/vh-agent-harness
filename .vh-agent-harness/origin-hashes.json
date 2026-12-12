@@ -107,7 +107,7 @@
     ".opencode/scripts/rewrite-parity-validate.py": "sha256:db93b45e382c607b47793a385a862332cf3339340d785b67259521534d7e613a",
     ".opencode/scripts/session-bind.js": "sha256:2b7be5981ac3e6aa06b7f0decf90ed98a5f39c7afa115fd63a7e5145f0d7b3cf",
     ".opencode/scripts/session-current.js": "sha256:172e9401808f6b5f86f308d2add03b0803654fe7bed7b7cf147afcc374092372",
-    ".opencode/scripts/state-lib.js": "sha256:49e1f9c7b045cd64130a7efa4a17730dceb1094836c0a8553c9416536cd1fa38",
+    ".opencode/scripts/state-lib.js": "sha256:6700c1c5e37c744f3771a502e042e9cbd4157db35ad8396f8d08b018eca20b9a",
     ".opencode/scripts/validate-opencode-config.py": "sha256:c38845d9908e71c51de1f0f93c6616d9da0ccaca6d5a5f38fc92891a236c7828",
     ".opencode/scripts/verify-chunk-timeout-backstop.js": "sha256:c74a46c27cea8f33c0d173a49b3d185b95f316f5732863f36858d9fab9358768",
     ".opencode/scripts/verify-coordination-hints.js": "sha256:57ecb2786b7336dcedb931a61029822565816b1d0947ee39a75b08de08627f3d",
@@ -179,7 +179,7 @@
     "docs/coordination/schemas/runtime-task-envelope.schema.json": "sha256:11f79f0c231c0b3973b174736b26d605da2ae1dd38dc65d8eeda6b5fc8db18b9",
     "docs/coordination/schemas/standard-report.schema.json": "sha256:0ab50a39df9d390ffa7dbddd3963809d7102774658348a00118691c89a432974",
     "docs/coordination/schemas/synthesis-report.schema.json": "sha256:34478e9f0164e1d651a78deacf9dc254ff299f15e28158469661469b826a89a6",
-    "docs/coordination/schemas/task-card.schema.json": "sha256:d7cddc81810cd1cee3ec32b5770ad82116e999f9fe31b64ad741d3386cfe4510",
+    "docs/coordination/schemas/task-card.schema.json": "sha256:c80875f324f8f7cac9f451353aa22797c18ab1b656a04361f25f3c030936a43b",
     "opencode.jsonc": "sha256:ec8dabbafc8dbfcdd9ac06b289b8f08113e958d19a202fd152d512c8e107ad75"
   }
 }

@@ -369,12 +369,12 @@
                           "path": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Repo-relative durable file (docs/checkpoints/, researches/decisions/, researches/sources/, docs/planning/) whose committed blob must carry the card-id anchor + this item's handle."
+                            "description": "Single-line repo-relative durable file path (e.g. docs/checkpoints/, researches/decisions/, researches/sources/, docs/planning/; no CR/LF/NUL, leading \"/\", or \"..\") pointing to a regular committed file blob (mode 100644 or 100755; directories, submodules, and symlinks 120000 are rejected) that must carry the card-id anchor + this item's handle."
                           },
                           "revision": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Commit sha or resolvable revision whose committed blob is checked. Omitted = search reachable revisions of the path. Must not start with \"-\" (option-injection guard)."
+                            "description": "Optional single revision token (no whitespace, CR/LF/NUL, or leading \"-\" — option-injection guard) resolving to a commit reachable from a local branch (refs/heads/*; detached HEAD alone never qualifies) whose committed blob is checked. Omitted = search reachable revisions of the path."
                           }
                         },
                         "additionalProperties": false

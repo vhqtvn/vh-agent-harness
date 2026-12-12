@@ -3953,3 +3953,73 @@ test("O4 candidate-path cap (65 anchor-bearing blobs): match past cap -> verifie
         fs.rmSync(scratch.dir, { recursive: true, force: true });
     }
 });
+
+test("O4 pinned commit carrier with color.ui=always + color.grep=always verifies cleanly without ANSI escape pollution", () => {
+    const scratch = makeScratchRepo();
+    try {
+        scratch.git(["config", "color.ui", "always"]);
+        scratch.git(["config", "color.grep", "always"]);
+        const id = "dr-o4-color-always";
+        const handle =
+            "OWNER O4-COLOR: pinned commit blob discovery stays immune to color.ui=always and color.grep=always";
+        const rel = "docs/checkpoints/2026-12-12-color-always.md";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, rel)), {
+            recursive: true,
+        });
+        fs.writeFileSync(
+            path.join(scratch.dir, rel),
+            `# color always\n\nTask-Card: ${id}\n${handle}\n`,
+        );
+        // Commit message deliberately omits both anchor and handle so Step A
+        // falls through to Step B+C (findAnchorBearingBlobPathsAtRevision).
+        const sha = commitAll(
+            scratch.git,
+            scratch.dir,
+            "docs: regular committed blob carrier without message anchor\n",
+        );
+
+        // Non-vacuous setup check: without --no-color, git grep emits ANSI
+        // escape codes when color.ui=always + color.grep=always are active.
+        const rawGrep = scratch.git([
+            "grep",
+            "-F",
+            "-l",
+            "-z",
+            "-I",
+            "-e",
+            id,
+            sha,
+            "--",
+        ]).stdout;
+        assert.ok(
+            rawGrep.includes("\u001b["),
+            `setup: expected git grep without --no-color to emit ANSI escapes under color.ui=always + color.grep=always; got: ${JSON.stringify(rawGrep)}`,
+        );
+
+        const res = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "commit", revision: sha },
+                        handle,
+                        provenance: "owner chat, 2026-12-12 — color always regression",
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(
+            res.ok,
+            true,
+            `pinned commit must verify cleanly under color.ui=always + color.grep=always: ${JSON.stringify(res)}`,
+        );
+        assert.equal(res.verified.length, 1);
+        assert.equal(res.verified[0].locator, `${sha}:${rel}`);
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});

@@ -6410,6 +6410,7 @@ function commitMessageContains(repo, sha, marker) {
 function findAnchorBearingBlobPathsAtRevision(repo, sha, anchorID) {
     const res = gitSpawn(repo, [
         "grep",
+        "--no-color",
         "-F",
         "-l",
         "-z",

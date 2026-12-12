@@ -718,7 +718,20 @@ func corpusDigest(tree map[string][]byte) string {
 // only this corpus digest moved. Mirrored into the rendered twins by the
 // required `make update`. Same discipline: re-derived before re-pinning, not
 // a re-pin-to-absorb.
-const pinnedCorpusDigest = "049727e78fabdbfd17dcdfb312e0dac5159071a3ec0504cb53a0dd1ae4a6c691"
+// Re-derived 2026-12-13 for the Option 1 follow-up polish slice:
+// templates/core/.opencode/scripts/state-lib.js added the literal argument
+// "--no-color" to the git grep invocation inside
+// findAnchorBearingBlobPathsAtRevision (immune to color.ui=always +
+// color.grep=always ANSI escape pollution). Pure single string-literal arg
+// addition inside one private function — lines 1–13 (imports) and all 74
+// named exports untouched, eslink FIT grammar preserved. Probe before any
+// pin was touched (`go test -v ./internal/eslink/...`): every non-pin gate
+// (Gate 3, 4b, 5, 6 and all unit/G32 tests) GREEN — counters (62/47/15,
+// 50/0/5, 15/3/32, hub 74 exports) and the 50-row reference ledger IDENTICAL;
+// only this corpus digest moved. Mirrored into the rendered twin by the
+// required `make update`. Same discipline: re-derived before re-pinning, not
+// a re-pin-to-absorb.
+const pinnedCorpusDigest = "e21c44a25b8a8e50e227ef1cb30af54d7185d7fb6cc120f0884dad9517c8d6c1"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the
