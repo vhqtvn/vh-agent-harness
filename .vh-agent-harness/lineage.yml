@@ -7,7 +7,7 @@ lineage_version: "1"
 template:
     source: templates/core
     commit: ""
-    ref: harness/0.32.0+dev
+    ref: harness/0.33.0
 copier:
     version: ""
 answers:
@@ -19,6 +19,6 @@ answers:
         project_name: vh-agent-harness
         project_slug: vh-agent-harness
 render:
-    last_successful_update_id: e5236a1ad63bec02
-    last_successful_render_at: "2026-12-05T06:27:23Z"
+    last_successful_update_id: 33e5ae0546c222a2
+    last_successful_render_at: "2026-12-12T15:29:39Z"
     rendered_by: embed-fs

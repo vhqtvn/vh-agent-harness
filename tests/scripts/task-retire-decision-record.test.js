@@ -1976,9 +1976,9 @@ test("decision-record option injection (F1): dash handle refused structurally; g
         );
         assert.equal(cardExists(isoRoot, id), true, "F1(i): card survives");
 
-        // Audit pin — dash-prefixed REVISION: git fails closed by itself
-        // (rev-parse exits non-zero), so the verifier names
-        // revision_not_resolvable.
+        // Audit pin — dash-prefixed REVISION: direct-boundary structural
+        // validation runs BEFORE spawning git, refusing with record_degraded
+        // naming the leading-dash rule.
         const dashRev = verifyDecisionRecordForRetirement(
             "dr-f1-rev",
             {
@@ -2002,9 +2002,11 @@ test("decision-record option injection (F1): dash handle refused structurally; g
         );
         assert.ok(
             dashRev.problems.some(
-                (p) => p.code === "revision_not_resolvable",
+                (p) =>
+                    p.code === "record_degraded" &&
+                    p.detail.includes('must not start with "-"'),
             ),
-            `F1 audit: refusal must name revision_not_resolvable; got ${JSON.stringify(dashRev.problems)}`,
+            `F1 audit: refusal must name record_degraded with leading-dash rule; got ${JSON.stringify(dashRev.problems)}`,
         );
     } finally {
         if (prevCoordRoot === undefined) {
@@ -2260,6 +2262,7 @@ test("decision-record artifact search walk: unavailable read -> verifier_unavail
                         disposition: "curated",
                         carrier: { kind: "artifact", path: rel },
                         handle: label("dr-bf2-walk", "owner_notes[fnv1a:0123456789abcdef]", "curated"),
+                        provenance: "owner chat, 2026-10-27 — curated note",
                     },
                 ],
             },
@@ -2302,10 +2305,12 @@ test("decision-record artifact search walk: unavailable read -> verifier_unavail
 //   (b) commit-mode split evidence CANNOT verify: the search is
 //       pre-filtered to card-id-anchored messages (--grep=<card-id>), so a
 //       handle in an UN-anchored message is never a candidate — the outcome
-//       is the terminal handle_not_in_carrier, never ok. The audit
-//       conclusion for the declared-revision paths (commit + artifact):
-//       both read ONE pinned revision/blob, so per-revision accumulators
-//       cannot let split evidence verify there by construction.
+//       is the terminal handle_not_in_carrier, never ok. For pinned-revision
+//       carriers: pinned artifact carriers read ONE committed regular blob,
+//       and pinned commit carriers enforce the Option O4 same-surface
+//       contract (commit message OR one regular committed file blob at `sha`
+//       carrying both anchor and normalized handle together — split-surface
+//       and split-blob evidence are explicitly refused and tested below).
 test("decision-record review-F1 scatter: split evidence across revisions refuses, never verifies", () => {
     const isoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dr-f1rev-iso-"));
     const prevCoordRoot = process.env.OPENCODE_LOCAL_COORDINATOR_ROOT;
@@ -3057,5 +3062,894 @@ test("decision-record A-F3 commit-search scatter: anchor-only commit + handle-on
         if (scratch && scratch.dir) {
             fs.rmSync(scratch.dir, { recursive: true, force: true });
         }
+    }
+});
+
+// =============================================================================
+// OPTION O4 PINNED-COMMIT SAME-SURFACE CONTRACT + SHARED HARDENING +
+// committedBlobAt NARROW FIX PINS
+// =============================================================================
+
+test("O4 pinned-commit positives: message, inherited regular 100644, non-home 100644, executable 100755, wrapped verbatim handle", () => {
+    const scratch = makeScratchRepo();
+    try {
+        const prov = "owner chat, 2026-12-12 — O4 positive";
+        const makeRec = (id, handle, rev) => ({
+            version: 3,
+            items: [
+                {
+                    id: noteId(handle),
+                    disposition: "verbatim",
+                    carrier: { kind: "commit", revision: rev },
+                    handle,
+                    provenance: prov,
+                },
+            ],
+        });
+
+        // (1a) Commit message carrying anchor + handle.
+        const idMsg = "dr-o4-pos-msg";
+        const hMsg = "OWNER O4-MSG: both anchor and handle live in the commit message";
+        const msgSha = commitAll(
+            scratch.git,
+            scratch.dir,
+            `feat: msg carrier\n\nTask-Card: ${idMsg}\n${hMsg}\n`,
+        );
+        const resMsg = verifyDecisionRecordForRetirement(
+            idMsg,
+            makeRec(idMsg, hMsg, msgSha),
+            scratch.dir,
+        );
+        assert.equal(resMsg.ok, true, `(1a) commit message must verify: ${JSON.stringify(resMsg)}`);
+        assert.equal(resMsg.verified[0].locator, msgSha, "(1a) locator is commit sha");
+
+        // (1b) Unchanged regular 100644 blob from an EARLIER commit (the
+        // pinned commit itself only touches an unrelated file).
+        const idInh = "dr-o4-pos-inherited";
+        const hInh = "OWNER O4-INH: inherited regular 100644 blob from an earlier commit";
+        const inhPath = "docs/checkpoints/o4-inherited.md";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, inhPath)), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch.dir, inhPath),
+            `# inherited\n\nTask-Card: ${idInh}\n${hInh}\n`,
+        );
+        commitAll(scratch.git, scratch.dir, "docs: add inherited blob\n");
+        const laterSha = commitAll(scratch.git, scratch.dir, "chore: unrelated follow-up\n");
+        const resInh = verifyDecisionRecordForRetirement(
+            idInh,
+            makeRec(idInh, hInh, laterSha),
+            scratch.dir,
+        );
+        assert.equal(
+            resInh.ok,
+            true,
+            `(1b) inherited 100644 blob at pinned commit must verify: ${JSON.stringify(resInh)}`,
+        );
+        assert.equal(
+            resInh.verified[0].locator,
+            `${laterSha}:${inhPath}`,
+            "(1b) locator binds to sha:path",
+        );
+
+        // (1c) Non-home regular 100644 blob AND executable 100755 blob.
+        const idNonHome = "dr-o4-pos-nonhome";
+        const hNonHome = "OWNER O4-NONHOME: regular 100644 blob outside carrier homes";
+        const nonHomePath = "notes/custom-decision.txt";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, nonHomePath)), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch.dir, nonHomePath),
+            `Anchor ${idNonHome}\n${hNonHome}\n`,
+        );
+        const nonHomeSha = commitAll(scratch.git, scratch.dir, "chore: add non-home regular blob\n");
+        const resNonHome = verifyDecisionRecordForRetirement(
+            idNonHome,
+            makeRec(idNonHome, hNonHome, nonHomeSha),
+            scratch.dir,
+        );
+        assert.equal(
+            resNonHome.ok,
+            true,
+            `(1c-644) non-home 100644 blob must verify: ${JSON.stringify(resNonHome)}`,
+        );
+        assert.equal(resNonHome.verified[0].locator, `${nonHomeSha}:${nonHomePath}`);
+
+        const idExec = "dr-o4-pos-exec";
+        const hExec = "OWNER O4-EXEC: executable 100755 regular file blob qualifies";
+        const execPath = "scripts/o4-decision.sh";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, execPath)), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch.dir, execPath),
+            `#!/bin/sh\n# ${idExec}\n# ${hExec}\n`,
+        );
+        scratch.git(["add", execPath]);
+        scratch.git(["update-index", "--chmod=+x", execPath]);
+        scratch.git(["commit", "-q", "-m", "chore: add 100755 blob"]);
+        const execSha = scratch.git(["rev-parse", "HEAD"]).stdout.trim();
+        const modeCheck = scratch.git(["ls-tree", execSha, "--", execPath]).stdout;
+        assert.ok(
+            modeCheck.startsWith("100755 blob "),
+            `(1c-755) fixture must be mode 100755; got: ${modeCheck}`,
+        );
+        const resExec = verifyDecisionRecordForRetirement(
+            idExec,
+            makeRec(idExec, hExec, execSha),
+            scratch.dir,
+        );
+        assert.equal(
+            resExec.ok,
+            true,
+            `(1c-755) executable 100755 blob must verify: ${JSON.stringify(resExec)}`,
+        );
+        assert.equal(resExec.verified[0].locator, `${execSha}:${execPath}`);
+
+        // (1d) Wrapped-line verbatim handle in a regular blob.
+        const idWrap = "dr-o4-pos-wrap";
+        const hWrap = "OWNER O4-WRAP: wrapped verbatim handle across multiple lines in blob";
+        const wrapPath = "docs/checkpoints/o4-wrap.md";
+        fs.writeFileSync(
+            path.join(scratch.dir, wrapPath),
+            `Task-Card: ${idWrap}\n\nOWNER O4-WRAP: wrapped verbatim\n  handle across   multiple\nlines in blob\n`,
+        );
+        const wrapSha = commitAll(scratch.git, scratch.dir, "docs: wrapped blob handle\n");
+        const resWrap = verifyDecisionRecordForRetirement(
+            idWrap,
+            makeRec(idWrap, hWrap, wrapSha),
+            scratch.dir,
+        );
+        assert.equal(
+            resWrap.ok,
+            true,
+            `(1d) wrapped-line verbatim handle in regular blob must verify: ${JSON.stringify(resWrap)}`,
+        );
+        assert.equal(resWrap.verified[0].locator, `${wrapSha}:${wrapPath}`);
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});
+
+test("O4 pinned-commit negatives: split msg/blob, split blob/blob, anchor-only never verify", () => {
+    const scratch = makeScratchRepo();
+    try {
+        const prov = "owner chat, 2026-12-12 — O4 negative";
+        const makeRec = (id, handle, rev) => ({
+            version: 3,
+            items: [
+                {
+                    id: noteId(handle),
+                    disposition: "verbatim",
+                    carrier: { kind: "commit", revision: rev },
+                    handle,
+                    provenance: prov,
+                },
+            ],
+        });
+
+        // (2a) Split msg-anchor + blob-handle -> handle_not_in_carrier.
+        const idA = "dr-o4-neg-msganchor";
+        const hA = "OWNER O4-NEG-A: handle lives only in blob while anchor is in message";
+        fs.writeFileSync(path.join(scratch.dir, "neg-a.txt"), `${hA}\n`);
+        const shaA = commitAll(
+            scratch.git,
+            scratch.dir,
+            `work commit\n\nTask-Card: ${idA}\n`,
+        );
+        const resA = verifyDecisionRecordForRetirement(
+            idA,
+            makeRec(idA, hA, shaA),
+            scratch.dir,
+        );
+        assert.equal(resA.ok, false, "(2a) split msg-anchor + blob-handle must refuse");
+        assert.equal(resA.problems.length, 1);
+        assert.equal(
+            resA.problems[0].code,
+            "handle_not_in_carrier",
+            `(2a) expected handle_not_in_carrier; got ${JSON.stringify(resA.problems)}`,
+        );
+        assert.ok(
+            resA.problems[0].detail.includes("split-surface") ||
+                resA.problems[0].detail.includes("split-blob"),
+            `(2a) detail should note split evidence never verifies: ${resA.problems[0].detail}`,
+        );
+
+        // (2b) Split msg-handle + blob-anchor -> anchor_handle_scattered naming both.
+        const idB = "dr-o4-neg-msghandle";
+        const hB = "OWNER O4-NEG-B: handle lives in commit message while anchor is in blob";
+        const anchorBlobPath = "notes/neg-b-anchor.txt";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, anchorBlobPath)), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch.dir, anchorBlobPath),
+            `Anchor only: ${idB}\n`,
+        );
+        const shaB = commitAll(
+            scratch.git,
+            scratch.dir,
+            `work commit\n\n${hB}\n`,
+        );
+        const resB = verifyDecisionRecordForRetirement(
+            idB,
+            makeRec(idB, hB, shaB),
+            scratch.dir,
+        );
+        assert.equal(resB.ok, false, "(2b) split msg-handle + blob-anchor must refuse");
+        assert.equal(resB.problems.length, 1);
+        assert.equal(
+            resB.problems[0].code,
+            "anchor_handle_scattered",
+            `(2b) expected anchor_handle_scattered; got ${JSON.stringify(resB.problems)}`,
+        );
+        assert.ok(
+            resB.problems[0].detail.includes("commit message") &&
+                resB.problems[0].detail.includes(anchorBlobPath),
+            `(2b) detail must name commit message and anchor blob path; got: ${resB.problems[0].detail}`,
+        );
+
+        // (2c) Split Blob-A-anchor + Blob-B-handle -> handle_not_in_carrier.
+        const idC = "dr-o4-neg-twoblobs";
+        const hC = "OWNER O4-NEG-C: handle in blob B while anchor is only in blob A";
+        fs.writeFileSync(path.join(scratch.dir, "blob-a.txt"), `Task-Card: ${idC}\n`);
+        fs.writeFileSync(path.join(scratch.dir, "blob-b.txt"), `${hC}\n`);
+        const shaC = commitAll(scratch.git, scratch.dir, "chore: two separate blobs\n");
+        const resC = verifyDecisionRecordForRetirement(
+            idC,
+            makeRec(idC, hC, shaC),
+            scratch.dir,
+        );
+        assert.equal(resC.ok, false, "(2c) split blob-A + blob-B must refuse");
+        assert.equal(resC.problems.length, 1);
+        assert.equal(
+            resC.problems[0].code,
+            "handle_not_in_carrier",
+            `(2c) expected handle_not_in_carrier; got ${JSON.stringify(resC.problems)}`,
+        );
+
+        // (2d) Anchor-only fixture (anchor in blob, handle nowhere) -> handle_not_in_carrier.
+        const idD = "dr-o4-neg-anchoronly";
+        const hD = "OWNER O4-NEG-D: handle completely absent from commit and blobs";
+        fs.writeFileSync(path.join(scratch.dir, "anchor-only.txt"), `Task-Card: ${idD}\n`);
+        const shaD = commitAll(scratch.git, scratch.dir, "chore: anchor-only blob\n");
+        const resD = verifyDecisionRecordForRetirement(
+            idD,
+            makeRec(idD, hD, shaD),
+            scratch.dir,
+        );
+        assert.equal(resD.ok, false, "(2d) anchor-only fixture must refuse");
+        assert.equal(resD.problems.length, 1);
+        assert.equal(
+            resD.problems[0].code,
+            "handle_not_in_carrier",
+            `(2d) expected handle_not_in_carrier; got ${JSON.stringify(resD.problems)}`,
+        );
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});
+
+test("O4 symlink 120000 negatives: committedBlobAt, pinned commit, pinned artifact, search-mode artifact", () => {
+    const scratch = makeScratchRepo();
+    try {
+        const id = "dr-o4-symlink";
+        const handle = "OWNER O4-SYM: symlink target text must never satisfy a carrier";
+        const symPath = "docs/checkpoints/o4-symlink.md";
+        const symContent = `${id} ${handle}`;
+        const hashRes = spawnSync("git", ["-C", scratch.dir, "hash-object", "-w", "--stdin"], {
+            input: symContent,
+            encoding: "utf8",
+        });
+        assert.equal(hashRes.status, 0, `hash-object failed: ${hashRes.stderr}`);
+        const blobOid = hashRes.stdout.trim();
+        scratch.git([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            `120000,${blobOid},${symPath}`,
+        ]);
+        scratch.git(["commit", "-q", "-m", "chore: commit symlink entry"]);
+        const sha = scratch.git(["rev-parse", "HEAD"]).stdout.trim();
+        const lsOut = scratch.git(["ls-tree", sha, "--", symPath]).stdout;
+        assert.ok(
+            lsOut.startsWith("120000 blob "),
+            `fixture must be mode 120000 blob; got: ${lsOut}`,
+        );
+
+        // (3a) Direct committedBlobAt -> missCode: path_not_regular_file_blob.
+        const direct = committedBlobAt(scratch.dir, sha, symPath);
+        assert.equal(direct.available, true);
+        assert.equal(direct.tracked, false);
+        assert.equal(direct.blob, null);
+        assert.equal(
+            direct.missCode,
+            "path_not_regular_file_blob",
+            `(3a) symlink must report path_not_regular_file_blob; got ${JSON.stringify(direct)}`,
+        );
+
+        // (3b) Pinned commit matching ONLY the symlink -> anchor_missing.
+        const pinCommit = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "commit", revision: sha },
+                        handle,
+                        provenance: "owner chat, 2026-12-12 — symlink negative",
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(pinCommit.ok, false, "(3b) symlink-only pinned commit must refuse");
+        assert.equal(
+            pinCommit.problems[0].code,
+            "anchor_missing",
+            `(3b) symlink excluded so anchor_missing expected; got ${JSON.stringify(pinCommit.problems)}`,
+        );
+
+        // (3c) Pinned artifact on symlink -> path_not_regular_file_blob.
+        const pinArt = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "artifact", path: symPath, revision: sha },
+                        handle,
+                        provenance: "owner chat, 2026-12-12 — symlink negative",
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(pinArt.ok, false, "(3c) pinned artifact on symlink must refuse");
+        assert.equal(
+            pinArt.problems[0].code,
+            "path_not_regular_file_blob",
+            `(3c) expected path_not_regular_file_blob; got ${JSON.stringify(pinArt.problems)}`,
+        );
+
+        // (3d) Search-mode artifact on symlink -> path_not_regular_file_blob.
+        const searchArt = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "artifact", path: symPath },
+                        handle,
+                        provenance: "owner chat, 2026-12-12 — symlink negative",
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(searchArt.ok, false, "(3d) search-mode artifact on symlink must refuse");
+        assert.equal(
+            searchArt.problems[0].code,
+            "path_not_regular_file_blob",
+            `(3d) expected path_not_regular_file_blob; got ${JSON.stringify(searchArt.problems)}`,
+        );
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});
+
+test("O4 detached-HEAD-only commit: both pinned commit and pinned artifact refuse revision_not_reachable (no fallback)", () => {
+    const scratch = makeScratchRepo();
+    try {
+        const id = "dr-o4-detached";
+        const handle = "OWNER O4-DETACHED: detached HEAD alone must never satisfy local-branch reachability";
+        const prov = "owner chat, 2026-12-12 — detached HEAD test";
+
+        // Land a valid retirement-carrier doc on main FIRST so we also prove
+        // revision_not_reachable does NOT trigger the carrier-doc fallback.
+        const fbPath = "docs/checkpoints/2026-12-12-retirement-carrier.md";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, fbPath)), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch.dir, fbPath),
+            `Task-Card: ${id}\n${handle}\n`,
+        );
+        commitAll(scratch.git, scratch.dir, "docs: land fallback carrier on main\n");
+
+        // Detach HEAD and create a commit reachable ONLY from detached HEAD.
+        scratch.git(["checkout", "-q", "--detach", "HEAD"]);
+        const artPath = "docs/checkpoints/detached-carrier.md";
+        fs.writeFileSync(
+            path.join(scratch.dir, artPath),
+            `Task-Card: ${id}\n${handle}\n`,
+        );
+        const detachedSha = commitAll(
+            scratch.git,
+            scratch.dir,
+            `detached carrier\n\nTask-Card: ${id}\n${handle}\n`,
+        );
+        // Confirm non-vacuously that HEAD is detached and no refs/heads/* contains it.
+        const refsOut = scratch.git([
+            "for-each-ref",
+            "--contains",
+            detachedSha,
+            "--format=%(refname)",
+            "refs/heads",
+        ]).stdout.trim();
+        assert.equal(refsOut, "", "setup: no refs/heads/* may contain detachedSha");
+
+        const pinCommit = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "commit", revision: detachedSha },
+                        handle,
+                        provenance: prov,
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(pinCommit.ok, false, "detached pinned commit must refuse (no fallback)");
+        assert.equal(
+            pinCommit.problems[0].code,
+            "revision_not_reachable",
+            `expected revision_not_reachable; got ${JSON.stringify(pinCommit.problems)}`,
+        );
+
+        const pinArt = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "artifact", path: artPath, revision: detachedSha },
+                        handle,
+                        provenance: prov,
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(pinArt.ok, false, "detached pinned artifact must refuse");
+        assert.equal(
+            pinArt.problems[0].code,
+            "revision_not_reachable",
+            `expected revision_not_reachable; got ${JSON.stringify(pinArt.problems)}`,
+        );
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});
+
+test("O4 availability-bearing failures -> verifier_unavailable for both pinned commit and pinned artifact", () => {
+    const notARepo = fs.mkdtempSync(path.join(os.tmpdir(), "dr-o4-notrepo-"));
+    const scratch = makeScratchRepo();
+    const corruptReach = makeScratchRepo();
+    try {
+        const id = "dr-o4-unavail";
+        const handle = "OWNER O4-UNAVAIL: git read failures must map to verifier_unavailable";
+        const prov = "owner chat, 2026-12-12 — availability test";
+        const artPath = "docs/checkpoints/o4-unavail.md";
+        const makeCommitRec = (rev) => ({
+            version: 3,
+            items: [
+                {
+                    id: noteId(handle),
+                    disposition: "verbatim",
+                    carrier: { kind: "commit", revision: rev },
+                    handle,
+                    provenance: prov,
+                },
+            ],
+        });
+        const makeArtRec = (rev) => ({
+            version: 3,
+            items: [
+                {
+                    id: noteId(handle),
+                    disposition: "verbatim",
+                    carrier: { kind: "artifact", path: artPath, revision: rev },
+                    handle,
+                    provenance: prov,
+                },
+            ],
+        });
+
+        // (5a) Non-git directory.
+        const nrCommit = verifyDecisionRecordForRetirement(id, makeCommitRec("HEAD"), notARepo);
+        assert.equal(nrCommit.ok, false);
+        assert.equal(
+            nrCommit.problems[0].code,
+            "verifier_unavailable",
+            `(5a-commit) expected verifier_unavailable; got ${JSON.stringify(nrCommit.problems)}`,
+        );
+        const nrArt = verifyDecisionRecordForRetirement(id, makeArtRec("HEAD"), notARepo);
+        assert.equal(nrArt.ok, false);
+        assert.equal(
+            nrArt.problems[0].code,
+            "verifier_unavailable",
+            `(5a-art) expected verifier_unavailable; got ${JSON.stringify(nrArt.problems)}`,
+        );
+
+        // (5b) Out-of-range reflog HEAD@{999999} (rev-parse exits 128).
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, artPath)), { recursive: true });
+        fs.writeFileSync(path.join(scratch.dir, artPath), `Task-Card: ${id}\n${handle}\n`);
+        commitAll(scratch.git, scratch.dir, `init\n\nTask-Card: ${id}\n${handle}\n`);
+        const reflogProbe = scratch.gitRaw([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            "HEAD@{999999}^{commit}",
+        ]);
+        assert.notEqual(reflogProbe.status, 0, "(5b) setup: HEAD@{999999} must fail");
+        assert.notEqual(
+            reflogProbe.status,
+            1,
+            `(5b) setup: HEAD@{999999} must exit non-1 (expected 128); got ${reflogProbe.status}`,
+        );
+        const rlCommit = verifyDecisionRecordForRetirement(
+            id,
+            makeCommitRec("HEAD@{999999}"),
+            scratch.dir,
+        );
+        assert.equal(rlCommit.ok, false);
+        assert.equal(
+            rlCommit.problems[0].code,
+            "verifier_unavailable",
+            `(5b-commit) expected verifier_unavailable; got ${JSON.stringify(rlCommit.problems)}`,
+        );
+        const rlArt = verifyDecisionRecordForRetirement(
+            id,
+            makeArtRec("HEAD@{999999}"),
+            scratch.dir,
+        );
+        assert.equal(rlArt.ok, false);
+        assert.equal(
+            rlArt.problems[0].code,
+            "verifier_unavailable",
+            `(5b-art) expected verifier_unavailable; got ${JSON.stringify(rlArt.problems)}`,
+        );
+
+        // (5c) Reachability-read corruption: rev-parse SUCCEEDS (exit 0) for
+        // c1, while for-each-ref --contains c1 refs/heads EXITS NON-ZERO (128)
+        // because an intermediate parent commit object (c2) on refs/heads/main
+        // has corrupt zlib bytes.
+        corruptReach.git(["config", "gc.auto", "0"]);
+        fs.mkdirSync(path.dirname(path.join(corruptReach.dir, artPath)), { recursive: true });
+        fs.writeFileSync(
+            path.join(corruptReach.dir, artPath),
+            `Task-Card: ${id}\n${handle}\n`,
+        );
+        const goodSha = commitAll(
+            corruptReach.git,
+            corruptReach.dir,
+            `good commit\n\nTask-Card: ${id}\n${handle}\n`,
+        );
+        const midSha = commitAll(corruptReach.git, corruptReach.dir, "mid commit\n");
+        commitAll(corruptReach.git, corruptReach.dir, "tip commit\n");
+        const midObjPath = path.join(
+            corruptReach.dir,
+            ".git",
+            "objects",
+            midSha.slice(0, 2),
+            midSha.slice(2),
+        );
+        assert.ok(
+            fs.existsSync(midObjPath),
+            "(5c) setup: loose mid commit object must exist before corruption",
+        );
+        fs.chmodSync(midObjPath, 0o644);
+        fs.writeFileSync(midObjPath, "not-valid-zlib-data");
+        const revCheck = corruptReach.gitRaw([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            `${goodSha}^{commit}`,
+        ]);
+        assert.equal(revCheck.status, 0, "(5c) setup: rev-parse on goodSha must succeed");
+        const ferCheck = corruptReach.gitRaw([
+            "for-each-ref",
+            "--contains",
+            goodSha,
+            "--format=%(refname)",
+            "refs/heads",
+        ]);
+        assert.notEqual(
+            ferCheck.status,
+            0,
+            `(5c) setup: for-each-ref --contains must exit non-zero on corrupt parent commit; got status=${ferCheck.status} stdout=${ferCheck.stdout} stderr=${ferCheck.stderr}`,
+        );
+        const crCommit = verifyDecisionRecordForRetirement(
+            id,
+            makeCommitRec(goodSha),
+            corruptReach.dir,
+        );
+        assert.equal(crCommit.ok, false);
+        assert.equal(
+            crCommit.problems[0].code,
+            "verifier_unavailable",
+            `(5c-commit) expected verifier_unavailable; got ${JSON.stringify(crCommit.problems)}`,
+        );
+        const crArt = verifyDecisionRecordForRetirement(
+            id,
+            makeArtRec(goodSha),
+            corruptReach.dir,
+        );
+        assert.equal(crArt.ok, false);
+        assert.equal(
+            crArt.problems[0].code,
+            "verifier_unavailable",
+            `(5c-art) expected verifier_unavailable; got ${JSON.stringify(crArt.problems)}`,
+        );
+    } finally {
+        fs.rmSync(notARepo, { recursive: true, force: true });
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+        fs.rmSync(corruptReach.dir, { recursive: true, force: true });
+    }
+});
+
+test("O4 direct verifyDecisionRecordForRetirement boundary validation + valid empty v3 inventory", () => {
+    const notARepo = fs.mkdtempSync(path.join(os.tmpdir(), "dr-o4-bound-"));
+    try {
+        const validHandle = "OWNER O4-BOUND: valid single-line verbatim handle text";
+        const validSlot = {
+            id: noteId(validHandle),
+            disposition: "verbatim",
+            carrier: { kind: "commit" },
+            handle: validHandle,
+            provenance: "owner chat, 2026-12-12 — boundary test",
+        };
+        const validEmpty = { version: 3, items: [] };
+
+        // Invalid taskID cases -> record_degraded before spawning git.
+        for (const badId of [
+            "",
+            "   ",
+            "id\rwith-cr",
+            "id\nwith-lf",
+            "id\0with-nul",
+            "-dash-task",
+            "hash#task",
+            null,
+        ]) {
+            const res = verifyDecisionRecordForRetirement(badId, validEmpty, notARepo);
+            assert.equal(res.ok, false, `bad taskID ${JSON.stringify(badId)} must refuse`);
+            assert.equal(
+                res.problems[0].code,
+                "record_degraded",
+                `bad taskID ${JSON.stringify(badId)} -> record_degraded; got ${JSON.stringify(res.problems)}`,
+            );
+        }
+
+        // Invalid handle cases -> record_degraded.
+        for (const badHandle of [
+            "",
+            "OWNER O4-BOUND: bare cr\rinside handle text",
+            "OWNER O4-BOUND: newline\ninside handle text",
+            "-leading dash handle that exceeds twenty-four chars",
+        ]) {
+            const res = verifyDecisionRecordForRetirement(
+                "dr-o4-bound",
+                {
+                    version: 3,
+                    items: [{ ...validSlot, handle: badHandle }],
+                },
+                notARepo,
+            );
+            assert.equal(res.ok, false, `bad handle ${JSON.stringify(badHandle)} must refuse`);
+            assert.equal(
+                res.problems[0].code,
+                "record_degraded",
+                `bad handle ${JSON.stringify(badHandle)} -> record_degraded; got ${JSON.stringify(res.problems)}`,
+            );
+        }
+
+        // Invalid id cases (bare \r, leading -) -> record_degraded.
+        for (const badSlotId of [
+            `${noteId(validHandle)}\r`,
+            `-owner_notes[fnv1a:0123456789abcdef]`,
+        ]) {
+            const res = verifyDecisionRecordForRetirement(
+                "dr-o4-bound",
+                {
+                    version: 3,
+                    items: [{ ...validSlot, id: badSlotId }],
+                },
+                notARepo,
+            );
+            assert.equal(res.ok, false, `bad slot id ${JSON.stringify(badSlotId)} must refuse`);
+            assert.equal(res.problems[0].code, "record_degraded");
+        }
+
+        // Invalid revision cases (bare \r, leading -) -> record_degraded.
+        for (const badRev of ["HEAD\r", "-v"]) {
+            const res = verifyDecisionRecordForRetirement(
+                "dr-o4-bound",
+                {
+                    version: 3,
+                    items: [
+                        {
+                            ...validSlot,
+                            carrier: { kind: "commit", revision: badRev },
+                        },
+                    ],
+                },
+                notARepo,
+            );
+            assert.equal(res.ok, false, `bad rev ${JSON.stringify(badRev)} must refuse`);
+            assert.equal(res.problems[0].code, "record_degraded");
+        }
+
+        // Valid empty v3 inventory passes without spawning git.
+        const emptyOk = verifyDecisionRecordForRetirement(
+            "dr-o4-bound-empty",
+            { version: 3, items: [], note: "routine" },
+            notARepo,
+        );
+        assert.deepEqual(emptyOk, { ok: true, problems: [], verified: [] });
+    } finally {
+        fs.rmSync(notARepo, { recursive: true, force: true });
+    }
+});
+
+test("O4 non-ASCII path with core.quotePath=true: committedBlobAt, pinned commit, pinned artifact", () => {
+    const scratch = makeScratchRepo();
+    try {
+        scratch.git(["config", "core.quotePath", "true"]);
+        const id = "dr-o4-nonascii";
+        const handle = "OWNER O4-UTF8: non-ASCII path verifies cleanly even under core.quotePath=true";
+        const rel = "docs/checkpoints/café-decision.md";
+        fs.mkdirSync(path.dirname(path.join(scratch.dir, rel)), { recursive: true });
+        fs.writeFileSync(
+            path.join(scratch.dir, rel),
+            `# café\n\nTask-Card: ${id}\n${handle}\n`,
+        );
+        const sha = commitAll(scratch.git, scratch.dir, "docs: non-ASCII carrier path\n");
+
+        // Non-vacuous setup check: non--z ls-tree quotes the path under core.quotePath=true.
+        const quotedOut = scratch.git(["ls-tree", sha, "--", rel]).stdout;
+        assert.ok(
+            quotedOut.includes('"') || quotedOut.includes("\\303\\251"),
+            `setup: expected core.quotePath=true to quote non-ASCII path; got: ${quotedOut}`,
+        );
+
+        const direct = committedBlobAt(scratch.dir, sha, rel);
+        assert.equal(direct.available, true);
+        assert.equal(direct.tracked, true);
+        assert.ok(direct.blob && direct.blob.includes(handle));
+
+        const pinCommit = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "commit", revision: sha },
+                        handle,
+                        provenance: "owner chat, 2026-12-12 — utf8 path",
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(
+            pinCommit.ok,
+            true,
+            `pinned commit must verify non-ASCII path: ${JSON.stringify(pinCommit)}`,
+        );
+        assert.equal(pinCommit.verified[0].locator, `${sha}:${rel}`);
+
+        const pinArt = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "artifact", path: rel, revision: sha },
+                        handle,
+                        provenance: "owner chat, 2026-12-12 — utf8 path",
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(
+            pinArt.ok,
+            true,
+            `pinned artifact must verify non-ASCII path: ${JSON.stringify(pinArt)}`,
+        );
+        assert.equal(pinArt.verified[0].locator, `${sha}:${rel}`);
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});
+
+test("O4 candidate-path cap (65 anchor-bearing blobs): match past cap -> verifier_unavailable; match before cap -> ok", () => {
+    const scratch = makeScratchRepo();
+    try {
+        const id = "dr-o4-cap";
+        const handle = "OWNER O4-CAP: candidate-path cap honors early hit and refuses truncated miss";
+        const prov = "owner chat, 2026-12-12 — cap test";
+        const capDir = path.join(scratch.dir, "cap");
+        fs.mkdirSync(capDir, { recursive: true });
+        for (let i = 1; i <= 65; i += 1) {
+            const name = `f-${String(i).padStart(3, "0")}.txt`;
+            const body =
+                i === 65
+                    ? `Task-Card: ${id}\n${handle}\n`
+                    : `Task-Card: ${id}\nanchor only ${i}\n`;
+            fs.writeFileSync(path.join(capDir, name), body);
+        }
+        const shaBeyond = commitAll(scratch.git, scratch.dir, "chore: 65 anchor-bearing blobs (hit at 065)\n");
+        const recBeyond = {
+            version: 3,
+            items: [
+                {
+                    id: noteId(handle),
+                    disposition: "verbatim",
+                    carrier: { kind: "commit", revision: shaBeyond },
+                    handle,
+                    provenance: prov,
+                },
+            ],
+        };
+        const resBeyond = verifyDecisionRecordForRetirement(id, recBeyond, scratch.dir);
+        assert.equal(resBeyond.ok, false, "hit only at 65th blob must refuse");
+        assert.equal(resBeyond.problems.length, 1);
+        assert.equal(
+            resBeyond.problems[0].code,
+            "verifier_unavailable",
+            `truncated miss must emit verifier_unavailable; got ${JSON.stringify(resBeyond.problems)}`,
+        );
+        assert.ok(
+            resBeyond.problems[0].detail.includes("65") &&
+                resBeyond.problems[0].detail.includes("64") &&
+                resBeyond.problems[0].detail.includes("NOT established"),
+            `detail must name 65 vs 64 and NOT established; got: ${resBeyond.problems[0].detail}`,
+        );
+
+        // Now place the handle in cap/f-001.txt (within the first 64 sorted paths)
+        // while keeping all 65 anchor-bearing blobs -> must verify ok:true.
+        fs.writeFileSync(
+            path.join(capDir, "f-001.txt"),
+            `Task-Card: ${id}\n${handle}\n`,
+        );
+        const shaBefore = commitAll(scratch.git, scratch.dir, "chore: 65 anchor-bearing blobs (hit at 001)\n");
+        const resBefore = verifyDecisionRecordForRetirement(
+            id,
+            {
+                version: 3,
+                items: [
+                    {
+                        id: noteId(handle),
+                        disposition: "verbatim",
+                        carrier: { kind: "commit", revision: shaBefore },
+                        handle,
+                        provenance: prov,
+                    },
+                ],
+            },
+            scratch.dir,
+        );
+        assert.equal(
+            resBefore.ok,
+            true,
+            `hit before cap must verify even when truncated: ${JSON.stringify(resBefore)}`,
+        );
+        assert.equal(resBefore.verified[0].locator, `${shaBefore}:cap/f-001.txt`);
+    } finally {
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
     }
 });

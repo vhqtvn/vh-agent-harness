@@ -1567,3 +1567,160 @@ test("carrier-doc fallback: named pin — search-mode ARTIFACT carriers verify a
         fs.rmSync(scratch.dir, { recursive: true, force: true });
     }
 });
+
+// O4 pinned-commit fallback integration:
+//   (1) anchor_handle_scattered (handle in commit message, anchor only in a
+//       regular blob) refuses with anchor_handle_scattered + retirement-carrier
+//       note before a carrier doc lands, then retires cleanly once a
+//       *retirement-carrier* doc lands.
+//   (2) Cap-exceeded pinned commit (65 anchor-only blobs) refuses
+//       verifier_unavailable EVEN when a valid *retirement-carrier* doc is
+//       already committed (proves NO fallback on an incomplete/capped scan).
+test("carrier-doc fallback: O4 anchor_handle_scattered rescues on carrier doc; cap-exceeded scan does NOT fall back", () => {
+    const isoRoot = fs.mkdtempSync(path.join(os.tmpdir(), "dr-docfb-o4-"));
+    const prevCoordRoot = process.env.OPENCODE_LOCAL_COORDINATOR_ROOT;
+    process.env.OPENCODE_LOCAL_COORDINATOR_ROOT = isoRoot;
+    bindSessionName(SESSION_ID, ALIAS);
+    const scratch = makeScratchRepo();
+
+    const retire = (id, opts = {}) =>
+        deleteCoordinationTask(SESSION_ID, id, {
+            cwd: "/verification",
+            landingProofRepo: scratch.dir,
+            ...opts,
+        });
+
+    try {
+        commitAll(scratch.git, scratch.dir, "initial: no trailer");
+
+        // (1) anchor_handle_scattered -> refuses with fallback note, then
+        //     retires once *retirement-carrier* doc lands.
+        // Note: the handle MUST NOT embed idScat (an id-embedding handle
+        // would anchor the commit message itself).
+        const idScat = "dr-docfb-o4-scattered";
+        const noteScat =
+            "OWNER NOTE scattered-pin: handle in commit message while anchor sits in blob";
+        const itemScat = noteId(noteScat);
+        writeWorkingCard(isoRoot, idScat, { owner_notes: [noteScat] });
+        const scatteredSha = commitFile(
+            scratch.git,
+            scratch.dir,
+            "notes/scattered-anchor.txt",
+            `Anchor only: ${idScat}\n`,
+            `feat: handle in message only\n\n${noteScat}\n`,
+        );
+        closeout(idScat, [
+            {
+                id: itemScat,
+                disposition: "verbatim",
+                carrier: { kind: "commit", revision: scatteredSha },
+                handle: noteScat,
+                provenance: "owner chat, 2026-12-12 — scattered O4 test",
+            },
+        ]);
+        // Separate landing trailer commit (needed for landing proof).
+        commitAll(
+            scratch.git,
+            scratch.dir,
+            `land ${idScat}\n\nTask-Card: ${idScat}\n`,
+        );
+
+        const refusedScat = retire(idScat);
+        assert.equal(refusedScat.ok, false, "(1) scattered pin must refuse before carrier doc lands");
+        assert.equal(refusedScat.refusal.code, "decision_record_unresolved");
+        assert.equal(refusedScat.refusal.problems.length, 1);
+        assert.equal(
+            refusedScat.refusal.problems[0].code,
+            "anchor_handle_scattered",
+            `(1) expected anchor_handle_scattered; got ${JSON.stringify(refusedScat.refusal.problems)}`,
+        );
+        assert.ok(
+            refusedScat.refusal.problems[0].detail.includes("retirement-carrier"),
+            `(1) refusal detail must include retirement-carrier fallback note; got: ${refusedScat.refusal.problems[0].detail}`,
+        );
+        assert.equal(cardExists(isoRoot, idScat), true, "(1) card survives refusal");
+
+        // Land a convention-matching carrier doc carrying anchor + handle together.
+        commitFile(
+            scratch.git,
+            scratch.dir,
+            "docs/checkpoints/2026-12-12-o4-retirement-carrier.md",
+            `# O4 retirement carrier\n\nTask-Card: ${idScat}\n${noteScat}\n`,
+            "docs: land retirement-carrier doc for scattered pin\n",
+        );
+        const retiredScat = retire(idScat);
+        assert.equal(
+            retiredScat.ok,
+            true,
+            `(1) retirement must succeed once carrier doc lands; got ${JSON.stringify(retiredScat.refusal || retiredScat)}`,
+        );
+        assert.equal(cardExists(isoRoot, idScat), false, "(1) card retired");
+
+        // (2) Cap-exceeded pinned commit (65 anchor-only blobs) with an
+        //     ALREADY-COMMITTED valid *retirement-carrier* doc must STILL
+        //     refuse verifier_unavailable (no fallback on incomplete scan).
+        const idCap = "dr-docfb-o4-cap";
+        const noteCap =
+            "OWNER NOTE dr-docfb-o4-cap: cap-exceeded pinned commit must not invoke carrier-doc fallback";
+        const itemCap = noteId(noteCap);
+        writeWorkingCard(isoRoot, idCap, { owner_notes: [noteCap] });
+
+        // First commit 65 anchor-only blobs (none containing noteCap) at shaCap.
+        const capDir = path.join(scratch.dir, "cap-o4");
+        fs.mkdirSync(capDir, { recursive: true });
+        for (let i = 1; i <= 65; i += 1) {
+            fs.writeFileSync(
+                path.join(capDir, `f-${String(i).padStart(3, "0")}.txt`),
+                `Task-Card: ${idCap}\nanchor only ${i}\n`,
+            );
+        }
+        const shaCap = commitAll(
+            scratch.git,
+            scratch.dir,
+            "chore: 65 anchor-only blobs for cap test\n",
+        );
+
+        // Now land a valid *retirement-carrier* doc AND landing trailer AFTER shaCap
+        // (so shaCap's tree still has exactly 65 anchor-only blobs, while reachable
+        // history DOES have a valid retirement-carrier doc for idCap).
+        commitFile(
+            scratch.git,
+            scratch.dir,
+            "docs/checkpoints/2026-12-12-cap-retirement-carrier.md",
+            `# Cap retirement carrier\n\nTask-Card: ${idCap}\n${noteCap}\n`,
+            `docs: carrier doc + landing trailer\n\nTask-Card: ${idCap}\n`,
+        );
+        closeout(idCap, [
+            {
+                id: itemCap,
+                disposition: "verbatim",
+                carrier: { kind: "commit", revision: shaCap },
+                handle: noteCap,
+                provenance: "owner chat, 2026-12-12 — cap no-fallback test",
+            },
+        ]);
+
+        const refusedCap = retire(idCap);
+        assert.equal(
+            refusedCap.ok,
+            false,
+            "(2) cap-exceeded pinned commit must refuse even when carrier doc exists",
+        );
+        assert.equal(refusedCap.refusal.code, "decision_record_unresolved");
+        assert.equal(refusedCap.refusal.problems.length, 1);
+        assert.equal(
+            refusedCap.refusal.problems[0].code,
+            "verifier_unavailable",
+            `(2) expected verifier_unavailable (NO fallback); got ${JSON.stringify(refusedCap.refusal.problems)}`,
+        );
+        assert.equal(cardExists(isoRoot, idCap), true, "(2) card survives");
+    } finally {
+        if (prevCoordRoot === undefined) {
+            delete process.env.OPENCODE_LOCAL_COORDINATOR_ROOT;
+        } else {
+            process.env.OPENCODE_LOCAL_COORDINATOR_ROOT = prevCoordRoot;
+        }
+        fs.rmSync(isoRoot, { recursive: true, force: true });
+        fs.rmSync(scratch.dir, { recursive: true, force: true });
+    }
+});

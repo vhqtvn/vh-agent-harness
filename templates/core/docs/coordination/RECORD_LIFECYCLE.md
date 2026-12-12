@@ -201,22 +201,41 @@ carrier contains BOTH:
 A commit whose body contains only the card id (the landing trailer)
 satisfies **nothing**. A handle floating in an un-anchored carrier satisfies
 nothing. Each slot names its own carrier; several slots may share one.
+Reachability requires at least one local branch (`refs/heads/*`) to contain
+the commit — detached `HEAD` alone and reflog-only/orphaned commits never
+qualify.
 
-**Carrier-document fallback (2026-11-14):** when a `commit` carrier (pinned
-or search mode) deterministically misses the anchor and/or the handle, the
-retirement verifier ALSO accepts a committed, branch-reachable
-**retirement-carrier document**: a file under one of the durable homes
-(`docs/checkpoints/`, `researches/decisions/`, `researches/sources/`,
-`docs/planning/`) whose **basename contains `retirement-carrier`**, carrying
-the card-id anchor and the item's handle together in one committed blob
-(same-blob rule, cap-bounded history walk). The naming convention IS the
-trust boundary — "any committed doc" is deliberately not a carrier. This
-closes the flow/gate mismatch where closeouts pinned commit carriers to the
-slice commits (trailer anchor, no labels — commit messages authored by the
-committer protocol never carry per-item labels) while the decision content
-was durably preserved in a carrier document. Unresolvable / unreachable /
-unreadable pins and artifact-carrier path misses keep their own honest
-diagnoses (no fallback — a broken declaration is a re-closeout matter).
+**Pinned-commit same-surface contract:** when a `commit` carrier declares a
+`revision`, the resolved local-branch-reachable commit `sha` satisfies the
+slot ONLY when the card-id anchor AND the whitespace-normalized handle appear
+TOGETHER on **one surface** at `sha` — either (a) in the commit message
+itself, or (b) in **one regular committed file blob** (mode `100644` or
+`100755`) at `sha`, discovered via anchor-bearing path scan (`git grep -F -l
+-z -I`, skipping binary files) and verified via full-blob reads (symlinks
+`120000`, directories `040000`, and gitlinks `160000` never qualify).
+Split-surface (message vs blob) and split-blob (Blob A vs Blob B) evidence
+never verify. If more than 64 anchor-bearing blob paths match at `sha` and no
+match is found within the first 64 lexicographically sorted paths, the
+verifier refuses `verifier_unavailable` (absence beyond the cap is not
+established; no fallback).
+
+**Carrier-document fallback (2026-11-14):** when a valid, branch-reachable
+`commit` carrier (pinned or search mode) deterministically misses the anchor
+and/or the handle (`anchor_missing`, `handle_not_in_carrier`, or
+`anchor_handle_scattered`), the retirement verifier ALSO accepts a committed,
+branch-reachable **retirement-carrier document**: a file under one of the
+durable homes (`docs/checkpoints/`, `researches/decisions/`,
+`researches/sources/`, `docs/planning/`) whose **basename contains
+`retirement-carrier`**, carrying the card-id anchor and the item's handle
+together in one committed regular file blob (same-blob rule, cap-bounded
+history walk). The naming convention IS the trust boundary — "any committed
+doc" is deliberately not a carrier. This closes the flow/gate mismatch where
+closeouts pinned commit carriers to the slice commits (trailer anchor, no
+labels — commit messages authored by the committer protocol never carry
+per-item labels) while the decision content was durably preserved in a
+carrier document. Unresolvable / unreachable / unreadable / cap-exceeded pins
+and artifact-carrier path misses keep their own honest diagnoses (no fallback
+— a broken declaration or incomplete scan is never masked).
 
 **Mechanical vs semantic — what the gate proves:**
 
@@ -298,17 +317,20 @@ landing proof) refuses — naming each item — with:
   against committed, branch-reachable state (`revision_not_resolvable`,
   `revision_not_reachable`, `path_never_committed`,
   `path_not_tracked_at_revision`, `path_is_directory_not_file_blob`,
-  `anchor_missing`, `handle_not_in_carrier`, `anchor_handle_scattered`,
-  `verifier_unavailable`), or the stored record is structurally degraded.
-  `anchor_handle_scattered` is the split-evidence refusal: the card-id anchor
-  and the item's handle each exist somewhere in the carrier path's reachable
-  history, but never together in ONE committed revision — a fresh session
-  recovering from the anchor-bearing revision would find no representation
-  there, so split evidence never verifies. For commit carriers, the
+  `path_not_regular_file_blob`, `anchor_missing`, `handle_not_in_carrier`,
+  `anchor_handle_scattered`, `verifier_unavailable`), or the stored record is
+  structurally degraded. `path_not_regular_file_blob` refuses non-regular
+  blob entries such as symlinks (`120000`). `anchor_handle_scattered` is the
+  split-evidence refusal: in artifact search mode, the card-id anchor and the
+  item's handle each exist somewhere in the carrier path's reachable history
+  but never together in ONE committed revision; in pinned-commit mode, the
+  handle sits in the commit message while the anchor lives only in a regular
+  committed blob at that revision — split-surface or split-blob evidence
+  never verifies. For valid, branch-reachable commit carriers, the
   carrier-document fallback (above) runs BEFORE `anchor_missing` /
-  `handle_not_in_carrier` refuse — land a `*retirement-carrier*` document
-  under a durable home carrying the anchor + handle together, and the same
-  retirement re-run verifies.
+  `handle_not_in_carrier` / `anchor_handle_scattered` refuse — land a
+  `*retirement-carrier*` document under a durable home carrying the anchor +
+  handle together, and the same retirement re-run verifies.
 
 ### Compatibility (legacy + in-flight cards)
 

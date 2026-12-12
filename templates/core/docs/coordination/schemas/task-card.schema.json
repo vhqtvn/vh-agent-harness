@@ -356,7 +356,7 @@
                           "revision": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Commit sha or resolvable revision whose message or blob at that committed revision must carry the anchor + handle. Omitted = search reachable commit messages (the landing-commit body pattern). Must not start with \"-\" (option-injection guard)."
+                            "description": "Commit sha or resolvable local-branch-reachable revision whose commit message OR a single regular committed file blob (100644/100755) at that revision must carry the anchor + whitespace-normalized handle together on the same surface. Omitted = search reachable commit messages (the landing-commit body pattern). Must be a single token without CR/LF/NUL and must not start with \"-\" (option-injection guard)."
                           }
                         },
                         "additionalProperties": false

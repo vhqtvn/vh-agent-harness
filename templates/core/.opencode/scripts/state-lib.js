@@ -5636,12 +5636,13 @@ const DECISION_RECORD_SEARCH_CAP = 200;
 //   - path sits under one of the durable homes below (the same homes
 //     artifact-carrier validation names), and
 //   - basename contains DECISION_CARRIER_DOC_NAME_TOKEN.
-// The fallback fires ONLY on deterministic misses of the DECLARED commit
-// carrier (anchor_missing / handle_not_in_carrier). A pin that does not
-// resolve, is not branch-reachable, or whose git read failed keeps its own
-// honest diagnosis — a broken declaration is a re-closeout matter, not a
-// preservation question. Artifact carriers (declared path) keep their own
-// path-scoped search: a wrong path declaration is not masked by the
+// The fallback fires ONLY on deterministic misses of a valid, reachable
+// DECLARED commit carrier (anchor_missing / handle_not_in_carrier /
+// anchor_handle_scattered). A pin that does not resolve, is not
+// branch-reachable, hits an incomplete/capped scan, or whose git read failed
+// keeps its own honest diagnosis — a broken declaration or incomplete scan is
+// never masked by the fallback. Artifact carriers (declared path) keep their
+// own path-scoped search: a wrong path declaration is not masked by the
 // fallback.
 const DECISION_CARRIER_DOC_NAME_TOKEN = "retirement-carrier";
 const DECISION_CARRIER_DOC_ROOTS = Object.freeze([
@@ -5654,6 +5655,12 @@ const DECISION_CARRIER_DOC_ROOTS = Object.freeze([
 // by DECISION_RECORD_SEARCH_CAP revisions). Realistically one or two docs
 // exist per repo; the cap bounds pathological histories.
 const DECISION_CARRIER_DOC_PATH_CAP = 32;
+// Distinct anchor-bearing blob paths examined at a pinned commit revision
+// (discovered via git grep -F -l -z -I). When more than this many paths match
+// and none of the first DECISION_PINNED_BLOB_PATH_CAP lexicographically sorted
+// paths verifies, the verifier refuses verifier_unavailable (content absence
+// beyond the cap is not established).
+const DECISION_PINNED_BLOB_PATH_CAP = 64;
 
 function decisionItemLabel(taskID, itemId, disposition) {
     return `${DECISION_ITEM_LABEL_PREFIX}${taskID}#${itemId} (${disposition})`;
@@ -5840,13 +5847,16 @@ function collectDecisionRecordStructuralErrors(record, taskID) {
             );
         }
         // Item identity.
-        const id = typeof slot.id === "string" ? slot.id.trim() : "";
+        const rawId = typeof slot.id === "string" ? slot.id : "";
+        const id = rawId.trim();
         if (id === "") {
             errors.push(
                 `${at}: id is required — the stable CONTENT-BOUND item identity within the task (owner_notes[fnv1a:<hash>] | open_questions[fnv1a:<hash>] | measured_outcome[fnv1a:<hash>] | last_review[fnv1a:<hash>] | task_reviewed[fnv1a:<hash>]; duplicates of identical content carry .2/.3/… — derived from the item's own text, never its array position).`,
             );
-        } else if (id.includes("\n")) {
-            errors.push(`${at}: id must be a single line.`);
+        } else if (/[\r\n\0]/.test(rawId)) {
+            errors.push(
+                `${at}: id must be a single line (no CR, LF, or NUL characters).`,
+            );
         } else if (id.startsWith("-")) {
             errors.push(
                 `${at}: id must not start with "-" — the id is embedded in the carrier label the verifier searches for, and no user string that git could parse as an option may reach a search position (option injection).`,
@@ -5901,11 +5911,16 @@ function collectDecisionRecordStructuralErrors(record, taskID) {
                 );
             }
             if (carrier.kind === "artifact") {
-                const p =
-                    typeof carrier.path === "string" ? carrier.path.trim() : "";
+                const rawPath =
+                    typeof carrier.path === "string" ? carrier.path : "";
+                const p = rawPath.trim();
                 if (p === "") {
                     errors.push(
                         `${at}: artifact carriers require path — the durable file (docs/checkpoints/, researches/decisions/, researches/sources/, docs/planning/) that will carry the card-id anchor and this item's representation.`,
+                    );
+                } else if (/[\r\n\0]/.test(rawPath)) {
+                    errors.push(
+                        `${at}: carrier path must be a single line (no CR, LF, or NUL characters).`,
                     );
                 } else if (path.isAbsolute(p) || p.includes("..")) {
                     errors.push(
@@ -5914,13 +5929,18 @@ function collectDecisionRecordStructuralErrors(record, taskID) {
                 }
             }
             if (carrier.revision !== undefined) {
-                const rev =
+                const rawRev =
                     typeof carrier.revision === "string"
-                        ? carrier.revision.trim()
+                        ? carrier.revision
                         : "";
+                const rev = rawRev.trim();
                 if (rev === "") {
                     errors.push(
                         `${at}: carrier revision, when present, must be a non-empty string (a commit sha or resolvable revision).`,
+                    );
+                } else if (/[\r\n\0]/.test(rawRev)) {
+                    errors.push(
+                        `${at}: carrier revision must be a single revision token (no CR, LF, or NUL characters).`,
                     );
                 } else if (/\s/.test(rev)) {
                     errors.push(
@@ -5939,9 +5959,9 @@ function collectDecisionRecordStructuralErrors(record, taskID) {
             errors.push(
                 `${at}: handle is required — the per-item representation: for verbatim slots a verbatim single line drawn from the item's own content; for curated/sanitized slots EXACTLY the canonical label.`,
             );
-        } else if (handle.includes("\n")) {
+        } else if (/[\r\n\0]/.test(handle)) {
             errors.push(
-                `${at}: handle must be a single line — the verifier matches it as one line in the committed carrier.`,
+                `${at}: handle must be a single line (no CR, LF, or NUL characters) — the verifier matches it as one line in the committed carrier.`,
             );
         } else if (dispositionOk && slot.disposition === "verbatim") {
             const trimmed = handle.trim();
@@ -6106,9 +6126,10 @@ function collectDecisionItems(task, incoming = {}) {
 // (including line wraps) collapse to single spaces on BOTH the item content
 // and the handle, so a handle may span a wrap in the item's stored text
 // while remaining a verbatim word-sequence. The carrier side applies the
-// same normalization to text it reads in full (commit messages, committed
-// blobs); tree-wide git grep -F checks are line-based by nature and require
-// the handle on one line.
+// same normalization to every surface it reads in full (commit messages,
+// pinned-commit regular blobs discovered via anchor-bearing path scan, and
+// artifact/fallback committed blobs), so wrapped verbatim handles verify in
+// both commit messages and regular committed blobs.
 function normalizeExcerptText(value) {
     return String(value === undefined || value === null ? "" : value)
         .trim()
@@ -6264,14 +6285,23 @@ function gitSpawn(repo, args) {
             cwd: repo,
             encoding: "utf8",
             timeout: 10000,
+            maxBuffer: 16 * 1024 * 1024,
         });
         if (res.error) {
-            return { status: null, stdout: "", stderr: String(res.error.message || "") };
+            return {
+                status: null,
+                stdout: "",
+                stderr: String(res.error.message || ""),
+            };
+        }
+        let stderr = String(res.stderr || "");
+        if (res.status === null && res.signal && stderr.trim() === "") {
+            stderr = `git terminated by signal ${res.signal}`;
         }
         return {
             status: res.status,
             stdout: String(res.stdout || ""),
-            stderr: String(res.stderr || ""),
+            stderr,
         };
     } catch (error) {
         return {
@@ -6282,34 +6312,68 @@ function gitSpawn(repo, args) {
     }
 }
 
-// Resolve a declared revision to a full commit sha (null when unresolvable).
+// Tri-state revision resolution:
+//   { status: "resolved", sha }       — resolved to a full commit sha
+//   { status: "not_found" }           — determinate miss (rev-parse exited 1)
+//   { status: "unavailable", detail } — git read/parse failure (non-git dir,
+//                                       corrupt repo, out-of-range reflog
+//                                       exit 128, spawn/signal error, or
+//                                       unexpected stdout)
 function resolveCommitRevision(repo, revision) {
     const res = gitSpawn(repo, [
         "rev-parse",
         "--verify",
         "--quiet",
+        "--end-of-options",
         `${revision}^{commit}`,
     ]);
-    if (res.status !== 0) {
-        return null;
+    if (res.status === 0) {
+        const sha = res.stdout.trim();
+        if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha)) {
+            return { status: "resolved", sha };
+        }
+        return {
+            status: "unavailable",
+            detail: `unexpected git rev-parse output for "${revision}": ${sha.slice(0, 120)}`,
+        };
     }
-    const sha = res.stdout.trim();
-    return sha === "" ? null : sha;
+    if (res.status === 1) {
+        return { status: "not_found" };
+    }
+    return {
+        status: "unavailable",
+        detail: res.stderr.trim() || `git rev-parse exited ${res.status}`,
+    };
 }
 
-// Branch-generic reachability (mirrors verifyLandingProof's --branches
-// semantic): true iff some local branch tip has the commit as an ancestor.
+// Tri-state local-branch reachability (mirrors verifyLandingProof's
+// --branches semantic; detached HEAD alone NEVER qualifies):
+//   { status: "reachable" }           — ≥1 refs/heads/* tip contains sha
+//   { status: "unreachable" }         — git succeeded and 0 local branches contain sha
+//   { status: "unavailable", detail } — git read failed (non-zero/null exit)
 function isCommitReachableFromBranches(repo, sha) {
     const res = gitSpawn(repo, [
-        "branch",
+        "for-each-ref",
         "--contains",
         sha,
         "--format=%(refname)",
+        "refs/heads",
     ]);
     if (res.status !== 0) {
-        return false;
+        return {
+            status: "unavailable",
+            detail:
+                res.stderr.trim() || `git for-each-ref exited ${res.status}`,
+        };
     }
-    return res.stdout.trim() !== "";
+    const branchRefs = res.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith("refs/heads/"));
+    if (branchRefs.length > 0) {
+        return { status: "reachable" };
+    }
+    return { status: "unreachable" };
 }
 
 // Tri-state commit-message read: { available, contains, stderr }. A failed
@@ -6333,38 +6397,85 @@ function commitMessageContains(repo, sha, marker) {
     };
 }
 
-// Fixed-string search of the whole tree AT a committed revision. git grep
+// Discover anchor-bearing non-binary blob paths AT a committed revision for
+// Option O4 same-surface pinned-commit verification. `git grep -F -l -z -I`
 // exits 0 on match and 1 on no-match (both expected); ANY other exit
-// (including a spawn failure) is UNAVAILABLE — a failed read is never
-// reported as marker-not-found (fail-closed either way; the diagnosis must
-// be honest). Working-tree content is never consulted. The marker is bound
-// with an EXPLICIT `-e`: as a bare positional, a marker with a leading dash
-// (e.g. "-v" = --invert-match) was consumed by git as an OPTION — the sha
-// became the pattern, no revision was searched, git scanned the WORKING
-// TREE inverted and exited 0, and the gate read contains:true (option
-// injection → fail-open deletion). `-e` consumes the next argument as the
-// pattern whatever it starts with; the structural gate additionally
-// refuses dash-prefixed markers at declaration AND retirement.
-function treeAtRevisionContains(repo, sha, marker) {
+// (including a spawn failure or malformed token) is UNAVAILABLE — never a
+// clean miss. `-z` emits NUL-delimited unquoted `<sha>:<path>` tokens even
+// under `core.quotePath=true`; `-I` skips binary files; `-e` binds the
+// anchor pattern explicitly so leading dashes can never parse as options.
+// Working-tree content is never consulted. Candidate paths are deduplicated,
+// sorted lexicographically by UTF-16 code unit, and capped at
+// DECISION_PINNED_BLOB_PATH_CAP (truncation tracked honestly).
+function findAnchorBearingBlobPathsAtRevision(repo, sha, anchorID) {
     const res = gitSpawn(repo, [
         "grep",
         "-F",
-        "--quiet",
+        "-l",
+        "-z",
+        "-I",
         "-e",
-        marker,
+        anchorID,
         sha,
         "--",
     ]);
-    if (res.status === 0) {
-        return { available: true, contains: true, stderr: "" };
-    }
     if (res.status === 1) {
-        return { available: true, contains: false, stderr: "" };
+        return {
+            available: true,
+            paths: [],
+            truncated: false,
+            total: 0,
+            stderr: "",
+        };
     }
+    if (res.status !== 0) {
+        return {
+            available: false,
+            paths: [],
+            truncated: false,
+            total: 0,
+            stderr: res.stderr.trim() || `git grep exited ${res.status}`,
+        };
+    }
+    const prefix = `${sha}:`;
+    const tokens = res.stdout.split("\0");
+    while (tokens.length > 0 && tokens[tokens.length - 1] === "") {
+        tokens.pop();
+    }
+    const unique = new Set();
+    for (const token of tokens) {
+        if (!token.startsWith(prefix)) {
+            return {
+                available: false,
+                paths: [],
+                truncated: false,
+                total: 0,
+                stderr: `unexpected git grep -z output token (expected "${prefix}<path>"): ${token.slice(0, 120)}`,
+            };
+        }
+        const relPath = token.slice(prefix.length);
+        if (relPath === "") {
+            return {
+                available: false,
+                paths: [],
+                truncated: false,
+                total: 0,
+                stderr: `unexpected git grep -z output token with empty path after "${prefix}"`,
+            };
+        }
+        unique.add(relPath);
+    }
+    const sorted = Array.from(unique).sort((a, b) =>
+        a < b ? -1 : a > b ? 1 : 0,
+    );
+    const total = sorted.length;
+    const truncated = total > DECISION_PINNED_BLOB_PATH_CAP;
     return {
-        available: false,
-        contains: false,
-        stderr: res.stderr || `git grep exited ${res.status}`,
+        available: true,
+        paths: sorted.slice(0, DECISION_PINNED_BLOB_PATH_CAP),
+        truncated,
+        total,
+        stderr: "",
     };
 }
 
@@ -6465,32 +6576,51 @@ function discoverCarrierDocPaths(repo) {
 }
 
 // Tri-state committed-blob read: { available, tracked, blob, stderr,
-// missReason }. Reads the COMMITTED blob — never the worktree.
+// missCode, missReason }. Reads the COMMITTED regular file blob (100644 or
+// 100755) — never the worktree, never directories/submodules, never symlinks.
 // `available:false` means the READ failed (spawn failure, corrupt/missing
 // object) and is mapped by the caller to verifier_unavailable — never
 // overstated as path-not-tracked; `available:true, tracked:false` is a
-// DETERMINATE miss (no file blob at that path in that tree), carrying
-// `missReason` when the path resolves to a directory so the caller can
-// NAME that problem instead of a generic not-tracked diagnosis.
+// DETERMINATE miss (no regular file blob at that path in that tree), carrying
+// `missCode` + `missReason` when the path resolves to a directory or a
+// non-regular blob (e.g. symlink mode 120000) so the caller can NAME that
+// problem instead of a generic not-tracked diagnosis.
 //
-// Classification ALWAYS runs an explicit `git ls-tree <rev> -- <path>`
-// object-type probe BEFORE any content read (the `--` keeps the
-// user-supplied path on the pathspec side — it can never parse as an
-// option), on the success path too, because `git show`'s exits cannot
-// separate the shapes:
+// Classification ALWAYS runs an explicit
+// `git --literal-pathspecs ls-tree -z <rev> -- <path>` object-type/mode probe
+// BEFORE any content read (`--literal-pathspecs` prevents glob/magic pathspec
+// expansion; `-z` preserves exact unquoted UTF-8 paths even under
+// `core.quotePath=true`; `--` keeps the path on the pathspec side), on the
+// success path too, because `git show`'s exits cannot separate the shapes:
 //   - `git show <rev>:<dir>` exits 0 and prints the directory LISTING, so
 //     a success-path content read alone cannot tell a file blob from a
 //     directory — and a listing whose FILENAMES happen to contain the
 //     marker would falsely verify (round-3 blocker b-F1: the default
 //     marker is the card-id, and an id-named FILENAME inside the listed
 //     directory made retirement destroy the card unread);
+//   - `git show <rev>:<symlink>` exits 0 and prints the symlink TARGET,
+//     which is a 120000 non-regular blob rather than a durable file;
 //   - `git show`'s non-zero exits do not distinguish "path absent from
 //     the tree" from genuine read failures.
 // The probe entry's path must also equal the declared path EXACTLY: a
 // directory-shaped pathspec (e.g. a trailing slash) makes ls-tree answer
 // with CHILD entries — a directory declaration in disguise.
 function committedBlobAt(repo, sha, targetPath) {
-    const probe = gitSpawn(repo, ["ls-tree", sha, "--", targetPath]);
+    if (
+        typeof targetPath !== "string" ||
+        targetPath === "" ||
+        /[\r\n\0]/.test(targetPath)
+    ) {
+        return { available: true, tracked: false, blob: null, stderr: "" };
+    }
+    const probe = gitSpawn(repo, [
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        sha,
+        "--",
+        targetPath,
+    ]);
     if (probe.status !== 0) {
         return {
             available: false,
@@ -6499,12 +6629,12 @@ function committedBlobAt(repo, sha, targetPath) {
             stderr: probe.stderr || `git ls-tree exited ${probe.status}`,
         };
     }
-    const firstLine = (probe.stdout.split(/\r?\n/)[0] || "").trim();
-    if (firstLine === "") {
+    const firstRecord = probe.stdout.split("\0")[0] || "";
+    if (firstRecord === "") {
         // Determinate miss: nothing at that path in that tree.
         return { available: true, tracked: false, blob: null, stderr: "" };
     }
-    const entry = /^([0-7]+) (\w+) ([0-9a-f]+)\t(.*)$/.exec(firstLine);
+    const entry = /^([0-7]+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/.exec(firstRecord);
     if (!entry) {
         // Cannot classify the probe output — report a failed read, never
         // a guess.
@@ -6512,11 +6642,13 @@ function committedBlobAt(repo, sha, targetPath) {
             available: false,
             tracked: null,
             blob: null,
-            stderr: `unparseable git ls-tree output: ${firstLine.slice(0, 120)}`,
+            stderr: `unparseable git ls-tree output: ${firstRecord.slice(0, 120)}`,
         };
     }
+    const entryMode = entry[1];
     const entryType = entry[2];
     const entryPath = entry[4];
+    const normalizedTargetPath = targetPath.replace(/^(?:\.\/)+/, "");
     if (entryType === "tree" || entryType === "commit") {
         // Determinate miss, honestly named: the path is a directory
         // (submodules are the `commit` shape — `git show` exits 0 on both
@@ -6527,10 +6659,11 @@ function committedBlobAt(repo, sha, targetPath) {
             tracked: false,
             blob: null,
             stderr: "",
+            missCode: "path_is_directory_not_file_blob",
             missReason: `"${targetPath}" at commit ${sha} is a directory, not a file blob — declare the durable file, not its containing directory (a directory listing is not content; filenames in it never verify a marker)`,
         };
     }
-    if (entryPath !== targetPath.replace(/^(?:\.\/)+/, "")) {
+    if (entryPath !== normalizedTargetPath) {
         // Determinate miss, honestly named: the pathspec matched OTHER
         // paths (a directory-shaped declaration, e.g. a trailing slash,
         // makes ls-tree answer with child entries) — no file blob exists
@@ -6540,13 +6673,30 @@ function committedBlobAt(repo, sha, targetPath) {
             tracked: false,
             blob: null,
             stderr: "",
+            missCode: "path_is_directory_not_file_blob",
             missReason: `"${targetPath}" at commit ${sha} matched directory contents, not a file blob — declare the durable file itself (a directory listing is not content; filenames in it never verify a marker)`,
         };
     }
-    const blob = gitSpawn(repo, ["show", `${sha}:${targetPath}`]);
+    if (
+        entryType !== "blob" ||
+        (entryMode !== "100644" && entryMode !== "100755")
+    ) {
+        // Determinate miss, honestly named: non-regular blob entries such
+        // as symlinks (mode 120000) store link-target text rather than
+        // regular file content and must never verify a carrier.
+        return {
+            available: true,
+            tracked: false,
+            blob: null,
+            stderr: "",
+            missCode: "path_not_regular_file_blob",
+            missReason: `"${targetPath}" at commit ${sha} is not a regular file blob (mode ${entryMode}, type ${entryType}) — symlinks and non-regular entries never qualify as durable file carriers`,
+        };
+    }
+    const blob = gitSpawn(repo, ["show", `${sha}:${entryPath}`]);
     if (blob.status !== 0) {
-        // The path IS a tracked blob yet `git show` failed — a genuine
-        // read failure (e.g. corrupt or missing object), never a
+        // The path IS a tracked regular file blob yet `git show` failed — a
+        // genuine read failure (e.g. corrupt or missing object), never a
         // determinate miss.
         return {
             available: false,
@@ -6617,7 +6767,7 @@ function searchCommittedPathForAnchorAndHandle(
         };
     }
     let unavailableDetail = null;
-    let directoryDetail = null;
+    let nonRegularMiss = null;
     let anchorEver = false;
     let handleEver = false;
     // First (newest) revision bearing each half, so the scatter diagnosis
@@ -6633,8 +6783,11 @@ function searchCommittedPathForAnchorAndHandle(
             continue;
         }
         if (read.blob === null) {
-            if (read.missReason && directoryDetail === null) {
-                directoryDetail = `item "${id}": ${read.missReason}`;
+            if (read.missReason && nonRegularMiss === null) {
+                nonRegularMiss = {
+                    code: read.missCode || "path_is_directory_not_file_blob",
+                    detail: `item "${id}": ${read.missReason}`,
+                };
             }
             continue;
         }
@@ -6678,23 +6831,23 @@ function searchCommittedPathForAnchorAndHandle(
     // A walk that stopped at DECISION_RECORD_SEARCH_CAP revisions can
     // never ground a universal-absence claim, in ANY outcome class:
     // revisions beyond the cap were never read, so the miss details below
-    // (deterministic miss AND directory diagnosis) carry the SAME
+    // (deterministic miss AND directory/non-regular diagnosis) carry the SAME
     // diagnostic-certainty qualification as verifier_unavailable (absence
     // beyond the cap is NOT established) while the fail-closed refusal
     // itself is unchanged.
     const truncationSuffix = walkTruncated
         ? ` — the revision walk was capped at ${DECISION_RECORD_SEARCH_CAP} reachable commits touching this path, so absence beyond the cap is NOT established`
         : "";
-    if (directoryDetail !== null) {
-        // A directory diagnosis is per-revision DETERMINATE, but when the
-        // walk was capped only the capped slice was examined — the same
-        // incompleteness class as the truncation-aware returns below, so
-        // the detail carries the truncation suffix and the return keeps
-        // truncated: walkTruncated (carrierDocFallbackVerify then routes
-        // the candidate into unexaminedCandidates with zero caller
-        // changes; the 2026-11-16 dir-truncation fix — the early return
-        // used to drop walkTruncated, letting the universal-absence miss
-        // note fire over a capped walk).
+    if (nonRegularMiss !== null) {
+        // A directory or non-regular-blob diagnosis is per-revision
+        // DETERMINATE, but when the walk was capped only the capped slice
+        // was examined — the same incompleteness class as the
+        // truncation-aware returns below, so the detail carries the
+        // truncation suffix and the return keeps truncated: walkTruncated
+        // (carrierDocFallbackVerify then routes the candidate into
+        // unexaminedCandidates with zero caller changes; the 2026-11-16
+        // dir-truncation fix — the early return used to drop walkTruncated,
+        // letting the universal-absence miss note fire over a capped walk).
         return {
             status: "failed",
             problems: [
@@ -6703,8 +6856,8 @@ function searchCommittedPathForAnchorAndHandle(
                     kind: "item",
                     id,
                     locator: targetPath,
-                    code: "path_is_directory_not_file_blob",
-                    detail: `${directoryDetail}${truncationSuffix}`,
+                    code: nonRegularMiss.code,
+                    detail: `${nonRegularMiss.detail}${truncationSuffix}`,
                 },
             ],
             truncated: walkTruncated,
@@ -6938,19 +7091,14 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
     const repo = repoOverride || repoRoot();
     const problems = [];
     const verified = [];
-    // A degraded record (missing, non-object, or carrying no items array) is
-    // NOT verified: iterating zero items proves nothing and must never read
-    // as "every carrier resolved". Refuse with an honest diagnosis instead
-    // of trusting an empty inventory (the retirement call site additionally
-    // runs the full structural check, so a wrong-version or junk-key shape
-    // is refused there with the specific structural problems; this guard
-    // keeps the verifier itself fail-closed for any caller).
-    if (
-        !record ||
-        typeof record !== "object" ||
-        Array.isArray(record) ||
-        !Array.isArray(record.items)
-    ) {
+    // Direct-boundary validation: validate taskID AND run full structural
+    // validation on `record` BEFORE spawning git so any caller (including
+    // direct callers outside deleteCoordinationTask) fails closed cleanly
+    // with `record_degraded` on invalid taskIDs or structurally malformed
+    // records (dash-prefixed ids/revisions/handles, CR/LF/NUL, missing
+    // provenance, unknown keys, wrong version). Valid empty v3 inventories
+    // ({ version: 3, items: [] }, optional note) pass and return ok:true.
+    if (typeof taskID !== "string") {
         problems.push({
             index: 0,
             kind: "record",
@@ -6958,7 +7106,73 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
             locator: "",
             code: "record_degraded",
             detail:
-                "the stored decision_record is degraded (missing, non-object, or carrying no items array) — it is not a verifiable inventory",
+                "decision_record verification requires a non-empty string taskID",
+        });
+        return { ok: false, problems, verified };
+    }
+    if (/[\r\n\0]/.test(taskID)) {
+        problems.push({
+            index: 0,
+            kind: "record",
+            id: "",
+            locator: "",
+            code: "record_degraded",
+            detail:
+                "decision_record taskID must be a single line (no CR, LF, or NUL characters)",
+        });
+        return { ok: false, problems, verified };
+    }
+    const anchorID = taskID.trim();
+    if (anchorID === "") {
+        problems.push({
+            index: 0,
+            kind: "record",
+            id: "",
+            locator: "",
+            code: "record_degraded",
+            detail:
+                "decision_record verification requires a non-empty string taskID",
+        });
+        return { ok: false, problems, verified };
+    }
+    if (anchorID.startsWith("-")) {
+        problems.push({
+            index: 0,
+            kind: "record",
+            id: "",
+            locator: "",
+            code: "record_degraded",
+            detail:
+                'decision_record taskID must not start with "-" (option-injection guard)',
+        });
+        return { ok: false, problems, verified };
+    }
+    if (anchorID.includes("#")) {
+        problems.push({
+            index: 0,
+            kind: "record",
+            id: "",
+            locator: "",
+            code: "record_degraded",
+            detail:
+                'decision_record taskID must not contain "#" — the carrier label format splits taskID and item id on "#"',
+        });
+        return { ok: false, problems, verified };
+    }
+    const structuralErrors = collectDecisionRecordStructuralErrors(
+        record,
+        anchorID,
+    );
+    if (structuralErrors.length > 0) {
+        structuralErrors.forEach((detail) => {
+            problems.push({
+                index: 0,
+                kind: "record",
+                id: "",
+                locator: "",
+                code: "record_degraded",
+                detail,
+            });
         });
         return { ok: false, problems, verified };
     }
@@ -7004,12 +7218,28 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
         if (carrier.kind === "commit") {
             const declaredRev = String(carrier.revision || "").trim();
             if (declaredRev !== "") {
-                // Pinned-revision commit carrier: resolve, reachability, then
-                // anchor + handle in the MESSAGE (whitespace-normalized) or
-                // any blob at that committed revision (git grep -F -e —
-                // line-based, and handles are single lines by structure).
-                const sha = resolveCommitRevision(repo, declaredRev);
-                if (sha === null) {
+                // Pinned-revision commit carrier (Option O4 same-surface
+                // contract): resolve, local-branch reachability (detached
+                // HEAD never qualifies), then anchor + normalized handle
+                // TOGETHER on ONE surface at `sha` — either (A) the commit
+                // message itself, or (B+C) a single regular committed file
+                // blob (mode 100644/100755) at `sha`, discovered via
+                // `git grep -F -l -z -I` and read via committedBlobAt.
+                // Split-surface (message vs blob) or split-blob (Blob A vs
+                // Blob B) evidence never verifies.
+                const resolved = resolveCommitRevision(repo, declaredRev);
+                if (resolved.status === "unavailable") {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: declaredRev,
+                        code: "verifier_unavailable",
+                        detail: `item "${id}": git could not resolve carrier revision "${declaredRev}": ${resolved.detail}`,
+                    });
+                    return;
+                }
+                if (resolved.status === "not_found") {
                     problems.push({
                         index,
                         kind: "item",
@@ -7020,17 +7250,31 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                     });
                     return;
                 }
-                if (!isCommitReachableFromBranches(repo, sha)) {
+                const sha = resolved.sha;
+                const reach = isCommitReachableFromBranches(repo, sha);
+                if (reach.status === "unavailable") {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: declaredRev,
+                        code: "verifier_unavailable",
+                        detail: `item "${id}": git could not check branch reachability for carrier commit ${sha}: ${reach.detail}`,
+                    });
+                    return;
+                }
+                if (reach.status !== "reachable") {
                     problems.push({
                         index,
                         kind: "item",
                         id,
                         locator: declaredRev,
                         code: "revision_not_reachable",
-                        detail: `item "${id}": carrier commit ${sha} exists but is not reachable from any local branch (reflog-only/orphaned commits do not count)`,
+                        detail: `item "${id}": carrier commit ${sha} exists but is not reachable from any local branch (detached HEAD and reflog-only/orphaned commits do not count)`,
                     });
                     return;
                 }
+                // Step A: commit message (anchor + normalized handle together).
                 const msg = gitSpawn(repo, ["log", "-1", "--format=%B", sha]);
                 if (msg.status !== 0) {
                     problems.push({
@@ -7043,68 +7287,98 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                     });
                     return;
                 }
-                const treeHit = (needle) =>
-                    treeAtRevisionContains(repo, sha, needle);
-                let anchorOk = msg.stdout.includes(taskID);
-                if (!anchorOk) {
-                    const anchorTree = treeHit(taskID);
-                    if (!anchorTree.available) {
-                        problems.push({
-                            index,
-                            kind: "item",
-                            id,
-                            locator: declaredRev,
-                            code: "verifier_unavailable",
-                            detail: `item "${id}": git could not search the tree at commit ${sha}: ${anchorTree.stderr}`,
-                        });
-                        return;
-                    }
-                    anchorOk = anchorTree.contains;
-                }
-                let handleOk = normalizedTextContains(msg.stdout, handle);
-                if (!handleOk) {
-                    const handleTree = treeHit(handle);
-                    if (!handleTree.available) {
-                        problems.push({
-                            index,
-                            kind: "item",
-                            id,
-                            locator: declaredRev,
-                            code: "verifier_unavailable",
-                            detail: `item "${id}": git could not search the tree at commit ${sha}: ${handleTree.stderr}`,
-                        });
-                        return;
-                    }
-                    handleOk = handleTree.contains;
-                }
-                if (anchorOk && handleOk) {
+                const msgAnchor = msg.stdout.includes(anchorID);
+                const msgHandle = normalizedTextContains(msg.stdout, handle);
+                if (msgAnchor && msgHandle) {
                     verified.push({
                         index,
                         kind: "item",
                         id,
                         locator: sha,
-                        how: `card-id anchor + ${handleKind} for "${id}" present at the declared revision`,
+                        how: `card-id anchor + ${handleKind} for "${id}" present in the commit message at the declared revision`,
                     });
                     return;
                 }
-                // Carrier-document fallback (2026-11-14 Class A fix): the
-                // declared commit carrier DETERMINISTICALLY misses the
-                // anchor and/or the handle — the pinned slice commit shape
-                // (trailer anchor, no labels) that produced seven
-                // force-deletions. Before refusing, search committed
-                // retirement-carrier documents for the anchor + handle
-                // together; the fallback proves preservation independently
-                // of the stale pin. Note selection is THREE-way: a
-                // deterministic miss (all candidates discovered and fully
-                // searched, none verified) appends the miss note (naming
-                // the convention); ≥1 unexamined candidate (unreadable
-                // blob / capped walk) appends the QUALIFIED note claiming
-                // neither presence nor absence; a discovery-level
-                // unavailable search appends NOTHING (an unavailable
-                // search never asserts "searched and empty").
+                // Step B+C: single regular committed blob at `sha` carrying
+                // both anchor and normalized handle together.
+                const discovery = findAnchorBearingBlobPathsAtRevision(
+                    repo,
+                    sha,
+                    anchorID,
+                );
+                if (!discovery.available) {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: declaredRev,
+                        code: "verifier_unavailable",
+                        detail: `item "${id}": git could not search the tree at commit ${sha}: ${discovery.stderr}`,
+                    });
+                    return;
+                }
+                let unavailableDetail = null;
+                let regularBlobAnchorPath = null;
+                for (const candidatePath of discovery.paths) {
+                    const read = committedBlobAt(repo, sha, candidatePath);
+                    if (!read.available) {
+                        if (unavailableDetail === null) {
+                            unavailableDetail = `item "${id}": git could not read "${candidatePath}" at commit ${sha}: ${read.stderr}`;
+                        }
+                        continue;
+                    }
+                    if (read.blob === null) {
+                        // Excludes symlinks (120000), trees (040000), and
+                        // gitlinks (160000).
+                        continue;
+                    }
+                    if (!read.blob.includes(anchorID)) {
+                        continue;
+                    }
+                    if (normalizedTextContains(read.blob, handle)) {
+                        verified.push({
+                            index,
+                            kind: "item",
+                            id,
+                            locator: `${sha}:${candidatePath}`,
+                            how: `card-id anchor + ${handleKind} for "${id}" present in the committed blob "${candidatePath}" at the declared revision ${sha}`,
+                        });
+                        return;
+                    }
+                    if (regularBlobAnchorPath === null) {
+                        regularBlobAnchorPath = candidatePath;
+                    }
+                }
+                if (unavailableDetail !== null) {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: declaredRev,
+                        code: "verifier_unavailable",
+                        detail: `no regular committed blob verified at commit ${sha} for item "${id}" and at least one committed-blob read was unavailable — content absence is NOT established: ${unavailableDetail}`,
+                    });
+                    return;
+                }
+                if (discovery.truncated) {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: declaredRev,
+                        code: "verifier_unavailable",
+                        detail: `item "${id}": commit ${sha} has ${discovery.total} anchor-bearing blob paths, exceeding the pinned-commit scan cap of ${DECISION_PINNED_BLOB_PATH_CAP} — no match was found in the first ${DECISION_PINNED_BLOB_PATH_CAP} paths, and content absence beyond the cap is NOT established`,
+                    });
+                    return;
+                }
+                // Step D: determinate no-pair miss on a valid reachable pin.
+                // Run the carrier-document fallback (2026-11-14 Class A fix)
+                // BEFORE refusing so a committed *retirement-carrier* doc
+                // still rescues any determinate miss (anchor_missing,
+                // anchor_handle_scattered, or handle_not_in_carrier).
                 const fallback = carrierDocFallbackVerify(
                     repo,
-                    taskID,
+                    anchorID,
                     handle,
                     id,
                     index,
@@ -7124,26 +7398,36 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                     fallback,
                     handleKind,
                 );
-                if (!anchorOk) {
+                if (!msgAnchor && regularBlobAnchorPath === null) {
                     problems.push({
                         index,
                         kind: "item",
                         id,
                         locator: declaredRev,
                         code: "anchor_missing",
-                        detail: `item "${id}": carrier commit ${sha} carries the card-id anchor "${taskID}" neither in its message nor in any blob at that committed revision — every carrier must be discoverable from the card id after retirement${fallbackNote}`,
+                        detail: `item "${id}": carrier commit ${sha} carries the card-id anchor "${anchorID}" neither in its message nor in any regular committed blob at that revision — every carrier must be discoverable from the card id after retirement${fallbackNote}`,
                     });
+                    return;
                 }
-                if (!handleOk) {
+                if (!msgAnchor && msgHandle && regularBlobAnchorPath !== null) {
                     problems.push({
                         index,
                         kind: "item",
                         id,
                         locator: declaredRev,
-                        code: "handle_not_in_carrier",
-                        detail: `item "${id}": carrier commit ${sha} does not contain the ${handleKind} ("${String(handle).slice(0, 60)}…") in its message or any blob at that committed revision — the declared carrier does not contain THIS item's representation${fallbackNote}`,
+                        code: "anchor_handle_scattered",
+                        detail: `item "${id}": carrier commit ${sha} does not carry the card-id anchor "${anchorID}" and the ${handleKind} together on the same surface — the ${handleKind} is in the commit message while the card-id anchor was found in regular committed blob "${regularBlobAnchorPath}". Split-surface evidence never verifies: a fresh session recovering from the anchor-bearing surface finds no item representation there. Reunite both in the commit message or in one regular committed blob (or land a retirement-carrier document).${fallbackNote}`,
                     });
+                    return;
                 }
+                problems.push({
+                    index,
+                    kind: "item",
+                    id,
+                    locator: declaredRev,
+                    code: "handle_not_in_carrier",
+                    detail: `item "${id}": carrier commit ${sha} carries the card-id anchor "${anchorID}" but no single surface (commit message or one regular committed blob at that revision) carries both the anchor and the ${handleKind} ("${String(handle).slice(0, 60)}…") together — split-surface or split-blob evidence never verifies${fallbackNote}`,
+                });
                 return;
             }
             // Search mode: the landing-commit body pattern — the carrier
@@ -7156,7 +7440,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                 "log",
                 "--branches",
                 "--fixed-strings",
-                `--grep=${taskID}`,
+                `--grep=${anchorID}`,
                 "--format=%H%x1f%B%x1e",
             ]);
             if (res.status !== 0) {
@@ -7180,7 +7464,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                 const sep = rec.indexOf("\x1f");
                 const sha = (sep >= 0 ? rec.slice(0, sep) : rec).trim();
                 const body = sep >= 0 ? rec.slice(sep + 1) : "";
-                if (!sha || !body.includes(taskID)) {
+                if (!sha || !body.includes(anchorID)) {
                     continue;
                 }
                 anchorSeen = true;
@@ -7213,7 +7497,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
             // search appends NOTHING.
             const fallback = carrierDocFallbackVerify(
                 repo,
-                taskID,
+                anchorID,
                 handle,
                 id,
                 index,
@@ -7240,7 +7524,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                     id,
                     locator: "<reachable history>",
                     code: "anchor_missing",
-                    detail: `item "${id}": no reachable commit message carries the card-id anchor "${taskID}" — every carrier must be discoverable from the card id after retirement (the landing trailer makes the landing commit body the natural carrier)${fallbackNote}`,
+                    detail: `item "${id}": no reachable commit message carries the card-id anchor "${anchorID}" — every carrier must be discoverable from the card id after retirement (the landing trailer makes the landing commit body the natural carrier)${fallbackNote}`,
                 });
                 return;
             }
@@ -7257,7 +7541,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
         if (carrier.kind === "artifact") {
             const targetPath = String(carrier.path || "").trim();
             const declaredRev = String(carrier.revision || "").trim();
-            // One committed blob must carry the card-id anchor AND the
+            // One committed regular blob must carry the card-id anchor AND the
             // handle together (whitespace-normalized, so wrapped doc lines
             // still verify).
             const checkBlob = (sha, how) => {
@@ -7273,7 +7557,9 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                 if (read.blob === null) {
                     if (read.missReason) {
                         return {
-                            code: "path_is_directory_not_file_blob",
+                            code:
+                                read.missCode ||
+                                "path_is_directory_not_file_blob",
                             detail: `item "${id}": ${read.missReason}`,
                         };
                     }
@@ -7282,7 +7568,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                         detail: `item "${id}": "${targetPath}" is not tracked as a file blob at commit ${sha}`,
                     };
                 }
-                const anchorOk = read.blob.includes(taskID);
+                const anchorOk = read.blob.includes(anchorID);
                 const handleOk = normalizedTextContains(read.blob, handle);
                 if (anchorOk && handleOk) {
                     verified.push({
@@ -7306,7 +7592,7 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                 if (!miss.anchorOk) {
                     list.push({
                         code: "anchor_missing",
-                        detail: `item "${id}": the committed blob of "${targetPath}" at commit ${miss.sha} does not contain the card-id anchor "${taskID}" — every carrier must be discoverable from the card id after retirement (the documented back-reference convention)`,
+                        detail: `item "${id}": the committed blob of "${targetPath}" at commit ${miss.sha} does not contain the card-id anchor "${anchorID}" — every carrier must be discoverable from the card id after retirement (the documented back-reference convention)`,
                     });
                 }
                 if (!miss.handleOk) {
@@ -7324,8 +7610,19 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                 }));
             };
             if (declaredRev !== "") {
-                const sha = resolveCommitRevision(repo, declaredRev);
-                if (sha === null) {
+                const resolved = resolveCommitRevision(repo, declaredRev);
+                if (resolved.status === "unavailable") {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: `${declaredRev}:${targetPath}`,
+                        code: "verifier_unavailable",
+                        detail: `item "${id}": git could not resolve carrier revision "${declaredRev}": ${resolved.detail}`,
+                    });
+                    return;
+                }
+                if (resolved.status === "not_found") {
                     problems.push({
                         index,
                         kind: "item",
@@ -7336,14 +7633,27 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
                     });
                     return;
                 }
-                if (!isCommitReachableFromBranches(repo, sha)) {
+                const sha = resolved.sha;
+                const reach = isCommitReachableFromBranches(repo, sha);
+                if (reach.status === "unavailable") {
+                    problems.push({
+                        index,
+                        kind: "item",
+                        id,
+                        locator: `${declaredRev}:${targetPath}`,
+                        code: "verifier_unavailable",
+                        detail: `item "${id}": git could not check branch reachability for carrier commit ${sha}: ${reach.detail}`,
+                    });
+                    return;
+                }
+                if (reach.status !== "reachable") {
                     problems.push({
                         index,
                         kind: "item",
                         id,
                         locator: `${declaredRev}:${targetPath}`,
                         code: "revision_not_reachable",
-                        detail: `item "${id}": carrier commit ${sha} exists but is not reachable from any local branch`,
+                        detail: `item "${id}": carrier commit ${sha} exists but is not reachable from any local branch (detached HEAD and reflog-only/orphaned commits do not count)`,
                     });
                     return;
                 }
@@ -7374,14 +7684,15 @@ function verifyDecisionRecordForRetirement(taskID, record, repoOverride) {
             // verdicts, curated summaries, measured outcomes) promoted to a
             // durable file after closeout declared it. Unavailable reads
             // keep b-F2 semantics (an incomplete negative search is never a
-            // confident miss); directory paths keep b-F1 naming; anchor in
-            // one revision + handle in another is a TERMINAL scatter
-            // diagnosis (review F1, 2026-10-27) — split evidence is never
-            // a silent pass, because no single committed blob would carry
-            // the item's representation next to its discoverability anchor.
+            // confident miss); directory/non-regular paths keep named
+            // diagnoses; anchor in one revision + handle in another is a
+            // TERMINAL scatter diagnosis (review F1, 2026-10-27) — split
+            // evidence is never a silent pass, because no single committed
+            // blob would carry the item's representation next to its
+            // discoverability anchor.
             const searched = searchCommittedPathForAnchorAndHandle(
                 repo,
-                taskID,
+                anchorID,
                 handle,
                 targetPath,
                 id,

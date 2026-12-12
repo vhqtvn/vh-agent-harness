@@ -698,7 +698,27 @@ func corpusDigest(tree map[string][]byte) string {
 // rules module's import keeps 70-70; only the corpus digest moved. Only the
 // digest is re-pinned. Same discipline: re-derived before re-pinning, not a
 // re-pin-to-absorb.
-const pinnedCorpusDigest = "55e41f2f0acb0e9e25ddbf8c7855a3a8db21b19a20279cf7572e760007bf8702"
+// Re-derived 2026-12-12 for the Option O4 pinned-commit carrier contract +
+// shared hardening + committedBlobAt narrow fix slice: templates/core/
+// .opencode/scripts/state-lib.js replaced private treeAtRevisionContains with
+// findAnchorBearingBlobPathsAtRevision (git grep -F -l -z -I, capped at
+// DECISION_PINNED_BLOB_PATH_CAP = 64), enforced same-surface pinned-commit
+// verification (commit message or one regular 100644/100755 committed blob),
+// upgraded resolveCommitRevision / isCommitReachableFromBranches to tri-state
+// (rev-parse --end-of-options + for-each-ref refs/heads excluding detached
+// HEAD), added direct-boundary validation + raw CR/LF/NUL rejection in
+// collectDecisionRecordStructuralErrors and verifyDecisionRecordForRetirement,
+// and hardened committedBlobAt (--literal-pathspecs ls-tree -z, non-regular
+// mode 120000 refusal via path_not_regular_file_blob). Pure internal logic
+// and comments — lines 1–13 (imports) and all 74 named exports untouched,
+// eslink FIT grammar preserved (no ++/--, no for..in/do..while). Probe before
+// any pin was touched (`go test -v ./internal/eslink/...`): every non-pin gate
+// (Gate 3, 4b, 5, 6 and all unit/G32 tests) GREEN — counters (62/47/15,
+// 50/0/5, 15/3/32, hub 74 exports) and the 50-row reference ledger IDENTICAL;
+// only this corpus digest moved. Mirrored into the rendered twins by the
+// required `make update`. Same discipline: re-derived before re-pinning, not
+// a re-pin-to-absorb.
+const pinnedCorpusDigest = "049727e78fabdbfd17dcdfb312e0dac5159071a3ec0504cb53a0dd1ae4a6c691"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

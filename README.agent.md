@@ -2572,17 +2572,24 @@ export default function transform({ context }) {
   `Task-Card: <card-id>` trailer reachable from any local branch tip) and
   **retention preservation**. The v3 closeout `decision_record` declares one
   slot per decision item, represented as `verbatim`, `curated`, or
-  `sanitized`; each declared slot must resolve to committed, branch-reachable
-  carrier content containing the card-id anchor and that item's handle
-  together. The landing trailer alone is insufficient.
+  `sanitized`; each declared slot must resolve to committed, local-branch-
+  reachable (`refs/heads/*` — detached `HEAD` alone never qualifies) carrier
+  content containing the card-id anchor and that item's handle together on
+  the same surface (for pinned `commit` carriers: the commit message itself
+  OR one regular committed file blob `100644`/`100755` at that revision,
+  discovered via non-binary path scan up to 64 anchor-bearing blobs;
+  split-surface, split-blob, and symlink entries never verify). The landing
+  trailer alone is insufficient.
 
-  When a `commit` carrier deterministically misses the anchor and/or handle,
-  the gate also accepts a committed, branch-reachable document under
-  `docs/checkpoints/`, `researches/decisions/`, `researches/sources/`, or
-  `docs/planning/` whose basename contains `retirement-carrier`, with both
-  anchor and handle together in one committed blob. This fallback does not
-  rescue unresolvable, unreachable, or unreadable pins, or artifact-carrier
-  path misses.
+  When a valid, branch-reachable `commit` carrier deterministically misses
+  the anchor and/or handle (`anchor_missing`, `handle_not_in_carrier`, or
+  `anchor_handle_scattered`), the gate also accepts a committed,
+  branch-reachable document under `docs/checkpoints/`,
+  `researches/decisions/`, `researches/sources/`, or `docs/planning/` whose
+  basename contains `retirement-carrier`, with both anchor and handle
+  together in one committed regular blob. This fallback does not rescue
+  unresolvable, unreachable, unreadable, or cap-exceeded pins, or
+  artifact-carrier path misses.
 
   `force` is an explicit operator-supplied, emergency-only override of the
   protection gates, including landing and preservation; never auto-retry

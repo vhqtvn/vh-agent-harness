@@ -542,6 +542,64 @@ test("decision-record closeout gate: block required, structure enforced, invento
             }),
             "must be a single line",
         );
+        // Bare CR (\r) rejected in id, handle, carrier.revision, and carrier.path
+        // (checked on raw untrimmed strings so trailing \r is caught too).
+        expectCloseoutRefusal(
+            "dr-handle-guards",
+            "completed",
+            decisionRecordBlock({
+                version: 3,
+                items: [
+                    slot(NOTE_ID + "\r", "verbatim", { kind: "commit" }, NOTE, {
+                        provenance: "owner chat, 2026-12-12",
+                    }),
+                ],
+            }),
+            "id must be a single line",
+        );
+        expectCloseoutRefusal(
+            "dr-handle-guards",
+            "completed",
+            decisionRecordBlock({
+                version: 3,
+                items: [
+                    slot(NOTE_ID, "verbatim", { kind: "commit" }, NOTE + "\r", {
+                        provenance: "owner chat, 2026-12-12",
+                    }),
+                ],
+            }),
+            "handle must be a single line",
+        );
+        expectCloseoutRefusal(
+            "dr-handle-guards",
+            "completed",
+            decisionRecordBlock({
+                version: 3,
+                items: [
+                    slot(NOTE_ID, "verbatim", { kind: "commit", revision: "HEAD\r" }, NOTE, {
+                        provenance: "owner chat, 2026-12-12",
+                    }),
+                ],
+            }),
+            "carrier revision must be a single revision token",
+        );
+        expectCloseoutRefusal(
+            "dr-handle-guards",
+            "completed",
+            decisionRecordBlock({
+                version: 3,
+                items: [
+                    slot(
+                        NOTE_ID,
+                        "verbatim",
+                        { kind: "artifact", path: "docs/checkpoints/cr.md\r" },
+                        NOTE,
+                        { provenance: "owner chat, 2026-12-12" },
+                    ),
+                ],
+            }),
+            "carrier path must be a single line",
+        );
         expectCloseoutRefusal(
             "dr-handle-guards",
             "completed",

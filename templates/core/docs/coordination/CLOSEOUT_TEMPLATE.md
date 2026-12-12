@@ -204,27 +204,33 @@ Rules:
   `task_reviewed[fnv1a:<hash>]`. `<hash>` is an FNV-1a digest of the
   item's own text; duplicate identical items carry a per-content
   occurrence suffix (`.2`, `.3`, …; the first copy has none — never array
-  position). Single line, no leading dash, no `#`. Reordering items loses
-  nothing (identity is content); replacing an item's text in place mints a
-  new id and refuses at retirement until the replacement is declared.
+  position). Single line (no `\r`, `\n`, or NUL), no leading dash, no `#`.
+  Reordering items loses nothing (identity is content); replacing an item's
+  text in place mints a new id and refuses at retirement until the
+  replacement is declared.
 - `disposition` — `verbatim` | `curated` | `sanitized`.
-- `carrier` — `{kind:"commit",revision?}` (content in a reachable commit's
-  message or a blob at that committed revision; revision omitted = the
-  landing-commit body pattern, searched at retirement) or
+- `carrier` — `{kind:"commit",revision?}` (when `revision` is declared,
+  content in that local-branch-reachable commit's message OR in one regular
+  committed file blob — mode `100644`/`100755` — at that revision carrying
+  both the card-id anchor and the whitespace-normalized handle together on
+  the same surface; `revision` omitted = the landing-commit body pattern,
+  searched across reachable commit messages at retirement) or
   `{kind:"artifact",path,revision?}` (a durable file — `docs/checkpoints/`,
   `researches/decisions/`, `researches/sources/`, `docs/planning/` — whose
-  COMMITTED blob carries the anchor + handle). There is deliberately NO
-  inline carrier; working-tree content never counts. For `curated`/
-  `sanitized` slots prefer an artifact carrier pointing at (or a commit
-  carrier backed by) a **retirement-carrier document** — a committed file
-  under those homes whose basename contains `retirement-carrier`: commit
-  messages authored by the committer protocol do not carry decision-item
-  label lines, and at retirement the verifier accepts such documents as a
-  fallback carrier for commit-carrier slots (anchor + handle together in
-  one committed blob — see RECORD_LIFECYCLE.md → "Carrier-document
+  COMMITTED regular file blob carries the anchor + handle; `path` and
+  `revision` must be single-line without `\r`, `\n`, or NUL). There is
+  deliberately NO inline carrier; working-tree content, symlinks, and
+  detached-`HEAD`-only commits never count. For `curated`/`sanitized` slots
+  prefer an artifact carrier pointing at (or a commit carrier backed by) a
+  **retirement-carrier document** — a committed file under those homes whose
+  basename contains `retirement-carrier`: commit messages authored by the
+  committer protocol do not carry decision-item label lines, and at
+  retirement the verifier accepts such documents as a fallback carrier for
+  valid, reachable commit-carrier slots (anchor + handle together in one
+  committed regular blob — see RECORD_LIFECYCLE.md → "Carrier-document
   fallback").
 - `handle` — the per-item representation the verifier checks in the carrier
-  TOGETHER with the card-id anchor:
+  TOGETHER with the card-id anchor (single line, no `\r`, `\n`, or NUL):
   - `verbatim`: a single line copied from that item's own content (≥ 24
     chars trimmed, not the card id, no leading dash). Put the full decision
     text in the landing commit body so the verified carrier and the
