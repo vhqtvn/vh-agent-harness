@@ -2,14 +2,14 @@
   "schema_version": 1,
   "release_base": {
     "kind": "tag",
-    "value": "v0.32.0"
+    "value": "v0.33.0"
   },
-  "evaluated_commit": "3e0bf4606c77b591d9045a9277a11b8b93c3b6b0",
-  "evaluated_tree": "aad124c2a162d2cd37f577a0ca0f45da8dea8c21",
-  "manifest_parent_commit": "3e0bf4606c77b591d9045a9277a11b8b93c3b6b0",
+  "evaluated_commit": "6c5f48938c25e43d69c532c7f09c2c71f4073693",
+  "evaluated_tree": "7f95dcd7ae4c65dfe6124ee2c304c3b7d9558455",
+  "manifest_parent_commit": "6c5f48938c25e43d69c532c7f09c2c71f4073693",
   "reconciliation": {
     "status": "release-prep",
-    "scope": "Manifest for v0.33.0 (pre-R release-prep content). Release arc: v0.32.0 (prior tag; evaluator-derived authoritative release_base) through N = 2205481647a7cdbc5955d2e64caad1c1773024df (docs(corpus): add v0.33.0 release migration note; tree 5b0dacdf17cd3f0c32b02e6284cfb5b1db7dd46b). The arc carries 29 release-content commits (3 feat / 5 fix / 17 docs / 3 test / 1 ci; zero breaking subjects or footers — MINOR by conventional-commit semver, though not purely additive due to the removal of the shipped 65,536-token core output ceiling into opt-in overlay pack zai-max-output-tokens and new refusals in internal/safewrite, 03b8dd0, and 82387d8, all disclosed in templates/migrations/v0.33.0.md) plus ceremony commit N (2205481647a7cdbc5955d2e64caad1c1773024df). Tentative handshake pins (evaluated_commit, manifest_parent_commit, evaluated_tree) are set to N here and MUST be recomputed by releaser Step 3.3 against the committed readiness-artifact commit R before committing M as the final step of the N->R->M landing ceremony. Enumerates all 23 live cards under .local/coordinator/tasks/ (15 re-attested from the v0.32.0 manifest, 8 newly added; 4 retired cards dropped from the v0.32.0 manifest: defer-apply-write-no-follow-toctou, defer-embed-corpus-pycache-managed-output, defer-embed-test-followups-examples-coverage, defer-plain-save-stored-working-lifecycle-projection; plus post-v0.32.0 card defer-maxoutputtokens-migration-note-row retired after N fulfilled its scope). Dispositions: 23 x disclose (6 release_relevance=yes, 17 release_relevance=no; 0 block, 0 override_required).",
+    "scope": "Manifest for v0.33.1 (pre-R release-prep content). Release arc: v0.33.0 (prior tag; evaluator-derived authoritative release_base) through N = 17e018229e39072d305f436057eb800c4e54c686 (docs(corpus): add v0.33.1 release migration note; tree a75cb004414879177f6c210c1593ac3154d91b36). The arc carries 2 release-content fix(coordination): commits (66c2c9d and 00d7aba; zero breaking subjects or footers — PATCH by conventional-commit semver, scoped to completed-card decision-record retirement verification in templates/core/.opencode/scripts/state-lib.js and synced coordination docs/schema descriptions) plus ceremony commit N (17e018229e39072d305f436057eb800c4e54c686). Tentative handshake pins (evaluated_commit, manifest_parent_commit, evaluated_tree) are set to N here and MUST be recomputed by releaser Step 3.3 against the committed readiness-artifact commit R before committing M as the final step of the N->R->M landing ceremony. Enumerates all 23 live cards under .local/coordinator/tasks/ (all 23 re-attested from the v0.33.0 manifest; 0 added, 0 removed). Dispositions: 23 x disclose (6 release_relevance=yes, 17 release_relevance=no; 0 block, 0 override_required).",
     "handshake_status": null,
     "zero_records_confirmed": false
   },
@@ -20,10 +20,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Re-derive the chunk-timeout-backstop opencode-internal premises on the next opencode version bump (citation-rot guard): the backstop's internal-version citations must be re-checked against the bumped engine before any claim that still holds.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate — its owner note states 'no mechanical trigger exists for an upstream-repo event' and makes re-derivation operator-driven on the next OpenCode version bump. The pre-manifest --mode=release-prep baseline did not evaluate this card because release-prep mode skips every standing ID already present in the manifest before trigger evaluation. Its only scoped path, templates/core/.opencode/plugins/chunk-timeout-backstop.js, is untouched in v0.32.0..N. Although cfca9e2 (docs/ai/stream-stall-recovery.md), 87b41fb, 3a9644b, and templates/migrations/v0.33.0.md cite OpenCode v1.19.6 (and compare v1.18.5 vs v1.19.6 for retry ceilings and chunkTimeout/backstop reach), v1.19.6 is the same pinned version already cited in v0.32.0 and no repo OpenCode version bump occurred in v0.32.0..N (git log -i --grep=bump v0.32.0..N matches only 2205481 for the harness semver bump and 2e6efa7 for GitHub Actions Node 24 bumps). Non-release-relevant: the obligation rides an upstream OpenCode version bump outside this release's diff. Disclosed for operator visibility per the all-sources provenance policy. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: the card carries no path_touched predicate (operator-driven on the next OpenCode version bump), and its scoped path templates/core/.opencode/plugins/chunk-timeout-backstop.js is untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). No OpenCode version bump occurred in v0.33.0..N. Non-release-relevant: upstream OpenCode version-bump obligation outside this patch's diff; not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-008-chunk-timeout-backstop-citation-rot.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -32,10 +32,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Verifier follow-up: schedule the proposal paused-delete / blocked-writer permutation arms (the win combinations not yet exercised) into the state-registry verification matrix.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate — its owner note states 'no mechanical trigger; a bare path predicate would self-fire on unrelated state-lib touches' and makes re-derivation operator-driven when JS proposal lock semantics (deleteSkillProposal, loadSkillProposal, setSkillProposalStatus) are next changed in state-lib.js. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. Both scoped paths (templates/core/.opencode/scripts/state-lib.js and templates/core/.opencode/scripts/verify-task-registry.js) are untouched in v0.32.0..N. Commit 0719c4e touched internal/proposals/ledger.go (the Go proposals.Append store), which is a separate surface from the JavaScript skill-proposal store in state-lib.js. Non-release-relevant: test-matrix scheduling debt with no shipped-binary defect; not named in templates/migrations/v0.33.0.md. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: the card carries no path_touched predicate (operator-driven when JS skill-proposal lock semantics — deleteSkillProposal, loadSkillProposal, setSkillProposalStatus — are next changed). Although templates/core/.opencode/scripts/state-lib.js WAS touched in v0.33.0..N by 66c2c9d and 00d7aba, those edits were strictly in decision-record retirement verification / committedBlobAt / structural CR-LF-NUL validation and did NOT touch JS skill-proposal lock semantics (and templates/core/.opencode/scripts/verify-task-registry.js is untouched). Non-release-relevant: test-matrix scheduling debt with no shipped-binary defect; not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-017-proposal-delete-wins-permutation.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -44,10 +44,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "M-a S2 pilot: exercise the interaction-reachability gate (doctor #14) against a genuine interaction-touching closeout from a frontend adopter — today's coverage is synthetic fixtures only.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card's trigger line names templates/overlays/frontend-ui-pilot/skills/interaction-reachability/SKILL.md and references/pilot-runbook.md, and templates/overlays/frontend-ui-pilot/ is untouched in v0.32.0..N (vh-agent-harness defer-triggers reports [valid-waiting] with both targets not-met; the pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation). Non-release-relevant: an S2 pilot-evidence obligation waiting on an operator opening a pilot in a real frontend adopter repo; no interaction-touching change rides v0.33.0 and templates/migrations/v0.33.0.md does not mention frontend-ui-pilot. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: its trigger paths under templates/overlays/frontend-ui-pilot/ (skills/interaction-reachability/SKILL.md and references/pilot-runbook.md) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: an S2 pilot-evidence obligation waiting on a real frontend adopter repo; no interaction-touching change rides v0.33.1 and templates/migrations/v0.33.1.md does not mention frontend-ui-pilot. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-019-interaction-reachability-real-closeout-pilot.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -55,11 +55,11 @@
       "release_relevance": "no",
       "disposition": "disclose",
       "metadata_state": "valid",
-      "summary": "Verdict-receipt obligation: capture a verdict-level live-LLM receipt before ANY claim that the v0.27.0 auto-gate misfire class is resolved; no resolution claim is made by v0.33.0.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate — its owner note states 'no mechanical trigger; condition is disjunctive' — and its scoped path, templates/sys-prompts/auto-gate-classifier.md (along with all of templates/sys-prompts/), is untouched in v0.32.0..N. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. The only commit in v0.32.0..N matching git log -i --grep=auto-gate is 83797e2, which notes that templates/sys-prompts/auto-gate-harness-context.md was deliberately left unchanged. Non-release-relevant: the card's BLOCK upgrade condition (claiming the v0.27.0 auto-gate misfire class is resolved without a live verdict-level receipt) is not met — v0.33.0 changes no auto-gate classifier surface and templates/migrations/v0.33.0.md makes no resolution claim. The live-receipt obligation remains open on its own disjunctive conditions. Disclosed for operator visibility. metadata_state=valid.",
+      "summary": "Verdict-receipt obligation: capture a verdict-level live-LLM receipt before ANY claim that the v0.27.0 auto-gate misfire class is resolved; no resolution claim is made by v0.33.1.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: the card carries no path_touched predicate (disjunctive operator condition), and templates/sys-prompts/auto-gate-classifier.md (along with all of templates/sys-prompts/) is untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: the card's BLOCK upgrade condition is not met — v0.33.1 changes no auto-gate classifier surface and templates/migrations/v0.33.1.md makes no resolution claim. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-021-auto-gate-verdict-level-live-receipt.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -68,10 +68,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Carried pre-existing defect: compaction-primitives.js line 18 is invalid JavaScript (unescaped backticks) in the template and rendered twin, leaving the plugin unloadable.",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate (operator-driven; appeared in the pre-manifest --mode=release-prep advisory fog_cards list). Its scoped path templates/core/.opencode/plugins/compaction-primitives.js (and rendered twin) was touched in v0.32.0..N by 83797e2 to reword two hint strings only; the pre-existing syntax error at line 18 (unescaped backticks failing node --check and recorded as UNKNOWN in internal/eslink/corpus_test.go) was NOT introduced by this arc and was not repaired before this release. Release-relevant and explicitly disclosed: by decision of 2026-12-12 under operator delegation, this pre-existing defect is carried unchanged and explicitly disclosed in templates/migrations/v0.33.0.md (Watch-out 2 bullet 1, What changed table 83797e2 row, and What update handles for you), stating that the plugin remains unloadable and its additional compaction-context rules are absent (while appearing in AGENTS.md, with live recovery behavior unverified). Repair is separate follow-up work on this card. Disposition disclose, not block: defect is pre-existing, not introduced by v0.33.0, and explicitly disclosed per the 2026-12-12 carry-and-disclose decision. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (carried pre-existing defect from v0.33.0). No mechanical path_touched predicate; its scoped path templates/core/.opencode/plugins/compaction-primitives.js (and rendered twin) is untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Release-relevant and explicitly disclosed: carried unchanged and explicitly named in templates/migrations/v0.33.1.md Watch-out 3 bullet 2 ('Pre-existing defects disclosed in v0.33.0 remain open unchanged', referencing templates/migrations/v0.33.0.md Watch-outs 2 and 3: 'compaction-primitives.js remains unloadable due to invalid JavaScript'). Disposition disclose, not block: pre-existing defect not introduced by v0.33.1 and explicitly disclosed. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-compaction-primitives-invalid-js.json",
       "studied_at": "2026-12-10T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -80,10 +80,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Harden the remaining evaluator CLI surfaces: the permissive argument parser in check-s2-holds.mjs, check-defer-triggers --help (--tasks ignore and failure-class count), and stderr forwarding on the wrapper's historical-M anchor check.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). FIRED on scripts/release-tag.sh: two commits in v0.32.0..N touched scripts/release-tag.sh (f724d93 made tag-time G0 subshells hermetic to RELEASE_TAG_PUSH and RELEASE_TAG_MESSAGE_FILE; a00cfc7 removed the stale '(31 names today)' comment); the card's other trigger path, templates/core/.opencode/scripts/check-s2-holds.mjs (and check-defer-triggers.mjs), is untouched in v0.32.0..N. vh-agent-harness defer-triggers reports [valid-waiting] with met: path_touched(scripts/release-tag.sh) and not-met: path_touched(templates/core/.opencode/scripts/check-s2-holds.mjs); the pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation because it already had a manifest entry. Non-release-relevant: hardening debt on non-consumer release and evaluator tooling. Neither f724d93 nor a00cfc7 adds a new caller or argument to check-s2-holds.mjs (the card's always_before condition is not tripped), and v0.33.0 is cut on the classic flow (HEAD = M) rather than exercising the historical-M anchor check whose stderr discard Question 3 tracks. The remaining gaps are non-consumer tooling and are not named in templates/migrations/v0.33.0.md. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired in v0.33.0..N: its trigger paths scripts/release-tag.sh and templates/core/.opencode/scripts/check-s2-holds.mjs (as well as check-defer-triggers.mjs) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: hardening debt on non-consumer release and evaluator tooling not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-evaluator-cli-strictness-followups.json",
       "studied_at": "2026-11-26T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -92,10 +92,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Carried pre-existing defect: exec-ro classifier still admits some write/exec command forms (sort output clusters/-T/--compress-program, uniq IN OUT, date -s, sed short cluster/abbreviation, git grep --open=) without prompting.",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate (operator-driven; appeared in the pre-manifest --mode=release-prep advisory fog_cards list). Its scoped files internal/execro/classifier.go and classifier_test.go were touched in v0.32.0..N by 82387d8, which narrowed exec-ro via real-argv classification, rg --pre/--hostname-bin denials, sort -o... prefix matching, and the quoted-option guard, while leaving the pre-existing residual write/exec forms tracked by this card (sort -ro/-nro/--o=out/--compress-program/-T, uniq IN OUT, date -s/--set, sed -ni/--in-plac=, git grep --open=x) unclosed. Release-relevant and explicitly disclosed: by decision of 2026-12-12 under operator delegation, these pre-existing gaps (narrowed by 82387d8, not introduced by this arc) are carried unchanged and explicitly disclosed in templates/migrations/v0.33.0.md (Watch-out 2 bullet 2: exec-ro still admits some commands that write files or execute programs without prompting and must not be treated as a complete read-only boundary; Watch-out 5 and the 82387d8 What changed row also satisfy the card's owner note requesting migration-note coverage of 82387d8's stricter denials and reviewed loosening). Repair is deferred to an operator-authorized deny-widening slice. Disposition disclose, not block, per the 2026-12-12 carry-and-disclose decision. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (carried pre-existing defect from v0.33.0). No mechanical path_touched predicate; its scoped files internal/execro/classifier.go and classifier_test.go are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Release-relevant and explicitly disclosed: carried unchanged and explicitly named in templates/migrations/v0.33.1.md Watch-out 3 bullet 2 ('Pre-existing defects disclosed in v0.33.0 remain open unchanged', referencing templates/migrations/v0.33.0.md Watch-outs 2 and 3: 'residual exec-ro write/exec command admissions remain unclosed'). Disposition disclose, not block: pre-existing defect not introduced by v0.33.1 and explicitly disclosed. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-execro-classifier-write-exec-forms.json",
       "studied_at": "2026-12-10T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -104,10 +104,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "install over a non-regular profile entry: a named pipe hangs install silently and a symlinked profile is read through at bootstrap (characterized and pinned by 32f1fdf; behavior change awaits operator sign-off).",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate (operator-driven; appeared in the pre-manifest --mode=release-prep advisory fog_cards list). In v0.32.0..N, 32f1fdf added characterization tests in internal/cli/profile_live_entry_test.go pinning install's current behavior over non-regular profile entries (named pipe blocks, directory usage error, symlink followed at bootstrap), while internal/cli/install.go and internal/cli/profile.go were untouched. Release-relevant and disclosed: v0.33.0 ships internal/safewrite (0719c4e) non-regular entry protections across apply-time writes, while install's initial profile read remains an ordinary read; templates/migrations/v0.33.0.md explicitly discloses this remaining limit in Watch-out 3 (Remaining items from v0.32.0 Watch-out 11 & follow-ups, citing 32f1fdf) and summarizes 32f1fdf under Non-consumer changes. Changing install's behavior requires operator sign-off and stays deferred on this card. Disposition disclose, not block: the limit is pinned and explicitly documented, and v0.33.0 claims nothing stronger. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (carried pre-existing defect from v0.33.0). No mechanical path_touched predicate; its scoped files internal/cli/install.go, internal/cli/profile.go, and internal/cli/profile_live_entry_test.go are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Release-relevant and explicitly disclosed: carried unchanged and explicitly named in templates/migrations/v0.33.1.md Watch-out 3 bullet 2 ('Pre-existing defects disclosed in v0.33.0 remain open unchanged', referencing templates/migrations/v0.33.0.md Watch-outs 2 and 3: 'install still reads vh-harness-profile.yml with an ordinary read first at bootstrap'). Disposition disclose, not block: pre-existing limit pinned and explicitly disclosed. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-install-non-regular-profile-entry.json",
       "studied_at": "2026-12-10T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -116,10 +116,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Operator-config experiment (out-of-repo ~/.config/opencode/opencode.json): measure OpenCode overflow and compaction behavior under a raised output cap and test explicit limit.input budgeting.",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate (operator-driven; appeared in the pre-manifest --mode=release-prep advisory fog_cards list). Adjacent commits in v0.32.0..N landed the raised output cap in overlay pack zai-max-output-tokens (f5285f7, 3a9644b), the docker wire receipt checkpoint (87b41fb), and the source-level overflow-budget explanation in docs/ai/stream-stall-recovery.md (cfca9e2), and templates/migrations/v0.33.0.md explicitly discloses the overflow-budget gap (Watch-out 1 bullet 3 and the cfca9e2 What changed row) and notes that long generation >32,000 tokens is unexercised (Watch-out 7). Non-release-relevant: this card scopes an out-of-repo operator-config experiment (~/.config/opencode/opencode.json) requiring separate docker-run and config authorization; v0.33.0 ships no operator-config change and makes no claim that explicit limit.input budgeting has been runtime-validated. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate, and no maxoutputtokens or overflow-budget files were touched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: out-of-repo operator-config experiment (~/.config/opencode/opencode.json); v0.33.1 ships no operator-config change and is not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-opencode-overflow-budget-operator-experiment.json",
       "studied_at": "2026-12-05T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -128,10 +128,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Port the harness plugin surface to opencode v2 (plugins + custom tools) when v2 adoption is scheduled.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate — its owner note states 'no mechanical trigger; upstream event' — and opens when an OpenCode v2 upgrade or adoption is scheduled for this repo. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. In v0.32.0..N, plugin changes under templates/core/.opencode/plugins/ (maxoutputtokens.js replaced by an inert v1 shim in 3a9644b after f5285f7; shell-guard-core.js, shell-guard.js, and compaction-primitives.js updated in 4d3ebf3 and 83797e2) and the new overlay plugin templates/overlays/zai-max-output-tokens/plugins/maxoutputtokens-zai.js (3a9644b) all remain on the OpenCode v1 {id, server} plugin shape. Non-release-relevant: dormant scheduled-work card; no OpenCode v2 adoption rides v0.33.0 and templates/migrations/v0.33.0.md does not mention OpenCode v2. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate (upstream event), and no plugin files under templates/core/.opencode/plugins/ or templates/overlays/ were touched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: dormant scheduled-work card; no OpenCode v2 adoption rides v0.33.1 and templates/migrations/v0.33.1.md does not mention OpenCode v2. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-opencode-v2-plugin-port.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -140,10 +140,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "PARK-FUTURE-WATCH: on the next opencode version bump, re-derive the permission.ask-unreachability premise (the reserve hook deleted by 0a72a57 — verify it has not been reintroduced).",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate; its next_action states 'fires only on opencode version bump (or any change to the installed runtime / refs/opencode pin)'. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. No repo OpenCode version bump occurred in v0.32.0..N: cfca9e2, 87b41fb, 3a9644b, and templates/migrations/v0.33.0.md cite the same pinned v1.19.6 OpenCode version already cited in v0.32.0, and git log -i --grep=bump v0.32.0..N matches only 2205481 (harness semver bump) and 2e6efa7 (GitHub Actions Node 24 runtime bumps). Although v0.32.0..N touched internal/permconfig/tables.go (83797e2, worktree comment sync) and internal/permission/shellguard_*_test.go (4d3ebf3, 83797e2), none of those edits involves permission.ask or an OpenCode runtime bump. Non-release-relevant: upstream runtime watch obligation. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate (fires only on an OpenCode version bump), and no permission or OpenCode runtime files were touched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: upstream runtime watch obligation not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-permission-ask-reintroduction-watch.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -152,10 +152,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Read-only widening (S6): let exec-ro admit git describe, git for-each-ref, git tag --list, sha256sum, cmp, diff -q, which, stat, and bash -n; reword the sed notice (blocked on plugin-contract sibling).",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate — the card's owner note deliberately omitted one because its sibling paths were already touched since v0.32.0 (appeared in the pre-manifest --mode=release-prep advisory fog_cards list). In v0.32.0..N, its scoped files internal/permconfig/tables.go (83797e2, comment sync) and internal/execro/classifier.go / classifier_test.go (82387d8, real-argv classification and rg flag denials) changed, and 4d3ebf3 carved out bare git tag -l/--list and git worktree list at the shell-guard plugin while explicitly leaving wrapped/exec-ro list forms denied (disclosed in templates/migrations/v0.33.0.md What changed 4d3ebf3 row and Watch-out 5). Non-release-relevant: operator-deferred future widening blocked on sibling card defer-shell-guard-plugin-contract-redesign; v0.33.0 does not claim exec-ro admits these commands. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate, and its scoped files (internal/permconfig/tables.go, internal/execro/classifier.go, classifier_test.go) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: operator-deferred future widening blocked on sibling card defer-shell-guard-plugin-contract-redesign; not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-readonly-widening-s6.json",
       "studied_at": "2026-12-10T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -164,10 +164,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "release-tag historical-M: a revision-bound production-observation receipt is owed before any result:proven / production-complete claim about the historical-M flow.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate — its owner note states 'no mechanical trigger' — and captures at a naturally occurring authorized release where HEAD differs from the current derived M and scripts/release-tag.sh evaluates historical-M eligibility. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. Incorporates the 2026-12-07 operator O4 clarification (85e75fb, option C): v0.32.0 is recorded as supersede/classic evidence (historical:false), not a historical-M occurrence, so the original historical-M receipt obligation and acceptance criteria remain unchanged. In v0.32.0..N, scripts/release-tag.sh was touched by f724d93 (hermetic G0 subshells unsetting RELEASE_TAG_PUSH and RELEASE_TAG_MESSAGE_FILE across both classic and historical flows; the combined create-and-push live observation stays separately tracked and is disclosed as unexercised in templates/migrations/v0.33.0.md Watch-out 7) and a00cfc7 (dropped hardcoded doctor-check count comment). Non-release-relevant: claims-obligation (receipt-before-claim) on historical-M mode; v0.33.0 is cut on the classic flow (HEAD = M, historical:false) and templates/migrations/v0.33.0.md makes no result:proven or production-complete claim about historical-M. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate, and scripts/release-tag.sh is untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: claims-obligation (receipt-before-claim) on historical-M mode; v0.33.1 is cut on the classic flow (HEAD = M, historical:false) and templates/migrations/v0.33.1.md makes no result:proven or production-complete claim about historical-M. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-release-tag-production-observation-receipt.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -176,10 +176,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Research-orphan lockout: the activation diagnostic recommends /task-repair, which the stored-working guard refuses, and no operator-recovery route is defined.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired in v0.32.0..N: its trigger path templates/core/.opencode/scripts/state-lib.js is untouched in v0.32.0..N (vh-agent-harness defer-triggers reports [valid-waiting] with state-lib.js not-met; the pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation). Release-relevant and explicitly disclosed: the standing lockout (introduced by the stored-working guard in v0.32.0) remains open in v0.33.0 and is explicitly disclosed in templates/migrations/v0.33.0.md Watch-out 9 ('the research-orphan activation lockout (defer-research-orphan-activation-lockout) remains open'). Disposition disclose, not block: no recovery route is claimed for that shape, and resolution awaits the one solution brief named on the card. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). FIRED on templates/core/.opencode/scripts/state-lib.js: vh-agent-harness defer-triggers reports [READY] with met: path_touched(templates/core/.opencode/scripts/state-lib.js). Reconsidered on fire: 66c2c9d and 00d7aba touched state-lib.js strictly in decision-record retirement verification / committedBlobAt / structural CR-LF-NUL validation and did NOT modify the stored-working activation guard or claim a recovery route. Release-relevant and explicitly disclosed in templates/migrations/v0.33.1.md Watch-out 3 bullet 1: 'defer-research-orphan-activation-lockout remains open unchanged (its path_touched(templates/core/.opencode/scripts/state-lib.js) trigger fires on this patch's state-lib.js edits and is carried via explicit manifest disclosure at release-prep; its scope is untouched): for a research card stored working with no recoverable claim and an incomplete research contract, /resume-task still recommends /task-repair, which the stored-working guard refuses, and no operator-recovery route is defined yet.' Disposition disclose, not block: no recovery route is claimed for that shape, and resolution awaits the one solution brief named on the card. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-research-orphan-activation-lockout.json",
       "studied_at": "2026-11-29T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -188,10 +188,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Close the S4 residuals: unconditional GitHub mirror in coordination.md, residual exec python spellings, committed pins for the new wording, stale scan-surface comments, doctor's hard-coded reports root, and three wording-precision gaps.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired in v0.32.0..N: all three trigger paths (templates/core/.opencode/commands/coordination.md, templates/core/docs/coordination/README.md, internal/cli/doctor_behavioral_closure.go) are untouched in v0.32.0..N (vh-agent-harness defer-triggers reports [valid-waiting] with all three targets not-met; the pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation). One broader files_in_scope file, internal/cli/doctor.go, was touched by 12783ba to register doctor check #29 output-cap-pack without modifying the scan-surface comments or hard-coded .local/coordinator roots tracked here. Non-release-relevant: documentation-precision and diagnostics debt not named in templates/migrations/v0.33.0.md; triage under the card's resolve-first bar and coordinator_dir decision remains open. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired in v0.33.0..N: all three trigger paths (templates/core/.opencode/commands/coordination.md, templates/core/docs/coordination/README.md, internal/cli/doctor_behavioral_closure.go) and internal/cli/doctor.go are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: documentation-precision and diagnostics debt not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-s4-docs-and-diagnostics-residuals.json",
       "studied_at": "2026-11-27T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -200,10 +200,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "session-progress-pilot: remaining live-runtime receipts (live enforce deny-throw, live judge-timeout, ongoing successful judging) required before Phase 2 enforce activation or default-in.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest; release_relevance updated from yes to no for v0.33.0 because templates/overlays/session-progress-pilot/ is untouched in v0.32.0..N). Not fired in v0.32.0..N: neither templates/overlays/session-progress-pilot/plugins/session-progress.js nor scripts/session-progress-judge.js changed in v0.32.0..N (the pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation). Incorporates the v0.32.0 Erratum 3 wording correction (per the card's 2026-12-05 owner note and 2026-12-07 refreshed next_action from slice R10; state of record = 2026-11-28): (a) CLOSED: the initial live-judge leg (first plugin-recorded real LLM judge verdicts captured 2026-10-05) and judge-failure diagnosability (numeric-status receipt observed 2026-11-28 with failed judge rows carrying status 402; closes diagnosability only, not ongoing successful judging; the historical 402 cause is operator-owned); (b) STILL OPEN: (1) live enforce deny-throw observed as the model-visible tool error, (2) live judge-timeout hitting the shared deadline at the live hook seam, and (3) ongoing successful judging under real traffic (slow-path coverage leg). The 2026-12-07 probe also observed host user-level session-progress-llm.json parsing cleanly (jq empty exit 0), clearing operator item O3 without verifying ongoing judging success. None of the card's UPGRADE-TO-BLOCK conditions is met by v0.33.0: session-progress-pilot stays opt-in (3a9644b added only zai-max-output-tokens to the greenfield full recipe), no Phase-2 enforce activation rides v0.33.0, no plugin/judge file changed, and templates/migrations/v0.33.0.md makes no session-progress-pilot live-completion claim. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired in v0.33.0..N: templates/overlays/session-progress-pilot/ (including plugins/session-progress.js and scripts/session-progress-judge.js) is untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: session-progress-pilot stays opt-in, no Phase-2 enforce activation rides v0.33.1, and templates/migrations/v0.33.1.md makes no session-progress-pilot live-completion claim. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-session-progress-live-receipts.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -212,10 +212,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Carried pre-existing defect: decide what the shell-guard plugin guarantees (A vs C+), close bare/wrapped coverage gaps and the unanchored inspector carve-out, and fix the stale auto-gate-harness-context.md deny-floor claim.",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate (operator-driven A vs C+ decision; appeared in the pre-manifest --mode=release-prep advisory fog_cards list). In v0.32.0..N, scoped files shell-guard-core.js and forbidden-patterns.core.js were touched by 4d3ebf3 (bare git list and exec-ro grep carve-outs), and 83797e2 synced comments/remedy text in shell-guard-core.js, shell-guard.js, forbidden-patterns.core.js, and internal/permconfig/tables.go without changing deny decisions, while templates/sys-prompts/auto-gate-harness-context.md (lines 34-42) was deliberately left unchanged pending operator decision. The pre-existing coverage gaps (unanchored bash -c inspector carve-out, bare rg --pre=..., wrapped find -exec / sed e forms, and the overstated deny floor in auto-gate-harness-context.md) were NOT introduced by this arc. Release-relevant and explicitly disclosed: by decision of 2026-12-12 under operator delegation, these pre-existing gaps are carried unchanged and explicitly disclosed in templates/migrations/v0.33.0.md (Watch-out 2 bullet 3; also the 82387d8 What changed row notes the JS plugin was not changed and does not deny bare rg --pre=...). Redesign is deferred pending operator A vs C+ sign-off. Disposition disclose, not block, per the 2026-12-12 carry-and-disclose decision. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (carried pre-existing defect from v0.33.0). No mechanical path_touched predicate; its scoped files (shell-guard-core.js, shell-guard.js, forbidden-patterns.core.js, internal/permconfig/tables.go, templates/sys-prompts/auto-gate-harness-context.md) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Release-relevant and explicitly disclosed: carried unchanged and explicitly named in templates/migrations/v0.33.1.md Watch-out 3 bullet 2 ('Pre-existing defects disclosed in v0.33.0 remain open unchanged', referencing templates/migrations/v0.33.0.md Watch-outs 2 and 3: 'shell-guard plugin coverage gaps and overstated classifier prompt deny floor remain'). Disposition disclose, not block: pre-existing defect not introduced by v0.33.1 and explicitly disclosed. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-shell-guard-plugin-contract-redesign.json",
       "studied_at": "2026-12-10T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -224,10 +224,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Carried pre-existing defect: malformed or adversarial project rule files (forbidden-patterns.project.js) can refuse commands via TypeError or disable enforcement via custom iterators/getters, and doctor does not catch every case.",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate — the card's owner note deliberately omitted one because sibling paths were already touched since v0.32.0 (appeared in the pre-manifest --mode=release-prep advisory fog_cards list). In v0.32.0..N, scoped files shell-guard-core.js, forbidden-patterns.js, internal/schema/forbidden_patterns.go, and internal/permission/shellguard_hook_test.go were touched by 4d3ebf3 and 83797e2 (carve-outs and comment/doc sync only; no rule-schema enforcement change). The pre-existing defects (malformed project rule causing TypeError refusals, custom Symbol.iterator or re getter replacing RegExp.prototype.test disabling enforcement on populated project rule files, and doctor validator blind spots) were NOT introduced by this arc, and the default forbidden-patterns.project.js scaffold ships blank. Release-relevant and explicitly disclosed: by decision of 2026-12-12 under operator delegation, carried unchanged and explicitly disclosed in templates/migrations/v0.33.0.md (Watch-out 2 bullet 4). Repair is deferred behind sibling card defer-shell-guard-plugin-contract-redesign. Disposition disclose, not block, per the 2026-12-12 carry-and-disclose decision. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (carried pre-existing defect from v0.33.0). No mechanical path_touched predicate; its scoped files (shell-guard-core.js, forbidden-patterns.js, internal/schema/forbidden_patterns.go, internal/permission/shellguard_hook_test.go) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Release-relevant and explicitly disclosed: carried unchanged and explicitly named in templates/migrations/v0.33.1.md Watch-out 3 bullet 2 ('Pre-existing defects disclosed in v0.33.0 remain open unchanged', referencing templates/migrations/v0.33.0.md Watch-outs 2 and 3: 'malformed/adversarial populated project rule-file edge cases remain'). Disposition disclose, not block: pre-existing defect not introduced by v0.33.1 and explicitly disclosed. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-shell-guard-rule-schema-fail-closed.json",
       "studied_at": "2026-12-10T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -236,10 +236,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Residual minor review notes from the maxoutputtokens lane (cfca9e2 stream-stall doc, 3a9644b pack README/logging hygiene, 12783ba output-cap-pack doctor check); whole-lane ship review APPROVE (advisory).",
-      "reason": "New record 2026-12-12 for the v0.32.0..N arc of v0.33.0. No mechanical path_touched predicate (operator-driven; appeared in the pre-manifest --mode=release-prep advisory fog_cards list). Tracks minor, non-blocking review residuals collected after cfca9e2 (stream-stall-recovery.md wording details, item A), 12783ba (doctor check #29 symlinked-config SKIP wording and phrasing details, item B), 3a9644b (pack README dev-repo checkpoint link, item C; maxoutputtokens-zai.js stderr logging of JSON parse error / wrong-typed enabled value via JSON.stringify, item D — not a credential store, no secret leak), and a checkpoint claim-narrowing note (item E). The whole-lane ship review on 2026-12-06 returned APPROVE (advisory) with zero blocking issues, and templates/migrations/v0.33.0.md accurately covers cfca9e2, 3a9644b, and 12783ba (including Watch-out 1 and check #29 detection limits). Non-release-relevant: low-priority tidy-up debt awaiting operator choice to batch-tidy or retire. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate, and its scoped files (stream-stall-recovery.md, zai-max-output-tokens pack, doctor check #29) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: low-priority tidy-up debt not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-stream-stall-overflow-guidance-landing.json",
       "studied_at": "2026-12-06T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -248,10 +248,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Widen degraded-card repair with DoR-field fills (files_in_scope / success_criteria / validation_plan) under stored-status authorization.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate; its next_action names its re-entry conditions (a concrete re-emerged DoR-fill need, the missing-fields policy driven to verdict first, and the binding 2026-11-16 staged-source fill table). The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. Both templates/core/.opencode/scripts/state-lib.js and tests/scripts/task-repair-deadlock-restage.test.js are untouched in v0.32.0..N. Non-release-relevant: dormant feature widening not named in templates/migrations/v0.33.0.md. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate. Although templates/core/.opencode/scripts/state-lib.js WAS touched in v0.33.0..N by 66c2c9d and 00d7aba, those edits were strictly in decision-record retirement verification / committedBlobAt / structural CR-LF-NUL validation and did NOT touch degraded-card DoR-fill repair (and tests/scripts/task-repair-deadlock-restage.test.js is untouched). Non-release-relevant: dormant feature widening not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-taskcard-repair-dor-fill-widening.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -260,10 +260,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Uniform 10000 steps backstop: only-fence claim guard + post-detector retune (the backstop must not be described as more than a fence).",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate — its owner note states 'no mechanical trigger' — and is an operator-driven claim guard. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. Both templates/core/opencode.jsonc.tmpl and templates/overlays/session-progress-pilot/ are untouched in v0.32.0..N. (git log -i --grep=backstop v0.32.0..N matches 83797e2 for the Go git-mutation backstop docs sync and cfca9e2 for chunk-timeout-backstop reach, neither involving the uniform 10000-step fence.) Non-release-relevant: the card's BLOCK condition (claiming unattended/overnight sessions are 'safely bounded' while the session-progress detector is unpromoted) is not met — templates/migrations/v0.33.0.md makes no such claim. Disclosed for operator visibility. metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate (operator-driven claim guard), and templates/core/opencode.jsonc.tmpl and templates/overlays/session-progress-pilot/ are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: templates/migrations/v0.33.1.md makes no claim that unattended/overnight sessions are 'safely bounded'. Disclosed for operator visibility. metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/defer-uniform-backstop-only-fence-claim-guard.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -272,10 +272,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Feature candidate (security-sensitive): a scoped project-declared engine-allow seam — allowing projects to declare narrowly-scoped engine allowances.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). FIRED on templates/core/.opencode/plugins/shell-guard-core.js: two commits in v0.32.0..N touched that trigger path (4d3ebf3 exempted bare git tag -l/--list and git worktree list in the walker via GIT_READONLY_LIST_FORM_RE; 83797e2 synced degraded-mode and allowlist comments only), while the other trigger path internal/permconfig/dead_grant_lint.go is untouched. vh-agent-harness defer-triggers reports [READY] with met: path_touched(templates/core/.opencode/plugins/shell-guard-core.js) and not-met: path_touched(internal/permconfig/dead_grant_lint.go); the pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation because it already had a manifest entry. Reconsidered on fire per the card's next_action terms: neither 4d3ebf3 nor 83797e2 introduces a project-declared engine-allow seam or satisfies the card's reopen evidence bar (a fresh required command under a read-only role with reproducible denial and authorized-routing-unsuitable proof), and the adjacent plugin-contract decision (defer-shell-guard-plugin-contract-redesign) remains parked pending operator A vs C+ choice; therefore the park stands. Non-release-relevant: unstarted security-sensitive feature candidate, not a defect or obligation. Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired in v0.33.0..N: both trigger paths (templates/core/.opencode/plugins/shell-guard-core.js and internal/permconfig/dead_grant_lint.go) are untouched in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: unstarted security-sensitive feature candidate, not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/scoped-project-engine-allow-seam.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     },
     {
@@ -284,10 +284,10 @@
       "disposition": "disclose",
       "metadata_state": "valid",
       "summary": "Pin the H compaction contract onto native-engine's compaction wire (P5+): encode the harness's compaction-summary discipline as a contract against the native engine's compaction callback surface.",
-      "reason": "Re-attested 2026-12-12 for the v0.32.0..N arc of v0.33.0 (standing record carried from the v0.32.0 manifest). Not fired: the card carries no path_touched predicate; its re-derivation condition in next_action is the native-engine branch landing or being rebased onto main. The pre-manifest --mode=release-prep baseline skipped this standing ID before trigger evaluation. internal/session/compaction.go (the native-engine wire file named in next_action) is still not tracked on main (git ls-files internal/session/compaction.go is empty). (git log -i --grep=compaction v0.32.0..N matches 83797e2 for compaction-primitives.js hint text, cfca9e2 for OpenCode compaction.reserved docs, and f5285f7, none involving the native-engine branch or its compaction wire.) Non-release-relevant: blocked-on-absent-evidence roadmap task. Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
+      "reason": "Re-attested 2026-12-13 for the v0.33.0..N arc of v0.33.1 (standing record carried from the v0.33.0 manifest). Not fired: no mechanical path_touched predicate (re-derivation condition is the native-engine branch landing or being rebased onto main), and internal/session/compaction.go remains untracked on main with no compaction-wire changes in v0.33.0..N (66c2c9d, 00d7aba, 17e0182). Non-release-relevant: blocked-on-absent-evidence roadmap task not named in templates/migrations/v0.33.1.md. Disclosed for operator visibility per the all-sources provenance policy (non-defer-prefix transport card explicitly enumerated). metadata_state=valid.",
       "source_ref": ".local/coordinator/tasks/task-2026-10-18t11-11-45-pin-the-h-compaction-contract-onto-native-engine-s-compaction-wire-p5.json",
       "studied_at": "2026-11-23T00:00:00Z",
-      "reviewed_at": "2026-12-12T00:00:00Z",
+      "reviewed_at": "2026-12-13T00:00:00Z",
       "override": null
     }
   ]
