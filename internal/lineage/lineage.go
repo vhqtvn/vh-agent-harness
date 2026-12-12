@@ -16,13 +16,16 @@ package lineage
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"gopkg.in/yaml.v3"
 )
 
@@ -131,6 +134,14 @@ const fileHeader = `# lineage.yml - S1 render lineage (decision D3-B).
 # Do not hand-edit; the harness rewrites this file on render/update.
 `
 
+// ensureLineageDir creates the .vh-agent-harness directory under targetDir
+// (card explicit exclusion W05). Keeping os.MkdirAll in this unexported
+// package-level helper lets the type-checked static pin (TestSafewriteStaticPin
+// Rule 4) verify its exact caller across the repository.
+func ensureLineageDir(targetDir string) error {
+	return os.MkdirAll(filepath.Join(targetDir, DirName), 0o755)
+}
+
 // Write serializes the lineage as YAML to DirName/FileName under targetDir,
 // creating the directory as needed. The output is deterministic for a given
 // Lineage value (struct field order is fixed; SelectedKeys is sorted first).
@@ -140,7 +151,7 @@ func (l *Lineage) Write(targetDir string) error {
 	}
 	// Normalize SelectedKeys so identical lineages produce identical bytes.
 	l.Answers.SelectedKeys = sortedDedup(l.Answers.SelectedKeys)
-	if err := os.MkdirAll(filepath.Join(targetDir, DirName), 0o755); err != nil {
+	if err := ensureLineageDir(targetDir); err != nil {
 		return err
 	}
 	data, err := yaml.Marshal(l)
@@ -148,7 +159,7 @@ func (l *Lineage) Write(targetDir string) error {
 		return err
 	}
 	data = append([]byte(fileHeader), data...)
-	return os.WriteFile(FilePath(targetDir), data, 0o644)
+	return safewrite.Overwrite(FilePath(targetDir), data, 0o644)
 }
 
 // Read loads the lineage file under targetDir. A missing file returns (nil, nil)
@@ -157,20 +168,49 @@ func (l *Lineage) Write(targetDir string) error {
 // Read also runs AssertLineageOnly and surfaces any S2/S3/S4 leak as an error,
 // so a lineage file that has drifted into policy territory is never silently
 // honored.
+//
+// Callers running inside or after the apply destination preflight MUST use
+// ReadNoFollow instead so a non-regular entry at the lineage path is refused
+// immediately without blocking or following a symbolic link.
 func Read(targetDir string) (*Lineage, error) {
-	data, err := os.ReadFile(FilePath(targetDir))
+	p := FilePath(targetDir)
+	data, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	return parseLineage(p, data)
+}
+
+// ReadNoFollow loads the lineage file under targetDir through a no-follow,
+// non-blocking, regular-file-checked descriptor read
+// (safewrite.ReadRegularNoFollow). An absent file returns (nil, nil), matching
+// Read. A non-regular entry (symbolic link — live or dangling — directory,
+// named pipe, socket, or device) is refused immediately with
+// *safewrite.NonRegularError (wrapping safewrite.ErrNonRegular) naming the
+// path, entry kind, and remedy, without blocking or following links. Fails
+// closed with safewrite.ErrUnsupported on unlisted platforms.
+func ReadNoFollow(targetDir string) (*Lineage, error) {
+	p := FilePath(targetDir)
+	data, err := safewrite.ReadRegularNoFollow(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return parseLineage(p, data)
+}
+
+func parseLineage(path string, data []byte) (*Lineage, error) {
 	if err := AssertLineageOnly(data); err != nil {
 		return nil, fmt.Errorf("lineage authority hygiene: %w", err)
 	}
 	var l Lineage
 	if err := yaml.Unmarshal(data, &l); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", FilePath(targetDir), err)
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return &l, nil
 }

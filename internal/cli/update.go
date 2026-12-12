@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/renderstate"
 	"github.com/vhqtvn/vh-agent-harness/internal/runshape"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
 
@@ -314,7 +316,7 @@ func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string
 	// defaults rather than refusing, so `update` can also adopt a pre-seam tree.
 	// An unreadable lineage is warned but not fatal (proceed with defaults).
 	answers := installRenderAnswers(abs)
-	if _, lerr := lineage.Read(abs); lerr != nil {
+	if _, lerr := lineage.ReadNoFollow(abs); lerr != nil {
 		fmt.Fprintf(out, "update: warning: lineage unreadable (%v); proceeding with default answers\n", lerr)
 	}
 
@@ -633,6 +635,10 @@ func orphanPathEscapesTarget(target, destPath string) bool {
 //     could not be built (refuse-safe).
 //   - DestModified (operator hand-edited the rendered file): ALWAYS refused and
 //     reported for manual `rm` — never auto-deleted.
+//   - DestRefused (standing validation or no-follow read refused the path:
+//     traversal escape, symbolic link, FIFO, directory, non-directory ancestor,
+//     or unreadable/unsupported open): ALWAYS refused and reported with path,
+//     entry kind, and remedy — never auto-deleted.
 //   - DestMissing (already gone): skipped.
 //
 // Nothing outside report.Orphans is ever touched: non-orphan and project-owned
@@ -671,6 +677,14 @@ func applyPruneOrphans(out io.Writer, target string, cls *substrate.Classifier, 
 		case renderstate.DestModified:
 			counts.refused++
 			fmt.Fprintf(out, "  refuse (hand-edited; remove manually): %s  [from pack %q]\n", o.DestinationPath, o.OverlayPack)
+		case renderstate.DestRefused:
+			if orphanPathEscapesTarget(target, o.DestinationPath) {
+				counts.refused++
+				fmt.Fprintf(out, "  refuse (destination escapes target — possible path traversal; remove manually): %s\n", o.DestinationPath)
+				continue
+			}
+			counts.refused++
+			fmt.Fprintf(out, "  refuse (%s): %s\n", formatOrphanRefusalReason(target, o.DestinationPath, o.ReadErr), o.DestinationPath)
 		case renderstate.DestUnchanged:
 			// B1 path-containment guard (runs before the dry-run/live split so a
 			// traversal destination is refused in BOTH modes): a destination that
@@ -685,6 +699,16 @@ func applyPruneOrphans(out io.Writer, target string, cls *substrate.Classifier, 
 			if cls == nil || isProjectOwnedOrphan(cls, o.DestinationPath) {
 				counts.refused++
 				fmt.Fprintf(out, "  refuse (project-owned or classifier unavailable; remove manually): %s\n", o.DestinationPath)
+				continue
+			}
+			// Standing ancestor-and-leaf validation before unlink (W17): refuse
+			// any non-directory ancestor or non-regular leaf in both dry-run and
+			// live modes. Residuals: an ancestor directory swapped after this
+			// check, or a regular file swapped between the digest read and
+			// os.Remove, remain outside final-component protection.
+			if err := safewrite.ValidateStandingPath(target, o.DestinationPath); err != nil {
+				counts.refused++
+				fmt.Fprintf(out, "  refuse (%s): %s\n", formatOrphanRefusalReason(target, o.DestinationPath, err), o.DestinationPath)
 				continue
 			}
 			if dryRun {
@@ -713,6 +737,37 @@ func applyPruneOrphans(out io.Writer, target string, cls *substrate.Classifier, 
 	fmt.Fprintf(out, "prune-orphans summary: %d file(s) %s, %d refused for manual removal, %d skipped\n",
 		counts.pruned, deletedWord, counts.refused, counts.skipped)
 	return counts
+}
+
+// formatOrphanRefusalReason formats the path, entry kind, and remedy for a
+// refused orphan destination (non-regular leaf/ancestor or unreadable open)
+// without claiming anything was written or unlinked.
+func formatOrphanRefusalReason(target, destPath string, err error) string {
+	const fallbackRemedy = "remove or move the entry aside by hand, then re-run the command"
+	var nr *safewrite.NonRegularError
+	if errors.As(err, &nr) {
+		pathLabel := destPath
+		if nr.Path != "" {
+			if rel, rerr := filepath.Rel(target, nr.Path); rerr == nil && rel != "" && !strings.HasPrefix(rel, "..") {
+				pathLabel = filepath.ToSlash(rel)
+			} else {
+				pathLabel = nr.Path
+			}
+		}
+		kind := nr.Kind
+		if kind == "" {
+			kind = "a non-regular entry"
+		}
+		remedy := nr.Remedy
+		if remedy == "" {
+			remedy = fallbackRemedy
+		}
+		return fmt.Sprintf("non-regular path or ancestor: %s is %s; nothing was unlinked; %s", pathLabel, kind, remedy)
+	}
+	if err != nil {
+		return fmt.Sprintf("destination read refused: %v; nothing was unlinked; %s", err, fallbackRemedy)
+	}
+	return fmt.Sprintf("destination read refused; nothing was unlinked; %s", fallbackRemedy)
 }
 
 // defaultAnswers returns the project_name/project_slug derived from the target
@@ -776,22 +831,50 @@ func defaultUpdateConfirm(out io.Writer, target string) bool {
 
 // installRenderAnswers returns the install-identity render answers recovered
 // from the S1 lineage record (project_name/project_slug/coordinator_dir the
-// operator chose at install), falling back to defaultAnswers(target) when there
-// is no lineage or it carries no raw values (a pre-seam tree, or a lineage
-// written before AnswersRef.Values existed). doctor and update use this as the
-// base so a re-render is faithful to the original install instead of the target
-// dir basename: without it, the harness-token-bearing managed files
-// ({PROJECT_NAME}/{PROJECT_SLUG}/{COORDINATOR_DIR}) would false-flag managed
-// drift on doctor and get silently rewritten on update whenever the install
-// name/slug differ from the dir basename. The returned map is a defensive copy
-// (the lineage's internal map is never aliased).
+// operator chose at install) via lineage.ReadNoFollow, falling back to
+// defaultAnswers(target) when there is no lineage or it carries no raw values
+// (a pre-seam tree, or a lineage written before AnswersRef.Values existed).
+// doctor and update use this as the base so a re-render is faithful to the
+// original install instead of the target dir basename: without it, the
+// harness-token-bearing managed files ({PROJECT_NAME}/{PROJECT_SLUG}/
+// {COORDINATOR_DIR}) would false-flag managed drift on doctor and get silently
+// rewritten on update whenever the install name/slug differ from the dir
+// basename. The returned map is a defensive copy (the lineage's internal map is
+// never aliased).
+//
+// Post-preflight callers that must propagate a non-regular or unsupported
+// lineage refusal (composeAgentsMd / renderAgentsCoreTemplate) call
+// installRenderAnswersNoFollow instead.
 func installRenderAnswers(target string) map[string]string {
-	if lin, err := lineage.Read(target); err == nil && lin != nil && len(lin.Answers.Values) > 0 {
+	answers, err := installRenderAnswersNoFollow(target)
+	if err != nil {
+		return defaultAnswers(target)
+	}
+	return answers
+}
+
+// installRenderAnswersNoFollow reads the S1 lineage record through
+// lineage.ReadNoFollow (no-follow, non-blocking, regular-file-checked) and
+// returns a defensive copy of its install-identity values, falling back to
+// defaultAnswers(target) when lineage is absent, malformed, or lacks raw
+// values. Unlike installRenderAnswers, a non-regular entry refusal
+// (safewrite.ErrNonRegular) or unsupported-platform refusal
+// (safewrite.ErrUnsupported) is propagated so post-preflight callers (such as
+// AGENTS.md composition) refuse promptly with the path, entry kind, and remedy.
+func installRenderAnswersNoFollow(target string) (map[string]string, error) {
+	lin, err := lineage.ReadNoFollow(target)
+	if err != nil {
+		if errors.Is(err, safewrite.ErrNonRegular) || errors.Is(err, safewrite.ErrUnsupported) {
+			return nil, err
+		}
+		return defaultAnswers(target), nil
+	}
+	if lin != nil && len(lin.Answers.Values) > 0 {
 		out := make(map[string]string, len(lin.Answers.Values))
 		for k, v := range lin.Answers.Values {
 			out[k] = v
 		}
-		return out
+		return out, nil
 	}
-	return defaultAnswers(target)
+	return defaultAnswers(target), nil
 }

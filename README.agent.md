@@ -93,8 +93,11 @@ once per checkout: `vh-agent-harness fleet preview`, then `fleet apply`, then
      named pipe, a socket) is refused under every form — a named path, `--all`,
      `--stale-only`, and `--dry-run` — and the platform bytes are never written
      through a symbolic link: that would overwrite whatever the link resolves
-     to, not the named path — `accept-platform` writes with `O_NOFOLLOW`
-     where the platform carries it (a rename into place elsewhere). What is
+     to, not the named path — `accept-platform` writes through
+     `internal/safewrite.Overwrite` (`O_NOFOLLOW|O_NONBLOCK` open without
+     truncation, descriptor `Fstat` regular-file validation before truncate and
+     write on supported Unix targets; fails closed with `ErrUnsupported` on
+     unlisted platforms, with no rename fallback). What is
      guaranteed about an entry that is not a regular file is exactly this.
      The readers that only report — the drift computation behind `diff` and
      the `preflight` command's drift check, the cohort sweep, `doctor`'s
@@ -117,13 +120,19 @@ once per checkout: `vh-agent-harness fleet preview`, then `fleet apply`, then
       --dry-run` previews the refusal), naming each path, its kind, what
       would have been written there and the remedy. A symbolic link is such
       an entry wherever it points, inside the repository or out: the preflight
-      never follows one. The writes made after the managed files — the
-      context documents, the composed `AGENTS.md`, the run-shape seed — are
-      themselves no-follow writes (the one `accept-platform` uses), so a
-      link swapped in at the final component after that inspection is refused
-      too, never written through; the run-shape seed and the agent-model
-      seeds are written only where nothing is (existence by `os.Lstat`), so
-      an entry at one of them is left alone. The harness profile
+      never follows one. Every live apply-time file write — managed and overlay
+      overwrites, armed merges, lineage, the context documents, the composed
+      `AGENTS.md`, the proposals ledger, and `accept-platform` — routes through
+      `internal/safewrite` (`Overwrite` or `Append`: `O_NOFOLLOW|O_NONBLOCK`
+      open without truncation, descriptor `Fstat` regular-file validation
+      before truncate/write; fail-closed on unlisted platforms), so a symbolic
+      link or other non-regular entry swapped in at the final component after
+      that inspection is refused and never written through; the project seeds,
+      the run-shape seed, and the agent-model seeds use `internal/safewrite.Seed`
+      (`O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK`, not check-then-write `os.Lstat`),
+      so any entry already at one of those paths — a symbolic link included,
+      live or dangling — hits `EEXIST` and is preserved as a normal skip rather
+      than refused or followed. The harness profile
       (`.vh-agent-harness/vh-harness-profile.yml`)
       is inspected before it is opened by the readers `update`,
       `update --dry-run`, `doctor`, `diff` and `accept-platform` use, and
@@ -146,38 +155,102 @@ once per checkout: `vh-agent-harness fleet preview`, then `fleet apply`, then
       skips. For those three inputs a symbolic link is followed only when
       its target is a regular file (a dotfiles manager may link it) and is
       refused otherwise. The managed `.vh-agent-harness/AGENTS.core.md`
-      beside the mission is a different case: the composition and reporting
-      reader reads it through the same inspect-first reader and likewise
-      follows a link to a regular file (`doctor`'s `agents-composition` reads
-      it that way), but it is a managed DESTINATION, so the apply's
-      destination preflight refuses EVERY symbolic link there before any
-      write — `update` and `install` refuse the whole apply (`update
-      --dry-run` previews the refusal) and never reach that read with a link
-      in place. Known limits, listed here as follow-ups and NOT
-      guarantees: the destination preflight inspects the lineage record and
-      the origin-hash store only after `update` has already read both with
-      ordinary reads (and `install` the origin-hash store), and
-      the ownership overrides are read the same
-      way before it; the target a `docs` override names, and the root
-      `AGENTS.md` `doctor` compares, are read with ordinary reads;
-      `doctor`'s other checks (armed schema, skills, packs and
-     config) read their inputs with ordinary reads; `install`, `overlay new`,
-      `overlay list` and `guide` read the profile with an ordinary read;
-      and every inspection is a step
-      of its own ahead of the read or write it guards, so an entry swapped in
-      between the two can still be opened or written through — the managed
-      write of `update` and `install` is a plain write onto the path; the
-      proposal ledger is opened append-only onto the path; the rendered-outputs
-      manifest and the origin-hash store are renamed into place (the rename
-      replaces the entry itself); a symbolic link
-      swapped in before `accept-platform`'s write, or before the writes made
-      after the managed files, is never written through
-      (`O_NOFOLLOW` fails it; the rename replaces the link itself), but a
-      named pipe swapped in before an `O_NOFOLLOW` open still blocks it, and
-      for `accept-platform` a symbolic link in a parent directory is the
-      adopter's layout, written into as before (`update` inspects every
-      directory below the target root, and re-inspects the context
-      documents' directory component by component before it writes there).
+      beside the mission is a different case: it is a managed DESTINATION, so
+      both the apply's destination preflight AND the composition reader
+      (`readManagedCoreInput` -> `internal/safewrite.ReadRegularNoFollow`,
+      shared by `composeAgentsMd` and `doctor`'s `agents-composition`) refuse
+      EVERY symbolic link and other non-regular entry there without following
+      or opening it — naming the path and entry kind and aborting composition
+      (`update --dry-run` previews the preflight refusal; only
+      `AGENTS.mission.md`, `docs-overrides.yml`, and `project.config.json`
+      retain the operator-input symlink-to-regular-file exception). Known
+      limits, listed here as follow-ups and NOT guarantees: the ownership
+      overrides are read with an ordinary read before the destination
+      preflight; the root `AGENTS.md` `doctor` compares and `doctor`'s other
+      checks (armed schema, skills, packs and config) read their inputs with
+      ordinary reads; `install`, `overlay new`, `overlay list` and `guide`
+      read the profile with an ordinary read; and every preflight inspection
+      is a step of its own ahead of the read or write it guards.
+
+      **Final-component write & read guarantee.** Each in-scope write site,
+      and each read on an in-scope site's own path that runs between the
+      preflight and that write, is no-follow, non-blocking, and
+      regular-checked. Specifically, for live apply-time file writes
+      (`update`, `install`, `fleet`, `accept-platform`), final-component
+      protection is enforced at the write itself through `internal/safewrite`
+      (`O_NOFOLLOW|O_NONBLOCK` without truncation followed by descriptor
+      `Fstat` regular-file validation before truncate/write for `Overwrite`
+      and `Append`; `O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK` for `Seed`, which
+      treats any pre-existing entry as a normal skip rather than a refusal;
+      fail-closed `ErrUnsupported` on unlisted platforms), so a symbolic link,
+      directory, or named pipe swapped in at the leaf after preflight is
+      refused (or skipped for seeds) and never written through; staging
+      renderer writes route through `internal/safewrite.WriteUnderRoot`
+      (runtime confinement via `filepath.IsLocal`, cleaned-root prefix check,
+      no-follow parent creation, and no-follow leaf write) rather than a
+      static-pin exemption; and the in-scope live reads between preflight and
+      write — managed-file planning reads (`buildLiveState`,
+      `managedUpToDateChecked`, `regularFileExists`), armed-merge live reads,
+      origin-hash store reads (`originhash.ReadNoFollow`), rendered-outputs
+      manifest reads (`renderstate.ReadNoFollow`), post-preflight lineage
+      reads (`lineage.ReadNoFollow`, including composed `AGENTS.md` template
+      evaluation via `installRenderAnswersNoFollow`), managed core reads
+      (`readManagedCoreInput` for `AGENTS.core.md`), live-entry reads
+      (`readLiveEntry`), W17 prune-orphan digest reads
+      (`readDiskDestination`), and `accept-platform` live-state reads — route
+      through `internal/safewrite.LstatRegularNoFollow` and
+      `internal/safewrite.ReadRegularNoFollow` (so a substituted FIFO,
+      symlink, directory, or socket is refused without blocking or following
+      and never lets lineage advance over an unsafe destination). The
+      rendered-outputs manifest and origin-hash store retain
+      exclusive-temp-plus-rename publication (replacing the directory entry
+      without following a link).
+
+      **Explicit post-preflight read exceptions** (paths on `update`,
+      `install`, `fleet`, or `accept-platform` that follow a link or read
+      plainly after preflight):
+
+      | File & helper | Target-repo path read | Mechanism | Why excepted |
+      |---|---|---|---|
+      | `internal/cli/seam.go:1237,1240` (`readProjectInput` symlink branch) | `.vh-agent-harness/AGENTS.mission.md` (`composeAgentsMd`), `.vh-agent-harness/docs-overrides.yml` (`readDocsOverrides`) | `os.Stat` + `os.ReadFile` (symlink-to-regular branch only) | Intentional operator-input dotfiles symlink contract; non-symlinks use `readLiveEntry` -> `ReadRegularNoFollow` |
+      | `internal/cli/docs.go:123` (`resolveDocBody` via `materializeContextDocs`) | Override target file named in `.vh-agent-harness/docs-overrides.yml` | `os.ReadFile` | Operator-declared doc override input read plainly by design |
+      | `internal/cli/seam.go:882,895` (`overlaySkillSourceChecker.CheckSource`) + `internal/overlay/overlay.go:219` (`OpenPackFor`) | `.vh-agent-harness/overlays/<pack>/...` | `os.Stat` + `fs.ReadFile` (`os.DirFS`) | Project-local overlay pack source probed for orphan provenance |
+      | `internal/cli/seam_inventory.go:496,503` (`agentsMdWillBeComposed` via `updatePostApplyPaths`) | `.vh-agent-harness/AGENTS.mission.md` | `os.Lstat` + symlink `os.Stat` (metadata-only, opens nothing) | Matches operator-input symlink contract for post-apply path accounting |
+      | `internal/cli/cohort.go:176` (`sweepLiveCohortTree` via `scanSeamCohort`, `scanProspectiveCohort`) | `.opencode/` tree walk | `filepath.WalkDir` (does not follow dir symlinks; `.js`/`.mjs` leaves read via `readLiveEntry` -> `ReadRegularNoFollow`) | Pre-write cohort scan; leaf bytes are no-follow regular-checked |
+      | `internal/runshape/runshape.go:379,134` (`FindForRoot` / `Load` via `guide.go:90` `detectHarnessState` <- `printNextStepsFooter`) | `.vh-agent-harness/run-shape.yml` | `os.Stat` + `os.ReadFile` | Plain footer read (outside slice); runs after the apply completed and writes nothing |
+      | `internal/cli/guide.go:322,336` (`isRegularFile`, `isExistingDir` via `detectHarnessState`, `commitReviewRendered` <- `printNextStepsFooter`) | `.vh-agent-harness/AGENTS.mission.md`, `.opencode/agents/commit-reviewer-a.md`, `.opencode/` | `os.Stat` (metadata-only) | Plain footer probe (outside slice); runs after the apply completed and writes nothing |
+      | `internal/cli/overlay_list.go:156` (`loadPackSelection`) + `internal/overlay/overlay.go:194` (`KnownPacksFor` via `unselectedEmbeddedPacks` <- `printNextStepsFooter`) | `.vh-agent-harness/vh-harness-profile.yml`, `.vh-agent-harness/overlays/` | `os.ReadFile`, `os.ReadDir` | Plain footer read (outside slice); runs after the apply completed and writes nothing |
+      | `internal/cli/roster_seam.go:261,272,297` (`readFileEntry` via `readRosterArtifactEntry`, `readSelectorFile` <- `reviewerModelStep` <- `printNextStepsFooter`) | `.opencode/repo-configs/review-roster.json`, `.local/config/agent-model/<seat>` | `os.Lstat` + symlink `os.Stat` + `os.ReadFile` | Plain footer read (outside slice); runs after the apply completed and writes nothing |
+      | `internal/cli/guide_roster.go:767,778` (`readLegacyRosterDoc` via `loadLegacyRoster` <- `printNextStepsFooter`) | `.opencode/repo-configs/review-tiers.json`, `.opencode/repo-configs/review-tiers.override.json` | `os.Stat` + `os.ReadFile` | Plain footer read (outside slice); runs after the apply completed and writes nothing |
+
+      A type-checked `go/types`
+      static pin (`TestSafewriteStaticPin` in
+      `internal/safewrite/safewrite_test.go`, stdlib-only using
+      `importer.ForCompiler(..., "source", nil)`) enforces four rules over the
+      nine apply-path files (`internal/substrate/apply.go`,
+      `internal/lineage/lineage.go`, `internal/proposals/ledger.go`, and
+      `internal/cli/{seam,seam_inventory,docs,update,accept_platform,accept_platform_write_inplace}.go`):
+      Rule 1 rejects any direct call resolving to the 12 write-family `os`
+      functions outside an exact allow-list of excluded directory creates,
+      host-temp staging lifecycle calls, and the W17 orphan unlink; Rule 2
+      rejects any non-call reference to a write-family `os` function across all
+      files of `internal/cli`, `internal/substrate`, `internal/lineage`, and
+      `internal/proposals` (scanned or not) outside a short exact allow-list
+      (currently `pauseRenameFile` in the excluded `pause-new-work` command);
+      Rule 3 rejects any indirect call in the scan set whose callee type is a
+      receiverless write-capable signature (compared against the type-checked
+      `os` package on parameter and result types) outside the allow-listed
+      `writeAcceptLiveNoFollow` test seam, and fails conservatively whenever a
+      callee's type is invalid or cannot be determined; and Rule 4 verifies that
+      every scan-set function containing an allow-listed call is called only
+      from the scan set with exact repo-wide reference counts. The pin is not
+      transitive and its coverage claim is limited to that nine-file scan set
+      (plus the whole-package Rule 2 check across those four packages). Known
+      residuals remain outside final-component protection: ancestor-directory
+      substitution (including directory creates and `accept-platform` parent
+      symlinks), hard-link aliases, concurrent regular-file writes (and the
+      concurrent regular-file read/unlink window on `update --prune-orphans`),
+      and excluded non-apply commands such as `overlay new`.
       Remove or move the entry aside by
       hand first; where `update` then keeps the removed path absent as a
       deletion, `accept-platform <path>` puts the platform bytes back; a path
@@ -2807,9 +2880,14 @@ export default function transform({ context }) {
      `preview` and `apply` alike before anything is written, naming the path,
      the kind, what would have been written there and the remedy; the
      repository is left byte-identical and the link's target is never
-     touched. The context documents, the composed `AGENTS.md` and the
-     run-shape seed are no-follow writes as well, so a link swapped in after
-     the inspection is refused by the writer, never written through.
+     touched. Every live apply-time file write routes through
+     `internal/safewrite`: the context documents, the composed `AGENTS.md`,
+     managed and armed overwrites, lineage, and the proposals ledger refuse a
+     link or non-regular entry swapped in at the final component after
+     inspection (never writing through it), while the project, run-shape, and
+     agent-model seeds use exclusive no-follow creation
+     (`O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK`) so any existing entry is
+     preserved as a normal skip rather than refused or followed.
   - **`{file:}` references that would leave the repository are named, not
     run:** a `{file:}` reference in a preserved `opencode.jsonc` that names
     an absolute path, a `..` segment, or a parent that is a symbolic link

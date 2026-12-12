@@ -625,8 +625,8 @@ func TestSeamUpdate_LinkSwappedInAfterThePreflight_IsRefusedByTheWriter(t *testi
 	})
 }
 
-// TestPostApplyWriters_RefuseANonRegularEntry exercises the writers
-// themselves, under both forms of the shared no-follow write: a link at the
+// TestPostApplyWriters_RefuseANonRegularEntry exercises the post-apply writers
+// through writeAcceptLiveNoFollow (internal/safewrite.Overwrite): a link at the
 // destination is refused by kind with the remedy, the link's target is
 // byte-identical, a dangling link's target is never created, a link (or a
 // file) where the documents directory belongs is refused, and regular
@@ -637,8 +637,7 @@ func TestPostApplyWriters_RefuseANonRegularEntry(t *testing.T) {
 		name  string
 		write func(string, []byte, os.FileMode) error
 	}{
-		{"platform form", platformForm},
-		{"rename form", writeAcceptLiveByRename},
+		{"safewrite form", platformForm},
 	}
 	for _, form := range forms {
 		t.Run(form.name, func(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 )
 
 // seamAcceptPlatformOut runs the accept-platform command for rels against root,
@@ -1653,20 +1654,19 @@ func TestAcceptPlatform_RegularForeignLeafPrompt_StillAccepted(t *testing.T) {
 	}
 }
 
-// TestWriteAcceptLiveNoFollow_NeverWritesThroughALink exercises the write
-// itself, both forms: the platform seam (in place with O_NOFOLLOW where the
-// syscall package has it) and the portable rename form every other platform
-// keeps. Both refuse a link at the destination with errAcceptNonRegularEntry
-// and leave the link's target byte-identical; both replace a regular file
-// keeping its permission bits; both create an absent file with the mode given.
+// TestWriteAcceptLiveNoFollow_NeverWritesThroughALink exercises the shared
+// no-follow write seam (writeAcceptLiveNoFollow -> internal/safewrite.Overwrite):
+// it refuses a link or dangling link at the destination with
+// safewrite.ErrNonRegular and leaves the link's target byte-identical, replaces
+// a regular file keeping its permission bits, and creates an absent file with
+// the mode given.
 func TestWriteAcceptLiveNoFollow_NeverWritesThroughALink(t *testing.T) {
 	platformForm := writeAcceptLiveNoFollow
 	forms := []struct {
 		name  string
 		write func(string, []byte, os.FileMode) error
 	}{
-		{"platform form", platformForm},
-		{"rename form", writeAcceptLiveByRename},
+		{"safewrite form", platformForm},
 	}
 	for _, form := range forms {
 		t.Run(form.name, func(t *testing.T) {
@@ -1684,8 +1684,8 @@ func TestWriteAcceptLiveNoFollow_NeverWritesThroughALink(t *testing.T) {
 			// A link at the destination: refused, the target byte-identical,
 			// the link still a link, no temporary file left behind.
 			err := form.write(link, []byte("platform bytes\n"), 0o644)
-			if !errors.Is(err, errAcceptNonRegularEntry) {
-				t.Fatalf("the write must refuse a link at the destination with errAcceptNonRegularEntry; got %v", err)
+			if !errors.Is(err, errAcceptNonRegularEntry) && !errors.Is(err, safewrite.ErrNonRegular) {
+				t.Fatalf("the write must refuse a link at the destination with safewrite.ErrNonRegular; got %v", err)
 			}
 			if got := fileSHA256Hex(t, target); got != before {
 				t.Fatalf("the link's target must be byte-identical after the refused write; sha256 %s, want %s", got, before)
@@ -1700,7 +1700,7 @@ func TestWriteAcceptLiveNoFollow_NeverWritesThroughALink(t *testing.T) {
 			if err := os.Symlink("nowhere.md", dangling); err != nil {
 				t.Fatalf("plant the dangling link: %v", err)
 			}
-			if err := form.write(dangling, []byte("platform bytes\n"), 0o644); !errors.Is(err, errAcceptNonRegularEntry) {
+			if err := form.write(dangling, []byte("platform bytes\n"), 0o644); !errors.Is(err, errAcceptNonRegularEntry) && !errors.Is(err, safewrite.ErrNonRegular) {
 				t.Fatalf("the write must refuse a dangling link too; got %v", err)
 			}
 			if _, serr := os.Lstat(filepath.Join(dir, "nowhere.md")); !os.IsNotExist(serr) {

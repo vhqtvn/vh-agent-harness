@@ -11,6 +11,10 @@ package proposals
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +22,7 @@ import (
 	"time"
 
 	"github.com/vhqtvn/vh-agent-harness/internal/lineage"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/schema"
 )
 
@@ -374,4 +379,271 @@ func TestAppend_CreatesLineageDirIfMissing(t *testing.T) {
 	if _, err := os.Stat(FilePath(target)); err != nil {
 		t.Errorf("ledger not created by Append: %v", err)
 	}
+}
+
+// --- open vs write error classification ------------------------------------
+
+// TestAppend_OpenAndWriteErrorTexts verifies that Append restores the exact
+// pre-safewrite error prefixes: "proposals: open ledger: ..." for open-time
+// failures (unwritable regular ledger, non-regular destination, unsupported
+// platform) and "proposals: write ledger: ..." for write-time failures (write
+// PathError, short write, post-write close).
+//
+// Note on write-time failure construction: safewrite.Append opens the target
+// with O_NOFOLLOW|O_NONBLOCK and validates via Fstat that the open descriptor
+// is a regular file before calling Write (rejecting /dev/full, pipes, and
+// sockets as open-time ErrNonRegular), and no Append write-fault hook exists in
+// safewrite. Constructing a deterministic OS write failure on a validated
+// regular file without root or process-global RLIMIT_FSIZE/SIGXFSZ side effects
+// is not portable in unit tests, so the write-time classification is covered
+// directly via wrapLedgerAppendError below.
+func TestAppend_OpenAndWriteErrorTexts(t *testing.T) {
+	t.Run("unwritable_regular_ledger_uses_open_text", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses 0444 permission checks")
+		}
+		target := t.TempDir()
+		lp := FilePath(target)
+		if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		const prior = "{\"timestamp\":\"2026-01-01T00:00:00Z\",\"path\":\"vh-harness-profile.yml\",\"class\":\"platform_armed\",\"proposals\":[]}\n"
+		if err := os.WriteFile(lp, []byte(prior), 0o444); err != nil {
+			t.Fatalf("seed read-only ledger: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(lp, 0o644) })
+
+		n, err := Append(target, "harness/v1", sampleRecords(1))
+		if err == nil {
+			t.Fatal("Append on read-only ledger: want error, got nil")
+		}
+		if n != 0 {
+			t.Errorf("Append on read-only ledger: got n=%d, want 0", n)
+		}
+		if !strings.HasPrefix(err.Error(), "proposals: open ledger: ") {
+			t.Errorf("error prefix mismatch: got %q, want prefix %q", err.Error(), "proposals: open ledger: ")
+		}
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("expected error wrapping fs.ErrPermission, got %v", err)
+		}
+		got, rerr := os.ReadFile(lp)
+		if rerr != nil || string(got) != prior {
+			t.Errorf("read-only ledger modified: got %q (err=%v), want %q", got, rerr, prior)
+		}
+	})
+
+	t.Run("non_regular_symlink_uses_open_text", func(t *testing.T) {
+		target := t.TempDir()
+		lp := FilePath(target)
+		if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		sentinel := filepath.Join(t.TempDir(), "sentinel.jsonl")
+		if err := os.WriteFile(sentinel, []byte("untouched\n"), 0o644); err != nil {
+			t.Fatalf("write sentinel: %v", err)
+		}
+		if err := os.Symlink(sentinel, lp); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+
+		n, err := Append(target, "harness/v1", sampleRecords(1))
+		if err == nil {
+			t.Fatal("Append on symlink ledger: want error, got nil")
+		}
+		if n != 0 {
+			t.Errorf("Append on symlink ledger: got n=%d, want 0", n)
+		}
+		if !strings.HasPrefix(err.Error(), "proposals: open ledger: ") {
+			t.Errorf("error prefix mismatch: got %q, want prefix %q", err.Error(), "proposals: open ledger: ")
+		}
+		if !errors.Is(err, safewrite.ErrNonRegular) {
+			t.Errorf("expected error wrapping safewrite.ErrNonRegular, got %v", err)
+		}
+		got, rerr := os.ReadFile(sentinel)
+		if rerr != nil || string(got) != "untouched\n" {
+			t.Errorf("sentinel modified: got %q (err=%v)", got, rerr)
+		}
+	})
+
+	t.Run("classifier_open_vs_write_errors", func(t *testing.T) {
+		const ledgerPath = "repo/.vh-agent-harness/proposals.jsonl"
+		writeCause := errors.New("no space left on device")
+		closeCause := errors.New("input/output error")
+
+		cases := []struct {
+			name       string
+			in         error
+			wantPrefix string
+			wantTarget error
+		}{
+			{
+				name:       "path_error_open",
+				in:         &fs.PathError{Op: "open", Path: ledgerPath, Err: fs.ErrPermission},
+				wantPrefix: "proposals: open ledger: ",
+				wantTarget: fs.ErrPermission,
+			},
+			{
+				name:       "wrapped_path_error_open",
+				in:         fmt.Errorf("outer: %w", &fs.PathError{Op: "open", Path: ledgerPath, Err: fs.ErrPermission}),
+				wantPrefix: "proposals: open ledger: ",
+				wantTarget: fs.ErrPermission,
+			},
+			{
+				name:       "non_regular_refusal",
+				in:         &safewrite.NonRegularError{Path: ledgerPath, Kind: "a symbolic link", Err: safewrite.ErrNonRegular},
+				wantPrefix: "proposals: open ledger: ",
+				wantTarget: safewrite.ErrNonRegular,
+			},
+			{
+				name:       "unsupported_platform",
+				in:         fmt.Errorf("%w: append %s", safewrite.ErrUnsupported, ledgerPath),
+				wantPrefix: "proposals: open ledger: ",
+				wantTarget: safewrite.ErrUnsupported,
+			},
+			{
+				name:       "path_error_write",
+				in:         &fs.PathError{Op: "write", Path: ledgerPath, Err: writeCause},
+				wantPrefix: "proposals: write ledger: ",
+				wantTarget: writeCause,
+			},
+			{
+				name:       "path_error_write_short_write",
+				in:         &fs.PathError{Op: "write", Path: ledgerPath, Err: io.ErrShortWrite},
+				wantPrefix: "proposals: write ledger: ",
+				wantTarget: io.ErrShortWrite,
+			},
+			{
+				name:       "bare_short_write",
+				in:         io.ErrShortWrite,
+				wantPrefix: "proposals: write ledger: ",
+				wantTarget: io.ErrShortWrite,
+			},
+			{
+				name:       "path_error_close",
+				in:         &fs.PathError{Op: "close", Path: ledgerPath, Err: closeCause},
+				wantPrefix: "proposals: write ledger: ",
+				wantTarget: closeCause,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := wrapLedgerAppendError(tc.in)
+				if !strings.HasPrefix(got.Error(), tc.wantPrefix) {
+					t.Errorf("wrapLedgerAppendError(%v) = %q, want prefix %q", tc.in, got.Error(), tc.wantPrefix)
+				}
+				if !errors.Is(got, tc.wantTarget) {
+					t.Errorf("wrapLedgerAppendError(%v) does not wrap %v", tc.in, tc.wantTarget)
+				}
+			})
+		}
+	})
+
+	// Count handling on safewrite.Append errors, including a post-write Close
+	// failure where safewrite.Append wrote the record (returning n=1) before
+	// Close returned an error. A real OS Close failure on a validated regular
+	// file is not constructible portably in unit tests (no root/kernel fault
+	// injection), so the count accumulation and error classification are pinned
+	// directly through finishLedgerAppendStep here.
+	t.Run("count_accumulation_on_close_and_errors", func(t *testing.T) {
+		const ledgerPath = "repo/.vh-agent-harness/proposals.jsonl"
+		closeCause := errors.New("input/output error")
+		writeCause := errors.New("no space left on device")
+
+		cases := []struct {
+			name        string
+			prior       int
+			stepWritten int
+			stepErr     error
+			wantCount   int
+			wantPrefix  string
+			wantTarget  error
+		}{
+			{
+				name:        "close_failure_on_first_record_preserves_written_count",
+				prior:       0,
+				stepWritten: 1,
+				stepErr:     &fs.PathError{Op: "close", Path: ledgerPath, Err: closeCause},
+				wantCount:   1,
+				wantPrefix:  "proposals: write ledger: ",
+				wantTarget:  closeCause,
+			},
+			{
+				name:        "close_failure_after_prior_records_sums_running_and_step_counts",
+				prior:       2,
+				stepWritten: 1,
+				stepErr:     &fs.PathError{Op: "close", Path: ledgerPath, Err: closeCause},
+				wantCount:   3,
+				wantPrefix:  "proposals: write ledger: ",
+				wantTarget:  closeCause,
+			},
+			{
+				name:        "write_failure_before_completion_keeps_prior_count",
+				prior:       2,
+				stepWritten: 0,
+				stepErr:     &fs.PathError{Op: "write", Path: ledgerPath, Err: writeCause},
+				wantCount:   2,
+				wantPrefix:  "proposals: write ledger: ",
+				wantTarget:  writeCause,
+			},
+			{
+				name:        "short_write_keeps_prior_count",
+				prior:       1,
+				stepWritten: 0,
+				stepErr:     io.ErrShortWrite,
+				wantCount:   1,
+				wantPrefix:  "proposals: write ledger: ",
+				wantTarget:  io.ErrShortWrite,
+			},
+			{
+				name:        "open_failure_keeps_prior_count_and_open_prefix",
+				prior:       1,
+				stepWritten: 0,
+				stepErr:     &fs.PathError{Op: "open", Path: ledgerPath, Err: fs.ErrPermission},
+				wantCount:   1,
+				wantPrefix:  "proposals: open ledger: ",
+				wantTarget:  fs.ErrPermission,
+			},
+			{
+				name:        "non_regular_refusal_keeps_prior_count_and_open_prefix",
+				prior:       0,
+				stepWritten: 0,
+				stepErr:     &safewrite.NonRegularError{Path: ledgerPath, Kind: "a symbolic link", Err: safewrite.ErrNonRegular},
+				wantCount:   0,
+				wantPrefix:  "proposals: open ledger: ",
+				wantTarget:  safewrite.ErrNonRegular,
+			},
+			{
+				name:        "success_adds_step_count",
+				prior:       2,
+				stepWritten: 1,
+				stepErr:     nil,
+				wantCount:   3,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gotCount, gotErr := finishLedgerAppendStep(tc.prior, tc.stepWritten, tc.stepErr)
+				if gotCount != tc.wantCount {
+					t.Errorf("finishLedgerAppendStep(%d, %d, %v): count=%d, want %d", tc.prior, tc.stepWritten, tc.stepErr, gotCount, tc.wantCount)
+				}
+				if tc.stepErr == nil {
+					if gotErr != nil {
+						t.Errorf("expected nil err, got %v", gotErr)
+					}
+					return
+				}
+				if gotErr == nil {
+					t.Fatalf("expected non-nil err wrapping %v, got nil", tc.wantTarget)
+				}
+				if !strings.HasPrefix(gotErr.Error(), tc.wantPrefix) {
+					t.Errorf("error prefix mismatch: got %q, want prefix %q", gotErr.Error(), tc.wantPrefix)
+				}
+				if !errors.Is(gotErr, tc.wantTarget) {
+					t.Errorf("error %v does not wrap %v", gotErr, tc.wantTarget)
+				}
+			})
+		}
+	})
 }

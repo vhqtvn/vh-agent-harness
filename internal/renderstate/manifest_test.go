@@ -3,10 +3,15 @@ package renderstate
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 )
 
 // fakeChecker is a SourceChecker backed by an explicit set of (pack,src) keys
@@ -581,4 +586,138 @@ func TestWrite_DeterministicBytes(t *testing.T) {
 	if !strings.Contains(string(b1), "manifest_version") {
 		t.Errorf("output missing manifest_version key")
 	}
+}
+
+func TestReadNoFollow_RefusesNonRegular(t *testing.T) {
+	runBounded := func(t *testing.T, fn func() error) error {
+		t.Helper()
+		ch := make(chan error, 1)
+		go func() { ch <- fn() }()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(2 * time.Second):
+			t.Fatal("renderstate read hung for >2s")
+			return nil
+		}
+	}
+
+	cases := []struct {
+		name     string
+		wantKind string
+		plant    func(t *testing.T, manifestPath, sentinelDir string) (sentinel, neverCreated string)
+	}{
+		{
+			name:     "fifo_bounded",
+			wantKind: "a named pipe",
+			plant: func(t *testing.T, manifestPath, _ string) (string, string) {
+				if err := syscall.Mkfifo(manifestPath, 0o600); err != nil {
+					t.Fatalf("mkfifo: %v", err)
+				}
+				return "", ""
+			},
+		},
+		{
+			name:     "symlink",
+			wantKind: "a symbolic link",
+			plant: func(t *testing.T, manifestPath, sentinelDir string) (string, string) {
+				sentinel := filepath.Join(sentinelDir, "manifest-sentinel.json")
+				if err := os.WriteFile(sentinel, []byte(`{"manifest_version":"1","entries":[]}`+"\n"), 0o644); err != nil {
+					t.Fatalf("write sentinel: %v", err)
+				}
+				if err := os.Symlink(sentinel, manifestPath); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+				return sentinel, ""
+			},
+		},
+		{
+			name:     "directory",
+			wantKind: "a directory",
+			plant: func(t *testing.T, manifestPath, _ string) (string, string) {
+				if err := os.Mkdir(manifestPath, 0o755); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				return "", ""
+			},
+		},
+		{
+			name:     "dangling_symlink",
+			wantKind: "a symbolic link",
+			plant: func(t *testing.T, manifestPath, sentinelDir string) (string, string) {
+				never := filepath.Join(sentinelDir, "manifest-never-created.json")
+				if err := os.Symlink(never, manifestPath); err != nil {
+					t.Fatalf("dangling symlink: %v", err)
+				}
+				return "", never
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			sentinelDir := t.TempDir()
+			manifestPath := FilePath(root)
+			if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
+				t.Fatalf("mkdir dir: %v", err)
+			}
+			sentinel, neverCreated := tc.plant(t, manifestPath, sentinelDir)
+
+			for _, reader := range []struct {
+				label string
+				fn    func(string) (*Manifest, error)
+			}{
+				{"ReadNoFollow", ReadNoFollow},
+				{"Read", Read},
+			} {
+				err := runBounded(t, func() error {
+					m, rerr := reader.fn(root)
+					if m != nil {
+						t.Errorf("%s returned non-nil manifest on %s", reader.label, tc.name)
+					}
+					return rerr
+				})
+				if !errors.Is(err, safewrite.ErrNonRegular) {
+					t.Fatalf("%s(%s): expected safewrite.ErrNonRegular, got %v", reader.label, tc.name, err)
+				}
+				for _, want := range []string{"renderstate: read manifest:", manifestPath, tc.wantKind, "remove or move the entry aside by hand"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("%s(%s): error %q missing %q", reader.label, tc.name, err.Error(), want)
+					}
+				}
+			}
+			if sentinel != "" {
+				got, err := os.ReadFile(sentinel)
+				if err != nil || string(got) != `{"manifest_version":"1","entries":[]}`+"\n" {
+					t.Fatalf("sentinel modified: got %q err=%v", got, err)
+				}
+			}
+			if neverCreated != "" {
+				if _, err := os.Lstat(neverCreated); !os.IsNotExist(err) {
+					t.Fatalf("dangling symlink target must not be created: %v", err)
+				}
+			}
+		})
+	}
+
+	t.Run("absent_control", func(t *testing.T) {
+		got, err := ReadNoFollow(t.TempDir())
+		if err != nil || got != nil {
+			t.Fatalf("ReadNoFollow absent: got (%+v, %v), want (nil, nil)", got, err)
+		}
+	})
+
+	t.Run("regular_control", func(t *testing.T) {
+		root := t.TempDir()
+		m := New("render-ctrl")
+		m.Entries = []Record{rec(".opencode/skills/a/SKILL.md", "p1", "skills/a/SKILL.md", Digest([]byte("a")))}
+		if err := m.Write(root); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		got, err := ReadNoFollow(root)
+		if err != nil || got == nil || len(got.Entries) != 1 || got.SuccessfulRenderID != "render-ctrl" {
+			t.Fatalf("ReadNoFollow regular: got (%+v, %v)", got, err)
+		}
+	})
 }

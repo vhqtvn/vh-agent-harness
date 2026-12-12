@@ -21,12 +21,15 @@ package proposals
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/vhqtvn/vh-agent-harness/internal/lineage"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/schema"
 )
 
@@ -58,10 +61,13 @@ type Record struct {
 }
 
 // Append writes records to the ledger, one JSON line per record. It creates the
-// lineage dir if needed and opens the file append-only so prior entries are
-// preserved across updates. Each record is stamped with Timestamp + Ref. An
-// empty records slice is a no-op (returns 0, nil). Returns the number of records
-// appended.
+// lineage dir if needed and appends each record through safewrite.Append so
+// prior entries are preserved across updates and non-regular destinations are
+// refused without writing. Each record is stamped with Timestamp + Ref and
+// marshaled immediately before it is appended (one write per record); a marshal
+// or write failure stops without truncating or retrying and returns the count
+// of records already appended plus the error. An empty records slice is a no-op
+// (returns 0, nil). Returns the number of records appended.
 func Append(target, ref string, records []Record) (int, error) {
 	if len(records) == 0 {
 		return 0, nil
@@ -69,11 +75,6 @@ func Append(target, ref string, records []Record) (int, error) {
 	if err := os.MkdirAll(filepath.Join(target, lineage.DirName), 0o755); err != nil {
 		return 0, fmt.Errorf("proposals: mkdir: %w", err)
 	}
-	f, err := os.OpenFile(FilePath(target), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return 0, fmt.Errorf("proposals: open ledger: %w", err)
-	}
-	defer f.Close()
 	now := time.Now().UTC().Format(time.RFC3339)
 	written := 0
 	for _, rec := range records {
@@ -87,12 +88,53 @@ func Append(target, ref string, records []Record) (int, error) {
 		if err != nil {
 			return written, fmt.Errorf("proposals: marshal record for %q: %w", rec.Path, err)
 		}
-		if _, err := f.Write(append(line, '\n')); err != nil {
-			return written, fmt.Errorf("proposals: write ledger: %w", err)
+		n, err := safewrite.Append(FilePath(target), 0o644, append(line, '\n'))
+		written, err = finishLedgerAppendStep(written, n, err)
+		if err != nil {
+			return written, err
 		}
-		written++
 	}
 	return written, nil
+}
+
+// finishLedgerAppendStep folds one safewrite.Append result into the caller's
+// running count and classifies any error into the pre-safewrite open/write
+// ledger error prefix. Adding n even when err != nil preserves the completed-
+// record count when safewrite.Append wrote the record before a descriptor
+// Close failure.
+func finishLedgerAppendStep(written, n int, err error) (int, error) {
+	written += n
+	if err != nil {
+		return written, wrapLedgerAppendError(err)
+	}
+	return written, nil
+}
+
+// isLedgerOpenError classifies an error returned by safewrite.Append as an
+// open-time failure (true) or a write-time failure (false) so Append preserves
+// its pre-safewrite "proposals: open ledger: ..." and
+// "proposals: write ledger: ..." error texts. Open-time failures are a
+// *fs.PathError with Op == "open", a non-regular-entry refusal
+// (safewrite.ErrNonRegular, detected before writing), or an unsupported
+// platform refusal (safewrite.ErrUnsupported). Write-time failures (a
+// *fs.PathError with Op == "write", io.ErrShortWrite, or post-write close
+// errors) return false.
+func isLedgerOpenError(err error) bool {
+	if errors.Is(err, safewrite.ErrNonRegular) || errors.Is(err, safewrite.ErrUnsupported) {
+		return true
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) && pathErr.Op == "open" {
+		return true
+	}
+	return false
+}
+
+func wrapLedgerAppendError(err error) error {
+	if isLedgerOpenError(err) {
+		return fmt.Errorf("proposals: open ledger: %w", err)
+	}
+	return fmt.Errorf("proposals: write ledger: %w", err)
 }
 
 // Read loads every record from the ledger in insertion order. A missing ledger

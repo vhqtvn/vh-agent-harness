@@ -1,11 +1,14 @@
 package renderstate
 
 import (
+	"errors"
 	"fmt"
 	"io"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"strings"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 )
 
 // DestinationState labels the on-disk state of a definite orphan's destination
@@ -24,6 +27,13 @@ const (
 	// last recorded render (operator hand-edited it, or another source rewrote
 	// it). Still reported_preserved — the platform never deletes it.
 	DestModified DestinationState = "modified"
+	// DestRefused means the destination could not be validated or safely read
+	// (a non-regular leaf such as a symbolic link, directory, or named pipe; a
+	// non-directory ancestor; a path that escapes projectRoot; or an
+	// unreadable/unsupported open). It is NEVER silently collapsed into
+	// DestMissing: Compare surfaces the finding with ReadErr populated so
+	// applyPruneOrphans emits an explicit refusal and leaves it untouched.
+	DestRefused DestinationState = "refused"
 )
 
 // OrphanAction labels what the report-only detection did for one finding. v1
@@ -66,10 +76,13 @@ type OrphanFinding struct {
 	// Reason is why this is a definite orphan (source_missing).
 	Reason Reason
 	// DestinationState is the on-disk state of the destination relative to the
-	// last render (unchanged / modified).
+	// last render (unchanged / modified / refused).
 	DestinationState DestinationState
 	// Action is what the report-only detection did (reported_preserved).
 	Action OrphanAction
+	// ReadErr holds the validation or no-follow read error when
+	// DestinationState is DestRefused. Nil for DestUnchanged / DestModified.
+	ReadErr error
 }
 
 // SourceState is the tri-state result of probing whether the producing source
@@ -125,15 +138,53 @@ func skillDirFromDestination(dest string) string {
 	return filepath.ToSlash(filepath.Dir(filepath.Clean(dest)))
 }
 
-// diskDigest reads the destination file under projectRoot and returns its
-// digest, or "" if the file is missing/unreadable.
-func diskDigest(projectRoot, dest string) string {
-	live := filepath.Join(projectRoot, filepath.FromSlash(dest))
-	data, err := os.ReadFile(live)
-	if err != nil {
-		return ""
+// diskReadStatus classifies the outcome of validating and reading an orphan
+// destination without following symlinks or blocking on a FIFO.
+type diskReadStatus int
+
+const (
+	// diskReadPresent: the destination is a regular file with a valid standing
+	// ancestor chain and its SHA-256 digest was computed.
+	diskReadPresent diskReadStatus = iota
+	// diskReadAbsent: the destination (or an ancestor directory) does not exist
+	// on disk (fs.ErrNotExist) — the orphan can retire silently.
+	diskReadAbsent
+	// diskReadRefused: validation or the no-follow read refused the destination
+	// (escaping/invalid path, non-regular entry or ancestor, unsupported
+	// platform, or unreadable open). Must NEVER be silently treated as absent.
+	diskReadRefused
+)
+
+// diskReadResult is the typed outcome of readDiskDestination.
+type diskReadResult struct {
+	status diskReadStatus
+	digest string
+	err    error
+}
+
+// readDiskDestination validates standing ancestors and leaf under projectRoot
+// and reads the destination via a no-follow, non-blocking, regular-checked
+// descriptor (safewrite.ReadRegularNoFollow). Only a genuine fs.ErrNotExist
+// yields diskReadAbsent; every validation refusal or read error returns
+// diskReadRefused with err intact so callers never silently convert a refused
+// read into absence.
+//
+// Residuals: an ancestor directory swapped after ValidateStandingPath, or a
+// regular file swapped between this digest read and a later unlink in
+// update --prune-orphans, remain outside final-component protection.
+func readDiskDestination(projectRoot, dest string) diskReadResult {
+	if err := safewrite.ValidateStandingPath(projectRoot, dest); err != nil {
+		return diskReadResult{status: diskReadRefused, err: err}
 	}
-	return Digest(data)
+	live := filepath.Join(projectRoot, filepath.FromSlash(dest))
+	data, err := safewrite.ReadRegularNoFollow(live)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return diskReadResult{status: diskReadAbsent}
+		}
+		return diskReadResult{status: diskReadRefused, err: err}
+	}
+	return diskReadResult{status: diskReadPresent, digest: Digest(data)}
 }
 
 // Compare evaluates the PRIOR manifest against the current render and produces
@@ -200,14 +251,33 @@ func Compare(prior *Manifest, current []Record, checker SourceChecker, projectRo
 			}
 			continue
 		}
-		// Source missing. Report only if the destination is still on disk.
-		dig := diskDigest(projectRoot, dest)
-		if dig == "" {
-			// Destination gone → retire silently.
+		// Source missing. Read the destination via ValidateStandingPath +
+		// ReadRegularNoFollow and handle each typed outcome explicitly:
+		//   - diskReadAbsent: destination is genuinely gone → retire silently.
+		//   - diskReadRefused: non-regular entry, escaping path, or unreadable
+		//     open → NEVER convert to absent; surface DestRefused with ReadErr
+		//     so applyPruneOrphans reports the refusal and unlinks nothing.
+		//   - diskReadPresent: compare digest → DestUnchanged or DestModified.
+		res := readDiskDestination(projectRoot, dest)
+		switch res.status {
+		case diskReadAbsent:
+			continue
+		case diskReadRefused:
+			findings = append(findings, OrphanFinding{
+				DestinationPath:    dest,
+				SkillDir:           skillDirFromDestination(dest),
+				ProducerKind:       rec.ProducerKind,
+				OverlayPack:        rec.OverlayPack,
+				SourceRelativePath: rec.SourceRelativePath,
+				Reason:             ReasonSourceMissing,
+				DestinationState:   DestRefused,
+				Action:             ActionReportedPreserved,
+				ReadErr:            res.err,
+			})
 			continue
 		}
 		state := DestModified
-		if dig == rec.RenderedDigest {
+		if res.digest == rec.RenderedDigest {
 			state = DestUnchanged
 		}
 		findings = append(findings, OrphanFinding{
@@ -253,7 +323,8 @@ func NextManifest(prior *Manifest, current []Record, checker SourceChecker, proj
 			// must not promote a record to tracked-orphan state) AND its
 			// destination is still present (keep reporting the orphan).
 			if checker != nil && checker.CheckSource(rec) == SourceMissing {
-				if diskDigest(projectRoot, rec.DestinationPath) != "" {
+				res := readDiskDestination(projectRoot, rec.DestinationPath)
+				if res.status != diskReadAbsent {
 					byDest[NormalizeDestination(rec.DestinationPath)] = rec
 				}
 			}

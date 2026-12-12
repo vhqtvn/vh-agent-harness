@@ -97,11 +97,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 )
 
 // DirName is the per-project config directory the manifest lives in (shared with
@@ -250,18 +254,36 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// Read loads and validates the manifest at targetDir. A missing manifest (no
-// prior generation) returns (nil, nil) — the caller treats this as a
-// forward-looking bootstrap. A present-but-unreadable or schema-invalid manifest
-// returns an error so a corrupted file is never silently trusted.
+// Read loads and validates the manifest at targetDir through ReadNoFollow
+// (no-follow, non-blocking, regular-file-checked descriptor read). A missing
+// manifest (no prior generation) returns (nil, nil) — the caller treats this
+// as a forward-looking bootstrap. A present-but-non-regular, unreadable, or
+// schema-invalid manifest returns an error so a corrupted or unsafe entry is
+// never silently trusted.
 func Read(targetDir string) (*Manifest, error) {
-	data, err := os.ReadFile(FilePath(targetDir))
+	return ReadNoFollow(targetDir)
+}
+
+// ReadNoFollow loads and validates the manifest at targetDir through
+// safewrite.ReadRegularNoFollow (O_RDONLY|O_NOFOLLOW|O_NONBLOCK + descriptor
+// Fstat regular-file validation). An absent manifest returns (nil, nil). A
+// non-regular entry (symbolic link — live or dangling — directory, named pipe,
+// socket, or device) is refused promptly with an error wrapping
+// *safewrite.NonRegularError (and safewrite.ErrNonRegular) naming the path,
+// entry kind, and remedy, without blocking or following links. Fails closed
+// with safewrite.ErrUnsupported on unlisted platforms.
+func ReadNoFollow(targetDir string) (*Manifest, error) {
+	data, err := safewrite.ReadRegularNoFollow(FilePath(targetDir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("renderstate: read manifest: %w", err)
 	}
+	return parseManifest(data)
+}
+
+func parseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("renderstate: parse manifest: %w", err)

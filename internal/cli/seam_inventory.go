@@ -16,6 +16,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/proposals"
 	"github.com/vhqtvn/vh-agent-harness/internal/renderstate"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
 
@@ -40,19 +41,22 @@ import (
 // generated path when a seat is declared) resolved against the project's
 // overrides — the same resolution `update` performs, so diff, preflight,
 // accept-platform and uninstall never judge a path by a map of their own.
+//
+// Host-temp staging lifecycle is delegated to newStagingTempDir, and the
+// renderer's own staged writes go through internal/safewrite.WriteUnderRoot.
 func seamInventory(target string) (staging string, eff ownership.EffectiveMap, staged []string, inactive map[string]bool, err error) {
 	sub, err := coreSubFSImpl()
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
-	staging, err = os.MkdirTemp("", "harness-seam-staging-*")
+	staging, removeStaging, err := newStagingTempDir()
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("create staging: %w", err)
 	}
 	// On any error past this point the staging dir is removed so callers never
 	// leak it on the failure path (they only defer-clean on success).
 	cleanup := func(e error) (string, ownership.EffectiveMap, []string, map[string]bool, error) {
-		os.RemoveAll(staging)
+		removeStaging()
 		return "", nil, nil, nil, e
 	}
 
@@ -132,6 +136,10 @@ func (e liveEntry) kind() string {
 		if e.state == liveEntryAbsent {
 			return "absent"
 		}
+		var nr *safewrite.NonRegularError
+		if errors.As(e.err, &nr) && nr.Kind != "" {
+			return nr.Kind
+		}
 		return "an entry that could not be inspected"
 	}
 	switch {
@@ -145,19 +153,18 @@ func (e liveEntry) kind() string {
 
 // readLiveEntry inspects rel under root before anything opens it, and is the
 // ONE reader every live managed path goes through — `diff` and the preflight
-// drift check (computeSeamDrift), doctor's managed-drift loop, and the
-// `accept-platform --stale-only` candidate sweep that computeSeamDrift feeds.
-// A non-regular entry is reported by kind and never opened, so none of those
-// callers can block on a named pipe, a socket or a device sitting at a
-// managed path; each caller decides what the report means for it. Nothing
-// here writes, prints, or resolves a path's spelling.
-//
-// The inspect and the read are two syscalls, so an entry swapped for a pipe
-// between them is still opened — the same exposure os.ReadFile always had,
-// and one only a concurrent writer in the repo can produce. The guard is for
-// the entry as it stands.
+// drift check (computeSeamDrift), doctor's managed-drift loop, the
+// `accept-platform --stale-only` candidate sweep that computeSeamDrift feeds,
+// and the post-preflight apply readers (seedAgentModelDefaults,
+// warnIfAllowedCommandsCustomized, scanSeamCohort, composeAgentsMd,
+// readDocsOverrides). A non-regular entry is reported by kind and never opened,
+// and the read itself routes through safewrite.ReadRegularNoFollow
+// (O_RDONLY|O_NOFOLLOW|O_NONBLOCK + descriptor Fstat regular-file validation)
+// so even an entry swapped to a link or named pipe between os.Lstat and open
+// is neither followed nor blocked on. Nothing here writes, prints, or resolves
+// a path's spelling.
 func readLiveEntry(root, rel string) liveEntry {
-	return readLivePath(filepath.Join(root, filepath.FromSlash(rel)), os.ReadFile)
+	return readLivePath(filepath.Join(root, filepath.FromSlash(rel)), safewrite.ReadRegularNoFollow)
 }
 
 // readLivePath is readLiveEntry on an absolute path, with the read as a
@@ -178,6 +185,9 @@ func readLivePath(live string, read func(string) ([]byte, error)) liveEntry {
 	}
 	b, err := read(live)
 	if err != nil {
+		if errors.Is(err, safewrite.ErrNonRegular) {
+			return liveEntry{state: liveEntryNotRegular, err: err}
+		}
 		return liveEntry{state: liveEntryUnreadable, info: info, err: err}
 	}
 	return liveEntry{state: liveEntryRegular, bytes: b, info: info}
@@ -186,13 +196,17 @@ func readLivePath(live string, read func(string) ([]byte, error)) liveEntry {
 // --- the apply's destination preflight --------------------------------------
 //
 // The readers above inspect a live path on a REPORTING surface (diff, doctor,
-// the drift computation). The apply is the surface that WRITES, and its plan
-// observes every live destination through calls that follow a link and open
-// what they find (os.Stat, os.ReadFile), then writes with a plain os.WriteFile
-// onto the path. So for the apply the inspection has to come before the plan:
-// a named pipe at a destination blocks the plan itself until a writer
-// appears — no guard placed after it would ever run — and a symbolic link at
-// a destination sends the write wherever it points.
+// the drift computation). The apply is the surface that WRITES. The standing
+// inspection still runs before the plan so standing non-regular ancestors and
+// leaves are refused uniformly in dry-run and live modes with zero writes.
+// Inside Apply and post-apply steps, planning reads (buildLiveState,
+// managedUpToDateChecked, planArmed), store reads (originhash.ReadNoFollow,
+// renderstate.ReadNoFollow), post-preflight lineage reads
+// (lineage.ReadNoFollow, including composed AGENTS.md), live-entry reads
+// (readLiveEntry), and every live apply-time file write enforce
+// final-component no-follow, non-blocking, regular-file-checked protection
+// through internal/safewrite, closing post-preflight leaf swaps without
+// replacing this standing preflight.
 
 // errApplyDestinationRefusal is the sentinel behind every refusal of the
 // apply's destination preflight (preflightApplyDestinations).
@@ -251,11 +265,18 @@ func (e *applyDestinationRefusal) Unwrap() error { return errApplyDestinationRef
 //
 // It runs for install, update and the dry-run preview alike — every apply
 // passes through seamApply — so the preview is the refusal the live run
-// gives. The managed write itself is unchanged (a plain write onto the
-// path): an entry swapped in AFTER this inspection is still written
-// through. That window is documented in README.agent.md as a known limit;
-// this preflight closes the standing entry, not the race. The post-apply
-// writers close it on their own side (writePostApply).
+// gives. Final-component protection at write time is enforced by
+// internal/safewrite (no-follow non-blocking open with descriptor Fstat
+// validation before truncation for Overwrite/Append, O_CREAT|O_EXCL for Seed,
+// and runtime-confined WriteUnderRoot for staging renderer writes), so a
+// symbolic link or non-regular entry swapped in at the leaf after this
+// preflight is refused (or skipped for Seed) and never written through.
+// TestSafewriteStaticPin (in internal/safewrite) enforces a type-checked
+// non-transitive pin over the nine apply-path files (plus whole-package
+// function-value checks across internal/cli, internal/substrate,
+// internal/lineage, and internal/proposals). Ancestor-directory
+// substitution, hard-link aliases, and concurrent regular-file writes remain
+// outside final-component protection (see README.agent.md).
 func preflightApplyDestinations(target, staging string, cls *substrate.Classifier) error {
 	rels, err := applyDestinations(target, staging, cls)
 	if err != nil {
@@ -399,13 +420,13 @@ func destinationProblemFor(target, rel string, wantDir bool, what string) string
 // --- the paths a step after the managed apply writes -------------------------
 //
 // The staged walk never sees the paths the apply writes AFTER the managed
-// files have landed. Their writers used the same plain writes (os.MkdirAll,
-// os.WriteFile, an append-only open), so a symbolic link standing at one of
-// them — or at a directory on the way to one — sent the write wherever it
-// pointed, with no concurrent substitution involved. They are held to the
-// one rule in two lines: the preflight above inspects them with everything
-// else before any write, and each writer itself refuses to write onto or
-// through anything but a regular file (writePostApply).
+// files have landed. They are held to the same rule in two layers: the
+// preflight above inspects every standing destination and ancestor before any
+// write, and each writer enforces final-component safety at write time —
+// context documents and composed AGENTS.md through writePostApply (which
+// delegates to internal/safewrite.Overwrite), the proposals ledger through
+// internal/safewrite.Append, and the rendered-outputs manifest through
+// exclusive temp-file creation plus rename.
 
 // applyWrite is one live path a step after the managed apply writes: the
 // repository-relative path, and what the step writes there, in the words the
@@ -419,17 +440,17 @@ type applyWrite struct {
 // files have landed. Each is written on a live apply, so each must be absent
 // or a regular file before the run:
 //
-//   - the always-on context documents (materializeContextDocs);
+//   - the always-on context documents (materializeContextDocs -> writePostApply -> safewrite.Overwrite);
 //   - the composed root AGENTS.md, exactly when the composer will write it
-//     (agentsMdWillBeComposed);
-//   - the proposals ledger (proposals.Append opens it append-only through
-//     whatever sits at the path);
-//   - the rendered-outputs manifest (its rename replaces the entry itself).
+//     (agentsMdWillBeComposed; composeAgentsMd -> writePostApply -> safewrite.Overwrite);
+//   - the proposals ledger (proposals.Append -> safewrite.Append, no-follow
+//     regular-checked append; preflight still refuses standing non-regular entries);
+//   - the rendered-outputs manifest (exclusive temp + rename replaces the entry itself).
 //
 // The run-shape seed and the agent-model selectors are deliberately absent:
-// each is written only where NOTHING is, and existence is decided by
-// os.Lstat there, so an entry at one of them — a link included — is present
-// and is left alone, not refused.
+// each is written only where NOTHING is, directly through safewrite.Seed
+// (O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK), so an entry at one of them — a link
+// included — is preserved as a normal skip rather than refused or followed.
 func postApplyWrites(target string) ([]applyWrite, error) {
 	writes := make([]applyWrite, 0, len(contextDocKeys)+3)
 	for _, key := range contextDocKeys {
@@ -502,17 +523,18 @@ func (e *nonRegularWriteError) Error() string {
 
 func (e *nonRegularWriteError) Unwrap() error { return errAcceptNonRegularEntry }
 
-// writePostApply is the ONE write the steps after the managed apply
-// perform: it writes data to rel under target through the shared no-follow
-// writer (writeAcceptLiveNoFollow — the seam accept-platform's live write
-// goes through), so a symbolic link at the final component is refused and
-// never truncated onto, on every platform. The entry is inspected first
-// (os.Lstat; nothing is opened): anything but a regular file or nothing at
-// all is refused by kind, so a directory, a named pipe or a socket at the
-// path is never opened either. The directory rel sits in must already exist
-// and be a real directory (ensureRealDir). A non-regular entry is reported
-// with the remedy (nonRegularWriteError); any other failure is the write's
-// own error, wrapped with the path.
+// writePostApply is the post-apply overwrite helper for the always-on context
+// documents and composed AGENTS.md: it writes data to rel under target through
+// writeAcceptLiveNoFollow (which delegates to internal/safewrite.Overwrite —
+// no-follow, non-blocking open without truncation, Fstat regular-file check
+// before truncate/write, fail-closed on unsupported platforms), so a symbolic
+// link or other non-regular entry at the final component is refused and never
+// truncated onto. The entry is also inspected first with os.Lstat (nothing is
+// opened) so standing non-regular entries are refused by kind immediately. The
+// directory rel sits in must already exist and be a real directory
+// (ensureRealDir). A non-regular entry is reported with the remedy
+// (nonRegularWriteError); any other failure is the write's own error, wrapped
+// with the path.
 func writePostApply(target, rel string, data []byte) error {
 	live := filepath.Join(target, filepath.FromSlash(rel))
 	if info, err := os.Lstat(live); err == nil {
@@ -524,7 +546,7 @@ func writePostApply(target, rel string, data []byte) error {
 		return fmt.Errorf("inspect %s before writing it: %w", rel, err)
 	}
 	if err := writeAcceptLiveNoFollow(live, data, 0o644); err != nil {
-		if errors.Is(err, errAcceptNonRegularEntry) {
+		if errors.Is(err, errAcceptNonRegularEntry) || errors.Is(err, safewrite.ErrNonRegular) {
 			// The entry changed between the inspection above and the write.
 			kind := "an entry that could not be inspected"
 			// Named by kind only while it still is not a regular file: an
@@ -532,6 +554,8 @@ func writePostApply(target, rel string, data []byte) error {
 			// not a regular file".
 			if info, ierr := os.Lstat(live); ierr == nil && !info.Mode().IsRegular() {
 				kind = liveEntry{state: liveEntryNotRegular, info: info}.kind()
+			} else if nr := (*safewrite.NonRegularError)(nil); errors.As(err, &nr) && nr.Kind != "" {
+				kind = nr.Kind
 			}
 			return &nonRegularWriteError{rel: rel, kind: kind, want: "a regular file"}
 		}

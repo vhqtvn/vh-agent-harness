@@ -2,6 +2,7 @@ package substrate
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/renderstate"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/schema"
 )
 
@@ -197,7 +199,7 @@ func Apply(r Renderer, opts ApplyOptions) (*ApplyReport, error) {
 	// to prevent (and the store would then be rewritten fresh, erasing the
 	// prior origins). The error carries originhash's remediation hint (remove
 	// origin-hashes.json to re-bootstrap), so the operator has a clear unblock.
-	priorOrigin, err := originhash.Read(opts.ProjectRoot)
+	priorOrigin, err := originhash.ReadNoFollow(opts.ProjectRoot)
 	if err != nil {
 		return nil, fmt.Errorf("load origin-hash store: %w", err)
 	}
@@ -346,7 +348,15 @@ func Apply(r Renderer, opts ApplyOptions) (*ApplyReport, error) {
 	// timestamp instead of stamping time.Now(). Otherwise a no-op `update` would
 	// rewrite last_successful_render_at every run and churn lineage.yml in git.
 	// A new update id (answers or version changed) does stamp a fresh time.
-	if prev, perr := lineage.Read(opts.ProjectRoot); perr == nil && prev != nil &&
+	// Read through lineage.ReadNoFollow (no-follow, non-blocking, regular-file-
+	// checked descriptor read) because this runs inside Apply after preflight:
+	// a non-regular entry at lineage.yml must refuse immediately without
+	// blocking or writing.
+	prev, perr := lineage.ReadNoFollow(opts.ProjectRoot)
+	if perr != nil && (errors.Is(perr, safewrite.ErrNonRegular) || errors.Is(perr, safewrite.ErrUnsupported)) {
+		return report, fmt.Errorf("write lineage: read prior lineage: %w", perr)
+	}
+	if perr == nil && prev != nil &&
 		prev.Render.LastSuccessfulUpdateID == lin.Render.LastSuccessfulUpdateID {
 		lin.Render.LastSuccessfulRenderAt = prev.Render.LastSuccessfulRenderAt
 	}
@@ -429,7 +439,10 @@ func planOutcome(opts ApplyOptions, rel string, priorOrigin *originhash.Store) (
 		// WITH an origin skips the live read entirely (it is always overwritten,
 		// so the live observation would be wasted IO).
 		if !regenerated || !hadOrigin {
-			live := buildLiveState(livePath)
+			live, lerr := buildLiveState(livePath)
+			if lerr != nil {
+				return FileOutcome{}, lerr
+			}
 			// stagedHash is consulted ONLY to distinguish a genuine consumer
 			// edit from a partial-failure self-heal (live already == what the
 			// platform would write). Compute it lazily: only when the live file
@@ -454,14 +467,25 @@ func planOutcome(opts ApplyOptions, rel string, priorOrigin *originhash.Store) (
 		// (no write, reported as managed-unchanged) so the summary can
 		// distinguish real churn from a no-op refresh. An absent live file
 		// with no prior origin (first install / bootstrap) still seeds/overwrites.
-		if managedUpToDate(stagedPath, livePath) {
+		// A non-regular destination never matches managedUpToDateChecked, so it
+		// always routes to ActionManagedOverwrite where safewrite.Overwrite
+		// refuses it with an actionable path + kind + remedy and blocks lineage.
+		upToDate, uerr := managedUpToDateChecked(stagedPath, livePath)
+		if uerr != nil {
+			return FileOutcome{}, uerr
+		}
+		if upToDate {
 			return FileOutcome{Path: rel, Class: cls.Class, Action: ActionManagedNoop,
 				Note: "platform_managed already up to date"}, nil
 		}
 		return FileOutcome{Path: rel, Class: cls.Class, Action: ActionManagedOverwrite}, nil
 
 	case ownership.ClassProjectOwned:
-		if fileExists(livePath) {
+		exists, eerr := regularFileExists(livePath)
+		if eerr != nil {
+			return FileOutcome{}, eerr
+		}
+		if exists {
 			return FileOutcome{Path: rel, Class: cls.Class, Action: ActionProjectPreserved,
 				Note: "project_owned present; preserved (never clobbered on update)"}, nil
 		}
@@ -483,7 +507,11 @@ func planOutcome(opts ApplyOptions, rel string, priorOrigin *originhash.Store) (
 		//
 		// Like platform_managed, a byte-identical live instance is a no-op
 		// (ActionManagedNoop / managed-unchanged) rather than a churn write.
-		if managedUpToDate(stagedPath, livePath) {
+		upToDate, uerr := managedUpToDateChecked(stagedPath, livePath)
+		if uerr != nil {
+			return FileOutcome{}, uerr
+		}
+		if upToDate {
 			return FileOutcome{Path: rel, Class: cls.Class, Action: ActionManagedNoop,
 				Note: "overlay_extension active; already up to date"}, nil
 		}
@@ -496,7 +524,11 @@ func planOutcome(opts ApplyOptions, rel string, priorOrigin *originhash.Store) (
 		// ONCE on first install (so the schema/contract is present), then leaves
 		// the project's instance untouched on every subsequent update. This makes
 		// repo-recon-data.yml seed blank then become project-owned in practice.
-		if fileExists(livePath) {
+		exists, eerr := regularFileExists(livePath)
+		if eerr != nil {
+			return FileOutcome{}, eerr
+		}
+		if exists {
 			return FileOutcome{Path: rel, Class: cls.Class, Action: ActionProjectPreserved,
 				Note: "external_generated present; preserved (project/provider-owned, never clobbered)"}, nil
 		}
@@ -540,7 +572,22 @@ func planArmed(rel, stagedPath, livePath string, cls ownership.Class) (FileOutco
 	if errs := sch.Validator.Validate(stagedDefault); len(errs) > 0 {
 		return FileOutcome{}, fmt.Errorf("staged platform default for %q is schema-invalid: %v", rel, fieldErrorsString(errs))
 	}
-	projectInstance, _ := os.ReadFile(livePath) // absent is OK (first install/seed)
+	projectInstance, rerr := safewrite.ReadRegularNoFollow(livePath)
+	if rerr != nil {
+		if errors.Is(rerr, safewrite.ErrNonRegular) {
+			// A non-regular entry (symlink, FIFO, directory, etc.) swapped in
+			// after preflight must neither be followed nor block planning.
+			// Defer the refusal to writeArmedManaged (safewrite.Overwrite) so
+			// partial-write semantics and per-outcome actionable diagnostics
+			// stay consistent with the other live write sites.
+			return FileOutcome{Path: rel, Class: cls, Action: ActionArmedMerged,
+				Applied: []string{"armed file absent; seeded from validated platform default"}}, nil
+		}
+		if !errors.Is(rerr, fs.ErrNotExist) {
+			return FileOutcome{}, fmt.Errorf("read live armed file %q: %w", rel, rerr)
+		}
+		projectInstance = nil
+	}
 	if len(strings.TrimSpace(string(projectInstance))) == 0 {
 		// First install: seed the armed file from the platform default (validated).
 		return FileOutcome{Path: rel, Class: cls, Action: ActionArmedMerged,
@@ -582,11 +629,17 @@ func executeOutcome(opts ApplyOptions, o *FileOutcome) {
 }
 
 // writeArmedManaged computes the bytes to write (copy for managed/seed; reconcile
-// result for armed) and writes them exactly once into the live tree. The typed
-// WriteState field is the machine-readable execution signal: WriteSucceeded on a
-// completed write, WriteFailed on any staged-read/mkdir/reconcile/live-write
-// error. The human-readable Note carries the error detail for diagnostics but is
-// NEVER a correctness signal.
+// result for armed) and writes them into the live tree through
+// internal/safewrite. ActionProjectSeeded uses safewrite.Seed (exclusive create:
+// an entry appearing before create is preserved untouched and reported as
+// ActionProjectPreserved / WriteNotAttempted rather than refused);
+// ActionManagedOverwrite and ActionArmedMerged (including whitespace-only
+// existing armed files) use safewrite.Overwrite (no-follow, non-blocking open
+// without truncation, descriptor Fstat regular-file validation before truncate
+// and write). The typed WriteState field is the machine-readable execution
+// signal: WriteSucceeded on a completed write, WriteFailed on any
+// staged-read/mkdir/reconcile/live-write error. The human-readable Note carries
+// the error detail for diagnostics but is NEVER a correctness signal.
 func writeArmedManaged(opts ApplyOptions, o *FileOutcome) {
 	rel := o.Path
 	stagedPath := filepath.Join(opts.StagingDir, rel)
@@ -614,7 +667,12 @@ func writeArmedManaged(opts ApplyOptions, o *FileOutcome) {
 			}
 			bytes = b
 		} else {
-			projectInstance, _ := os.ReadFile(livePath)
+			projectInstance, err := safewrite.ReadRegularNoFollow(livePath)
+			if err != nil {
+				o.Note = fmt.Sprintf("ERROR reading live armed file: %v", err)
+				o.WriteState = WriteFailed
+				return
+			}
 			stagedDefault, err := os.ReadFile(stagedPath)
 			if err != nil {
 				o.Note = fmt.Sprintf("ERROR reading staged: %v", err)
@@ -649,7 +707,25 @@ func writeArmedManaged(opts ApplyOptions, o *FileOutcome) {
 		o.WriteState = WriteFailed
 		return
 	}
-	if err := os.WriteFile(livePath, bytes, renderWriteMode(livePath)); err != nil {
+	if o.Action == ActionProjectSeeded {
+		created, err := safewrite.Seed(livePath, bytes, renderWriteMode(livePath))
+		if err != nil {
+			o.Note = fmt.Sprintf("ERROR write: %v", err)
+			o.WriteState = WriteFailed
+			return
+		}
+		if !created {
+			// An entry appeared at livePath between planning and exclusive
+			// creation: preserve it untouched and report as a normal skip.
+			o.Action = ActionProjectPreserved
+			o.Note = "project_owned; already exists (preserved)"
+			o.WriteState = WriteNotAttempted
+			return
+		}
+		o.WriteState = WriteSucceeded
+		return
+	}
+	if err := safewrite.Overwrite(livePath, bytes, renderWriteMode(livePath)); err != nil {
 		o.Note = fmt.Sprintf("ERROR write: %v", err)
 		o.WriteState = WriteFailed
 		return
@@ -673,41 +749,73 @@ func anyWriteFailed(outcomes []FileOutcome) bool {
 	return false
 }
 
-func fileExists(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && !info.IsDir()
+// regularFileExists inspects p without following symbolic links or opening
+// the entry. It returns (true, nil) only when p is a regular file. For a
+// non-regular entry (symlink — live or dangling — directory, FIFO, socket,
+// device) or a non-unsupported Lstat error, it returns (false, nil) so
+// project_owned / external_generated paths route through safewrite.Seed
+// (O_CREAT|O_EXCL|O_NOFOLLOW), which hits EEXIST on any existing entry and
+// preserves it as a normal skip without following links or blocking on FIFOs.
+// Fails closed on unlisted platforms (ErrUnsupported).
+func regularFileExists(p string) (bool, error) {
+	state, _, err := safewrite.LstatRegularNoFollow(p)
+	if err != nil {
+		if errors.Is(err, safewrite.ErrUnsupported) {
+			return false, err
+		}
+		return false, nil
+	}
+	return state == safewrite.EntryRegular, nil
 }
 
 // managedUpToDate reports whether the live instance of a platform_managed /
 // active overlay_extension file is byte-identical to the freshly staged corpus
-// copy. When true, planOutcome routes to ActionManagedNoop (no write, reported
-// as managed-unchanged) instead of ActionManagedOverwrite, so the update
-// summary distinguishes real churn from a no-op refresh. An absent live file is
-// NOT up to date (first install still seeds/overwrites). A read error is
-// treated as not-up-to-date so the safe default is to overwrite.
+// copy. Thin wrapper over managedUpToDateChecked for direct unit tests.
 func managedUpToDate(stagedPath, livePath string) bool {
-	if !fileExists(livePath) {
-		return false
+	up, _ := managedUpToDateChecked(stagedPath, livePath)
+	return up
+}
+
+// managedUpToDateChecked inspects and reads livePath solely through no-follow,
+// non-blocking, regular-file-checked operations (safewrite.LstatRegularNoFollow
+// and safewrite.ReadRegularNoFollow). When livePath is a regular file whose
+// bytes equal stagedPath, planOutcome routes to ActionManagedNoop
+// (managed-unchanged). An absent file, a non-regular entry (symlink — live or
+// dangling — directory, named pipe, socket, device), or an unreadable regular
+// file returns (false, nil) so planOutcome routes to ActionManagedOverwrite
+// where safewrite.Overwrite refuses any non-regular destination with an
+// actionable path + kind + remedy and blocks lineage advancement. Fails closed
+// on unlisted platforms (ErrUnsupported).
+func managedUpToDateChecked(stagedPath, livePath string) (bool, error) {
+	state, _, err := safewrite.LstatRegularNoFollow(livePath)
+	if err != nil {
+		if errors.Is(err, safewrite.ErrUnsupported) {
+			return false, err
+		}
+		return false, nil
+	}
+	if state != safewrite.EntryRegular {
+		return false, nil
 	}
 	staged, err := os.ReadFile(stagedPath)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	live, err := os.ReadFile(livePath)
+	live, err := safewrite.ReadRegularNoFollow(livePath)
 	if err != nil {
-		return false
+		if errors.Is(err, safewrite.ErrUnsupported) {
+			return false, err
+		}
+		return false, nil
 	}
-	return bytes.Equal(staged, live)
+	return bytes.Equal(staged, live), nil
 }
 
 // hashSHA256 reads p and returns its "sha256:<hex>" digest. It is the single
-// hash representation the origin-hash three-way check (planOutcome live file)
-// and the post-generation origin-hash recording (staged file) use, routed
-// through originhash.Digest so the format is identical to the persisted store
-// and never drifts from it. A read error is surfaced to the caller: in the
-// three-way check, a live-hash read error (e.g. write-permitted-but-not-read)
-// with a prior origin routes to ActionManagedDiverged (preserved, never
-// clobbered) rather than falling through to an overwrite — see planOutcome.
+// hash representation the origin-hash three-way check (staged file) and the
+// post-generation origin-hash recording (staged file) use, routed through
+// originhash.Digest so the format is identical to the persisted store and never
+// drifts from it. All callers pass paths under opts.StagingDir.
 func hashSHA256(p string) (string, error) {
 	data, err := os.ReadFile(p)
 	if err != nil {
@@ -717,44 +825,79 @@ func hashSHA256(p string) (string, error) {
 }
 
 // readLiveFile is the SEAM over the live-tree read used by the origin-hash
-// three-way check (buildLiveState). Production uses os.ReadFile; unit tests
-// override it to inject a DETERMINISTIC read failure (F8) — proving the
-// unreadable-file safety path without relying on OS permission bits, which
-// skip under root / permissive filesystems (the pre-F8 test's t.Skip hole).
-// It is package-scoped (not exported) so ONLY the managed-file three-way live
-// read goes through it; staged reads (hashSHA256 of stagedPath) and the
-// managedUpToDate comparison keep using os.ReadFile directly. Tests that
-// override it MUST restore the default (readLiveFile = os.ReadFile) on cleanup.
-var readLiveFile = os.ReadFile
+// three-way check (buildLiveState). Production uses
+// safewrite.ReadRegularNoFollow (O_RDONLY|O_NOFOLLOW|O_NONBLOCK + descriptor
+// Fstat regular-file validation); unit tests override it to inject a
+// DETERMINISTIC read failure (F8) — proving the unreadable-file safety path
+// without relying on OS permission bits, which skip under root / permissive
+// filesystems (the pre-F8 test's t.Skip hole). It is package-scoped (not
+// exported) so ONLY the managed-file three-way live read goes through it;
+// staged reads (hashSHA256 of stagedPath) keep using os.ReadFile directly.
+// Tests that override it MUST restore the default on cleanup.
+var readLiveFile = safewrite.ReadRegularNoFollow
 
-// buildLiveState observes a live managed file (stat + read via the readLiveFile
-// seam + hash) and returns the managedfile.LiveState ClassifyPreserved consumes.
-// It is the single place the origin-hash three-way check touches the live
-// filesystem, kept IO-isolated so the classifier stays a pure, unit-testable
-// function. See managedfile.LiveState for the field construction contract.
-func buildLiveState(livePath string) managedfile.LiveState {
-	info, err := os.Stat(livePath)
-	if os.IsNotExist(err) {
-		return managedfile.LiveState{Absent: true}
+// buildLiveState observes a live managed file through no-follow, non-blocking,
+// regular-file-checked operations (safewrite.LstatRegularNoFollow +
+// readLiveFile, defaulting to safewrite.ReadRegularNoFollow) and returns the
+// managedfile.LiveState ClassifyPreserved consumes. It is the single place the
+// origin-hash three-way check touches the live filesystem, kept IO-isolated so
+// the classifier stays a pure, unit-testable function.
+//
+// Any non-regular entry (symbolic link — live or dangling — directory, named
+// pipe, socket, or device) returns the zero LiveState (NOT Absent, NOT
+// IsRegular) so ClassifyPreserved never classifies it as ConsumerEdit,
+// ConsumerDelete, Unreadable, or UnknownBaseline; planOutcome then routes it to
+// ActionManagedOverwrite where safewrite.Overwrite refuses it with an
+// actionable WriteFailed error naming path, entry kind, and remedy, preventing
+// lineage from advancing while retaining partial-write semantics. Fails closed
+// on unlisted platforms (ErrUnsupported).
+func buildLiveState(livePath string) (managedfile.LiveState, error) {
+	state, _, err := safewrite.LstatRegularNoFollow(livePath)
+	switch state {
+	case safewrite.EntryAbsent:
+		return managedfile.LiveState{Absent: true}, nil
+	case safewrite.EntryNonRegular:
+		// Non-regular entry at a managed path (symlink, dangling symlink, dir,
+		// FIFO, socket, device): zero LiveState (NOT a preserved state). The
+		// caller falls through to ActionManagedOverwrite -> safewrite.Overwrite,
+		// which refuses with actionable path + kind + remedy (WriteFailed) and
+		// prevents lineage advancement while preserving partial-failure semantics.
+		return managedfile.LiveState{}, nil
+	case safewrite.EntryUnknown:
+		if errors.Is(err, safewrite.ErrUnsupported) {
+			return managedfile.LiveState{}, err
+		}
+		// Stat error other than NotExist (e.g. ENOTDIR when an ancestor is a
+		// regular file): zero LiveState -> falls through to the write path where
+		// the blocked write surfaces as WriteFailed.
+		return managedfile.LiveState{}, nil
 	}
-	if err != nil || info.IsDir() {
-		// A directory at a managed path, or a stat error other than NotExist:
-		// the zero LiveState (NOT a preserved state). The caller falls through
-		// to the write path, where a blocked write surfaces as WriteFailed
-		// rather than being hidden as a "respected deletion" — preserving the
-		// partial-failure semantics that a blocked write is reported.
-		return managedfile.LiveState{}
+	// state == safewrite.EntryRegular
+	data, rerr := readLiveFile(livePath)
+	if rerr != nil {
+		if errors.Is(rerr, safewrite.ErrUnsupported) {
+			return managedfile.LiveState{}, rerr
+		}
+		if errors.Is(rerr, safewrite.ErrNonRegular) {
+			// Swapped from a regular file to a non-regular entry between Lstat
+			// and open: return zero LiveState (NEVER Unreadable preserved) so
+			// planOutcome routes to ActionManagedOverwrite -> safewrite.Overwrite.
+			return managedfile.LiveState{}, nil
+		}
+		if errors.Is(rerr, fs.ErrNotExist) {
+			return managedfile.LiveState{Absent: true}, nil
+		}
+		// Regular file that could not be read (e.g. write-permitted-but-not-
+		// readable mode 0200, or an injected F8 failure): Readable stays false,
+		// Hash "". ClassifyPreserved classifies it as Unreadable (preserve,
+		// never clobber a possible edit the read could not inspect).
+		return managedfile.LiveState{IsRegular: true, Readable: false}, nil
 	}
-	ls := managedfile.LiveState{IsRegular: true}
-	if data, rerr := readLiveFile(livePath); rerr == nil {
-		ls.Readable = true
-		ls.Hash = originhash.Digest(data)
-	}
-	// rerr != nil (e.g. write-permitted-but-not-readable, or an injected F8
-	// failure): Readable stays false, Hash "". ClassifyPreserved classifies a
-	// stat-able regular file it cannot read as Unreadable (preserve, never
-	// clobber a possible edit the read could not inspect).
-	return ls
+	return managedfile.LiveState{
+		IsRegular: true,
+		Readable:  true,
+		Hash:      originhash.Digest(data),
+	}, nil
 }
 
 // noteForPreservedReason maps a typed preserved reason to the human-readable

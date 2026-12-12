@@ -1,10 +1,15 @@
 package originhash
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 )
 
 func TestStore_RoundTripPreservesEntries(t *testing.T) {
@@ -91,4 +96,141 @@ func TestStore_UnsupportedSchemaVersionIsError(t *testing.T) {
 	if _, err := Read(dir); err == nil {
 		t.Fatal("Read on unsupported schema_version: want error, got nil")
 	}
+}
+
+func TestStore_ReadNoFollow_RefusesNonRegular(t *testing.T) {
+	runBounded := func(t *testing.T, fn func() error) error {
+		t.Helper()
+		ch := make(chan error, 1)
+		go func() { ch <- fn() }()
+		select {
+		case err := <-ch:
+			return err
+		case <-time.After(2 * time.Second):
+			t.Fatal("originhash read hung for >2s")
+			return nil
+		}
+	}
+
+	cases := []struct {
+		name     string
+		wantKind string
+		plant    func(t *testing.T, storePath, sentinelDir string) (sentinel, neverCreated string)
+	}{
+		{
+			name:     "fifo_bounded",
+			wantKind: "a named pipe",
+			plant: func(t *testing.T, storePath, _ string) (string, string) {
+				if err := syscall.Mkfifo(storePath, 0o600); err != nil {
+					t.Fatalf("mkfifo: %v", err)
+				}
+				return "", ""
+			},
+		},
+		{
+			name:     "symlink",
+			wantKind: "a symbolic link",
+			plant: func(t *testing.T, storePath, sentinelDir string) (string, string) {
+				sentinel := filepath.Join(sentinelDir, "origin-sentinel.json")
+				if err := os.WriteFile(sentinel, []byte(`{"schema_version":"1","origin_hashes":{}}`+"\n"), 0o644); err != nil {
+					t.Fatalf("write sentinel: %v", err)
+				}
+				if err := os.Symlink(sentinel, storePath); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+				return sentinel, ""
+			},
+		},
+		{
+			name:     "directory",
+			wantKind: "a directory",
+			plant: func(t *testing.T, storePath, _ string) (string, string) {
+				if err := os.Mkdir(storePath, 0o755); err != nil {
+					t.Fatalf("mkdir: %v", err)
+				}
+				return "", ""
+			},
+		},
+		{
+			name:     "dangling_symlink",
+			wantKind: "a symbolic link",
+			plant: func(t *testing.T, storePath, sentinelDir string) (string, string) {
+				never := filepath.Join(sentinelDir, "origin-never-created.json")
+				if err := os.Symlink(never, storePath); err != nil {
+					t.Fatalf("dangling symlink: %v", err)
+				}
+				return "", never
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sentinelDir := t.TempDir()
+			storePath := FilePath(dir)
+			if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
+				t.Fatalf("mkdir dir: %v", err)
+			}
+			sentinel, neverCreated := tc.plant(t, storePath, sentinelDir)
+
+			for _, reader := range []struct {
+				label string
+				fn    func(string) (*Store, error)
+			}{
+				{"ReadNoFollow", ReadNoFollow},
+				{"Read", Read},
+			} {
+				err := runBounded(t, func() error {
+					s, rerr := reader.fn(dir)
+					if s != nil {
+						t.Errorf("%s returned non-nil store on %s", reader.label, tc.name)
+					}
+					return rerr
+				})
+				if !errors.Is(err, safewrite.ErrNonRegular) {
+					t.Fatalf("%s(%s): expected safewrite.ErrNonRegular, got %v", reader.label, tc.name, err)
+				}
+				for _, want := range []string{"originhash: read store:", storePath, tc.wantKind, "remove or move the entry aside by hand"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("%s(%s): error %q missing %q", reader.label, tc.name, err.Error(), want)
+					}
+				}
+			}
+			if sentinel != "" {
+				got, err := os.ReadFile(sentinel)
+				if err != nil || string(got) != `{"schema_version":"1","origin_hashes":{}}`+"\n" {
+					t.Fatalf("sentinel modified: got %q err=%v", got, err)
+				}
+			}
+			if neverCreated != "" {
+				if _, err := os.Lstat(neverCreated); !os.IsNotExist(err) {
+					t.Fatalf("dangling symlink target must not be created: %v", err)
+				}
+			}
+		})
+	}
+
+	t.Run("absent_control", func(t *testing.T) {
+		got, err := ReadNoFollow(t.TempDir())
+		if err != nil || got != nil {
+			t.Fatalf("ReadNoFollow absent: got (%+v, %v), want (nil, nil)", got, err)
+		}
+	})
+
+	t.Run("regular_control", func(t *testing.T) {
+		dir := t.TempDir()
+		s := New()
+		s.OriginHashes[".opencode/agents/build.md"] = Digest([]byte("build"))
+		if err := s.Write(dir); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+		got, err := ReadNoFollow(dir)
+		if err != nil || got == nil {
+			t.Fatalf("ReadNoFollow regular: got (%+v, %v)", got, err)
+		}
+		if h, ok := got.Lookup(".opencode/agents/build.md"); !ok || h != Digest([]byte("build")) {
+			t.Fatalf("ReadNoFollow regular lookup: got (%q, %v)", h, ok)
+		}
+	})
 }

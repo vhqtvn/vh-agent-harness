@@ -22,6 +22,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/renderstate"
 	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
 	"github.com/vhqtvn/vh-agent-harness/internal/runshape"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 
 	corpus "github.com/vhqtvn/vh-agent-harness"
@@ -154,12 +155,16 @@ type seamStaging struct {
 // returned, so a caller may unconditionally defer a returned cleanup only on the
 // success path.
 //
-// Staging lives outside the target tree (os.MkdirTemp("", ...)) so walkStaged
-// does not classify the staging paths themselves (they are off the ownership map
-// and would fail-closed the apply). The render is identical to what install and
-// update produce: core corpus + active overlays, overlay merges, permission
-// emission, allowed-commands.js generation. accept-platform reuses it so the
-// bytes it writes are EXACTLY what the next `update` would write.
+// Staging lives outside the target tree (allocated and cleaned up by
+// newStagingTempDir) so walkStaged does not classify the staging paths
+// themselves (they are off the ownership map and would fail-closed the apply).
+// Staged files emitted directly by renderSeamStagingWithRoster go through
+// internal/safewrite.WriteUnderRoot (runtime root confinement + no-follow
+// parent/leaf mechanics), so they are compliant safewrite calls rather than
+// static-pin exemptions. The render is identical to what install and update
+// produce: core corpus + active overlays, overlay merges, permission emission,
+// allowed-commands.js generation. accept-platform reuses it so the bytes it
+// writes are EXACTLY what the next `update` would write.
 func prepareSeamStaging(target string, answers map[string]string, bootstrap []byte) (*seamStaging, func(), error) {
 	noop := func() {}
 	sub, err := coreSubFSImpl()
@@ -189,11 +194,10 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 	}
 	renderAnswers := mergeRenderAnswers(answers, profileAnswers)
 
-	staging, err := os.MkdirTemp("", "harness-seam-staging-*")
+	staging, cleanup, err := newStagingTempDir()
 	if err != nil {
 		return nil, noop, fmt.Errorf("seam: create staging: %w", err)
 	}
-	cleanup := func() { os.RemoveAll(staging) }
 
 	renderer := substrate.EmbedFSRenderer{Source: sub}
 	// Render the core corpus + active overlay packs (selected via the live S3
@@ -236,7 +240,7 @@ func prepareSeamStaging(target string, answers map[string]string, bootstrap []by
 	// Apply consumes so pre-migration a colliding opencode.jsonc is NOT bypassed
 	// by the regenerated admission. doctor reads the SAME effective-set
 	// computation (R4-B1); accept-platform inherits it via this struct.
-	originStoreForRegen, _ := originhash.Read(target)
+	originStoreForRegen, _ := originhash.ReadNoFollow(target)
 	ps := &seamStaging{
 		staging:        staging,
 		renderer:       renderer,
@@ -366,20 +370,25 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 
 	// Destination preflight. Every live path this apply would write onto —
 	// and every directory it would write into — is inspected with os.Lstat
-	// BEFORE a plan is built and before anything is written: the plan
-	// observes each destination through calls that follow a link and open
-	// what they find (a named pipe at a destination blocks the plan itself
-	// until a writer appears, so no guard placed after it would ever run),
-	// and the managed write is a plain write onto the path. That is every
+	// BEFORE a plan is built and before anything is written. That is every
 	// staged path, the lineage record, the origin-hash store, AND every path
 	// a step after the managed files writes (postApplyWrites: the always-on
 	// context documents, the composed AGENTS.md, the proposal ledger, the
-	// rendered-outputs manifest) — whose writers, left to themselves, sent a
-	// write through a link standing at one of them. An entry that is not a
-	// regular file where a file belongs, or not a directory where a
-	// directory belongs, refuses the whole apply with the path, the kind and
-	// the remedy — for install, update and the dry-run preview alike, so the
-	// preview is the refusal the live run gives (the rule doctor's
+	// rendered-outputs manifest). Inside Apply and post-apply steps, live
+	// planning reads (buildLiveState, managedUpToDateChecked, planArmed),
+	// origin-hash and rendered-manifest reads (originhash.ReadNoFollow,
+	// renderstate.ReadNoFollow), post-preflight lineage reads
+	// (lineage.ReadNoFollow, including composed AGENTS.md via
+	// installRenderAnswersNoFollow), live-entry reads (readLiveEntry), and
+	// every live apply-time file write enforce final-component no-follow,
+	// non-blocking, regular-file-checked protection through internal/safewrite (LstatRegularNoFollow/ReadRegularNoFollow/
+	// Overwrite/Seed/Append), while the origin-hash store and rendered-outputs
+	// manifest publish via exclusive temp + rename; this preflight guards
+	// standing entries and ancestor directories ahead of planning. An entry
+	// that is not a regular file where a file belongs, or not a directory
+	// where a directory belongs, refuses the whole apply with the path, the
+	// kind and the remedy — for install, update and the dry-run preview alike,
+	// so the preview is the refusal the live run gives (the rule doctor's
 	// non-regular-entry line names). It follows the roster's first-contact
 	// refusal above, which owns the generated leaf prompt path with its own
 	// wording.
@@ -576,7 +585,10 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// fully-applied generation carries the prior origin forward for diverged
 	// paths; a partially-failed generation returns before the store rewrite),
 	// so re-reading here observes exactly the divergence baseline Apply used.
-	stalePreserved := stalePreservedPaths(target, report.Outcomes, ps.staging)
+	stalePreserved, serr := stalePreservedPaths(target, report.Outcomes, ps.staging)
+	if serr != nil {
+		return report, nil, fmt.Errorf("seam: load origin-hash store: %w", serr)
+	}
 
 	// Orphan detection (P1-LINEAGE-002, report-only v1). Load the prior
 	// rendered-outputs manifest recorded at the PREVIOUS successful render and
@@ -592,8 +604,11 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	// surface them in its normal report. The manifest is NEVER written on dry-run
 	// (see the persistence step after the post-apply side effects below).
 	overlaySkillChecker := overlaySkillSourceChecker{target: target}
-	prior, perr := renderstate.Read(target)
+	prior, perr := renderstate.ReadNoFollow(target)
 	if perr != nil {
+		if errors.Is(perr, safewrite.ErrNonRegular) || errors.Is(perr, safewrite.ErrUnsupported) {
+			return report, stalePreserved, fmt.Errorf("seam: load rendered-outputs manifest: %w", perr)
+		}
 		// A present-but-unreadable manifest is warned, not fatal: the operator
 		// still gets a successful apply, just without orphan visibility this run.
 		// A missing manifest (nil,nil) is the normal first-run / bootstrap case.
@@ -732,6 +747,11 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 			paths[i] = o.Path
 		}
 		fmt.Fprintf(os.Stderr, "seam: warning: generation did not fully apply — %d live write(s) failed (%s); lineage NOT advanced and rendered-outputs manifest NOT persisted (prior records left intact). Re-run after fixing the underlying write failure.\n", len(failed), strings.Join(paths, ", "))
+		for _, o := range failed {
+			if o.Note != "" {
+				fmt.Fprintf(os.Stderr, "seam: failed write %s: %s\n", o.Path, o.Note)
+			}
+		}
 		return report, stalePreserved, nil
 	}
 
@@ -750,8 +770,10 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 	}
 
 	renderID := ""
-	if lin, lerr := lineage.Read(target); lerr == nil && lin != nil {
+	if lin, lerr := lineage.ReadNoFollow(target); lerr == nil && lin != nil {
 		renderID = lin.Render.LastSuccessfulUpdateID
+	} else if lerr != nil && (errors.Is(lerr, safewrite.ErrNonRegular) || errors.Is(lerr, safewrite.ErrUnsupported)) {
+		fmt.Fprintf(os.Stderr, "seam: warning: post-apply lineage read refused (%v); rendered-outputs manifest render id left empty\n", lerr)
 	}
 	next := renderstate.NextManifest(prior, ps.skillRecords, overlaySkillChecker, target, renderID)
 	if werr := next.Write(target); werr != nil {
@@ -788,10 +810,16 @@ func seamApply(opts SeamApplyOptions) (*substrate.ApplyReport, []string, error) 
 // (its staging is its own re-render), so update-time creation and
 // detection-time observation agree on the condition while sharing the
 // managedfile classification.
-func stalePreservedPaths(target string, outcomes []substrate.FileOutcome, staging string) []string {
-	originStore, _ := originhash.Read(target)
+func stalePreservedPaths(target string, outcomes []substrate.FileOutcome, staging string) ([]string, error) {
+	originStore, err := originhash.ReadNoFollow(target)
+	if err != nil {
+		if errors.Is(err, safewrite.ErrNonRegular) || errors.Is(err, safewrite.ErrUnsupported) {
+			return nil, err
+		}
+		return nil, nil
+	}
 	if originStore == nil {
-		return nil
+		return nil, nil
 	}
 	var stale []string
 	for _, o := range outcomes {
@@ -810,7 +838,7 @@ func stalePreservedPaths(target string, outcomes []substrate.FileOutcome, stagin
 			stale = append(stale, o.Path)
 		}
 	}
-	return stale
+	return stale, nil
 }
 
 // failedWriteOutcomes returns the subset of outcomes whose typed live-write
@@ -907,8 +935,11 @@ const agentModelDirRel = ".local/config/agent-model"
 // with its own message before any write), so a named pipe is never opened.
 //
 // An entry of ANY kind already at a selector path is left alone: an existing
-// selector is never overwritten, and a link at the path is not followed either
-// (existence is Lstat), so a dangling link cannot direct the write elsewhere.
+// selector is never overwritten, and a link at the path (dangling included) is
+// never followed. Creation goes directly through safewrite.Seed
+// (O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK), so both standing entries and entries
+// racing in before creation hit EEXIST and are preserved as a normal skip
+// without any check-then-create TOCTOU window.
 func seedAgentModelDefaults(target string) error {
 	e := readLiveEntry(target, opencodeJSONCRel)
 	switch e.state {
@@ -936,13 +967,10 @@ func seedAgentModelDefaults(target string) error {
 			continue // never a path to create
 		}
 		p := filepath.Join(target, filepath.FromSlash(rel))
-		if _, err := os.Lstat(p); err == nil {
-			continue // something is already there — never overwritten, never followed
-		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(p, nil, 0o644); err != nil {
+		if _, err := safewrite.Seed(p, nil, 0o644); err != nil {
 			return err
 		}
 	}
@@ -1129,10 +1157,10 @@ const (
 // the order the refusal names them. The managed core source (AGENTS.core.md)
 // is deliberately not listed: it is a managed destination the apply writes,
 // so the destination preflight already refuses every non-regular entry there
-// (a symbolic link included) before any write; and when it is only READ — by
-// the composer and by doctor's composition check — that read is already
-// inspect-first (readProjectInput in composeAgentsMdBytes), so a non-regular
-// entry there is never opened either way.
+// (a symbolic link included) before any write; and when it is read — by the
+// composer and by doctor's composition check — that read goes directly through
+// readManagedCoreInput (safewrite.ReadRegularNoFollow), so a symbolic link or
+// any other non-regular entry there is refused and never followed or opened.
 var projectInputRels = []string{agentsMissionRel, docsOverridesRel, projectConfigRel}
 
 // errNonRegularInput is the sentinel behind the refusal of a project input
@@ -1140,21 +1168,31 @@ var projectInputRels = []string{agentsMissionRel, docsOverridesRel, projectConfi
 // classify the refusal with errors.Is whatever wraps it.
 var errNonRegularInput = errors.New("a project input path holds an entry that is not a regular file")
 
-// nonRegularInputError is the refusal for a project input path occupied by an
-// entry that is not a regular file (a named pipe, a socket, a device, a
-// directory, or a symbolic link to one): it names the path, the kind, and the
-// one remedy. The path is repository-relative, so the message never carries a
-// resolved path.
+// nonRegularInputError is the refusal for an input path occupied by an entry
+// that is not a regular file (a named pipe, a socket, a device, a directory,
+// or — for a managed source or a link to a non-regular target — a symbolic
+// link): it names the path, the kind, and the one remedy. The path is
+// repository-relative, so the message never carries a resolved path.
 type nonRegularInputError struct {
-	path string // repository-relative, slash-separated
-	kind string // what sits at the path, in the words every surface prints
+	path    string // repository-relative, slash-separated
+	kind    string // what sits at the path, in the words every surface prints
+	managed bool   // true for managed sources (no-follow; links are refused)
+	cause   error  // optional underlying error (e.g. *safewrite.NonRegularError)
 }
 
 func (e *nonRegularInputError) Error() string {
+	if e.managed {
+		return fmt.Sprintf("%s is %s, not a regular file; the managed file is never followed or opened unless it is a regular file (an open on a named pipe blocks until a writer appears). Remove or move the entry aside by hand, then re-run the command", e.path, e.kind)
+	}
 	return fmt.Sprintf("%s is %s, not a regular file; the project input is inspected before it is opened and an entry that is not a regular file is never read (an open on a named pipe blocks until a writer appears). Remove or move the entry aside by hand, then re-run the command", e.path, e.kind)
 }
 
-func (e *nonRegularInputError) Unwrap() error { return errNonRegularInput }
+func (e *nonRegularInputError) Unwrap() []error {
+	if e.cause != nil {
+		return []error{errNonRegularInput, e.cause}
+	}
+	return []error{errNonRegularInput}
+}
 
 // asNonRegularInput returns err when it is the typed refusal (wrapped or not)
 // and nil otherwise, for the readers that have no use for a read error beyond
@@ -1188,7 +1226,7 @@ func readProjectInput(target, rel string) (raw []byte, present bool, err error) 
 	case liveEntryUnreadable:
 		return nil, false, fmt.Errorf("read %s: %w", rel, e.err)
 	}
-	if e.info.Mode()&os.ModeSymlink == 0 {
+	if e.info == nil || e.info.Mode()&os.ModeSymlink == 0 {
 		return nil, false, &nonRegularInputError{path: rel, kind: e.kind()}
 	}
 	// A symbolic link: the input has always been read through it, so the
@@ -1279,6 +1317,37 @@ func composeAgentsMd(target string) error {
 	return nil
 }
 
+// readManagedCoreInput reads a managed source (such as
+// .vh-agent-harness/AGENTS.core.md) through safewrite.ReadRegularNoFollow
+// (O_RDONLY|O_NOFOLLOW|O_NONBLOCK + descriptor Fstat regular-file validation).
+// Unlike readProjectInput, it NEVER follows a symbolic link: a symlink (live or
+// dangling), directory, named pipe, socket, or device is refused with an
+// actionable error naming rel and the entry kind (wrapping both
+// errNonRegularInput and safewrite.ErrNonRegular), aborting composition. An
+// absent file returns (nil, false, nil).
+func readManagedCoreInput(target, rel string) (raw []byte, present bool, err error) {
+	if target == "" {
+		return nil, false, nil
+	}
+	live := filepath.Join(target, filepath.FromSlash(rel))
+	raw, rerr := safewrite.ReadRegularNoFollow(live)
+	if rerr == nil {
+		return raw, true, nil
+	}
+	if errors.Is(rerr, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if errors.Is(rerr, safewrite.ErrNonRegular) {
+		kind := "a non-regular entry"
+		var nr *safewrite.NonRegularError
+		if errors.As(rerr, &nr) && nr.Kind != "" {
+			kind = nr.Kind
+		}
+		return nil, false, &nonRegularInputError{path: rel, kind: kind, managed: true, cause: rerr}
+	}
+	return nil, false, fmt.Errorf("read %s: %w", rel, rerr)
+}
+
 // composeAgentsMdBytes computes the composed AGENTS.md body the seam WOULD write
 // for target: feature-gated AGENTS.core.md + "\n\n" + AGENTS.mission.md (the
 // exact bytes composeAgentsMd writes). It is the shared composition core reused
@@ -1288,12 +1357,13 @@ func composeAgentsMd(target string) error {
 // It returns (nil, false, nil) when the mission source is absent (opt-in: the
 // project has not adopted the core/mission split) OR the core source is absent,
 // matching composeAgentsMd's no-op conditions exactly. A read/template error is
-// returned as the error value — including the refusal of a source that holds
-// an entry which is not a regular file (readProjectInput; an entry that is not
-// a regular file is never opened, here or in doctor's composition check). The
-// returned bytes are NOT written to disk; the caller decides (composeAgentsMd
-// writes them, checkAgentsComposition compares them against the live root
-// AGENTS.md).
+// returned as the error value — including the refusal of a non-regular entry
+// (AGENTS.mission.md uses readProjectInput, which allows a dotfiles symlink to
+// a regular file; the managed destination AGENTS.core.md uses
+// readManagedCoreInput -> safewrite.ReadRegularNoFollow, which never follows a
+// symlink and never opens a non-regular entry). The returned bytes are NOT
+// written to disk; the caller decides (composeAgentsMd writes them,
+// checkAgentsComposition compares them against the live root AGENTS.md).
 func composeAgentsMdBytes(target string) ([]byte, bool, error) {
 	mission, present, err := readProjectInput(target, agentsMissionRel)
 	if err != nil {
@@ -1302,7 +1372,7 @@ func composeAgentsMdBytes(target string) ([]byte, bool, error) {
 	if !present {
 		return nil, false, nil // opt-in: no mission source → not composed
 	}
-	core, present, err := readProjectInput(target, agentsCoreRel)
+	core, present, err := readManagedCoreInput(target, agentsCoreRel)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1374,7 +1444,10 @@ func composeAgentsMdBytes(target string) ([]byte, bool, error) {
 // so this is backward-safe.
 func renderAgentsCoreTemplate(core []byte, target string) ([]byte, error) {
 	features := reconciledFeatures(target)
-	answers := installRenderAnswers(target)
+	answers, err := installRenderAnswersNoFollow(target)
+	if err != nil {
+		return nil, fmt.Errorf("read lineage: %w", err)
+	}
 	data := map[string]any{
 		"features":        features,
 		"project_name":    answers["project_name"],
@@ -1443,19 +1516,15 @@ exec_sandbox:
 // the dir) and the function returns an error the caller warns on — the seed is
 // best-effort. A present file is preserved byte-for-byte (S4 is project_owned).
 //
-// "Present" is decided by os.Lstat, so an entry of ANY kind at the path — a
-// symbolic link, a DANGLING one included — is left alone: os.Stat would have
-// read a dangling link as absent and the write would then have created the
-// link's target through it. The write itself is writePostApply (no-follow).
+// Creation goes directly through safewrite.Seed (O_CREAT|O_EXCL|O_NOFOLLOW|
+// O_NONBLOCK), so an entry of ANY kind already at the path — a regular file, a
+// symbolic link (dangling included), a directory, or a FIFO — hits EEXIST
+// without following any link and is preserved as a normal skip with no
+// check-then-create TOCTOU window.
 func seedRunShapeDefault(target string) error {
 	rel := filepath.ToSlash(filepath.Join(runshape.DirName, runshape.FileName))
 	rsPath := filepath.Join(target, filepath.FromSlash(rel))
-	if _, err := os.Lstat(rsPath); err == nil {
-		return nil // something is already there — never clobber (project_owned), never followed
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("inspect run-shape: %w", err)
-	}
-	if err := writePostApply(target, rel, []byte(defaultRunShapeSeed)); err != nil {
+	if _, err := safewrite.Seed(rsPath, []byte(defaultRunShapeSeed), 0o644); err != nil {
 		return fmt.Errorf("seed run-shape: %w", err)
 	}
 	return nil
@@ -1597,11 +1666,8 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// the whole plan.
 	if len(bootstrap) > 0 {
 		if _, statErr := os.Stat(filepath.Join(target, harnessProfileName)); os.IsNotExist(statErr) {
-			stagedProfile := filepath.Join(staging, filepath.FromSlash(harnessProfileName))
-			if err := os.MkdirAll(filepath.Dir(stagedProfile), 0o755); err != nil {
-				return nil, nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile dir: %w", err)
-			}
-			if err := os.WriteFile(stagedProfile, bootstrap, 0o644); err != nil {
+			profileRel := filepath.FromSlash(harnessProfileName)
+			if err := safewrite.WriteUnderRoot(staging, profileRel, bootstrap, 0o644); err != nil {
 				return nil, nil, nil, nil, nil, fmt.Errorf("seam: stage bootstrap profile: %w", err)
 			}
 		}
@@ -1809,7 +1875,10 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	if err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("seam: emit canonical permissions: %w", err)
 	}
-	if err := os.WriteFile(cfgPath, emitted, 0o644); err != nil {
+	// Staging writes route through safewrite.WriteUnderRoot (runtime-enforced
+	// root confinement + no-follow parent creation and leaf write), so they are
+	// compliant safewrite calls rather than static-pin exceptions.
+	if err := safewrite.WriteUnderRoot(staging, "opencode.jsonc", emitted, 0o644); err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("seam: write canonical opencode.jsonc: %w", err)
 	}
 	// Phase 4 capability-installer: post-render fail-closed reference
@@ -1833,14 +1902,24 @@ func renderSeamStagingWithRoster(staging string, renderer substrate.Renderer, re
 	// artifact. The file is platform_managed AND regenerated on every apply —
 	// a consumer edit there is overwritten (genuine drift, not preservation);
 	// see the runbook: vh-agent-harness docs preserved-managed-reconciliation.
-	acDir := filepath.Join(staging, ".opencode", "repo-configs")
-	if err := os.MkdirAll(acDir, 0o755); err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("seam: ensure repo-configs dir: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(acDir, "allowed-commands.js"), permconfig.GenerateAllowedCommandsJS(), 0o644); err != nil {
+	if err := safewrite.WriteUnderRoot(staging, filepath.Join(".opencode", "repo-configs", "allowed-commands.js"), permconfig.GenerateAllowedCommandsJS(), 0o644); err != nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("seam: write generated allowed-commands.js: %w", err)
 	}
 	return overlayFiles, skillRecords, inactive, roster, defaults, nil
+}
+
+// newStagingTempDir creates a fresh host-temp staging directory and returns its
+// path together with a cleanup function removing it. Isolating os.MkdirTemp and
+// os.RemoveAll (card explicit exclusion W20/W21, never a target-repository
+// write) into this single unexported helper lets the type-checked static pin
+// (TestSafewriteStaticPin Rule 4) verify its exact callers within the apply-path
+// scan set (prepareSeamStaging and seamInventory).
+func newStagingTempDir() (string, func(), error) {
+	staging, err := os.MkdirTemp("", "harness-seam-staging-*")
+	if err != nil {
+		return "", func() {}, err
+	}
+	return staging, func() { os.RemoveAll(staging) }, nil
 }
 
 // validateCoreOutputsSourceExistence is the runtime half of the CoreOutputs

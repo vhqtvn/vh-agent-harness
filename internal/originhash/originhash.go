@@ -57,10 +57,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 )
 
 // DirName is the per-project config directory the store lives in (shared with
@@ -108,21 +112,38 @@ func New() *Store {
 	return &Store{SchemaVersion: SchemaVersion, OriginHashes: map[string]string{}}
 }
 
-// Read loads the store at targetDir. A missing file returns (nil, nil) — the
-// caller (substrate.Apply) treats this as the bootstrap case: no prior origin
-// recorded, every platform_managed file is treated as unedited. A present-but-
-// unreadable, schema-incompatible, or structurally-malformed store (including a
-// schema-version-valid file whose origin_hashes field is missing/null) returns
-// an error so a corrupted file is never silently trusted — see the nil-map
-// rejection in the body for why this is fail-closed, not bootstrap.
+// Read loads the store at targetDir through ReadNoFollow (no-follow,
+// non-blocking, regular-file-checked descriptor read). A missing file returns
+// (nil, nil) — the caller (substrate.Apply) treats this as the bootstrap case:
+// no prior origin recorded, every platform_managed file is treated as unedited.
+// A present-but-non-regular, unreadable, schema-incompatible, or
+// structurally-malformed store (including a schema-version-valid file whose
+// origin_hashes field is missing/null) returns an error so a corrupted or
+// unsafe entry is never silently trusted — see the nil-map rejection in
+// parseStore for why this is fail-closed, not bootstrap.
 func Read(targetDir string) (*Store, error) {
-	data, err := os.ReadFile(FilePath(targetDir))
+	return ReadNoFollow(targetDir)
+}
+
+// ReadNoFollow loads the store at targetDir through safewrite.ReadRegularNoFollow
+// (O_RDONLY|O_NOFOLLOW|O_NONBLOCK + descriptor Fstat regular-file validation).
+// An absent file returns (nil, nil). A non-regular entry (symbolic link — live
+// or dangling — directory, named pipe, socket, or device) is refused promptly
+// with an error wrapping *safewrite.NonRegularError (and safewrite.ErrNonRegular)
+// naming the path, entry kind, and remedy, without blocking or following links.
+// Fails closed with safewrite.ErrUnsupported on unlisted platforms.
+func ReadNoFollow(targetDir string) (*Store, error) {
+	data, err := safewrite.ReadRegularNoFollow(FilePath(targetDir))
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("originhash: read store: %w", err)
 	}
+	return parseStore(data)
+}
+
+func parseStore(data []byte) (*Store, error) {
 	var s Store
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("originhash: parse store: %w", err)

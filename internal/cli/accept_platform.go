@@ -16,6 +16,7 @@ import (
 	"github.com/vhqtvn/vh-agent-harness/internal/originhash"
 	"github.com/vhqtvn/vh-agent-harness/internal/ownership"
 	"github.com/vhqtvn/vh-agent-harness/internal/resolver"
+	"github.com/vhqtvn/vh-agent-harness/internal/safewrite"
 	"github.com/vhqtvn/vh-agent-harness/internal/substrate"
 )
 
@@ -215,10 +216,11 @@ func runAcceptPlatform(cmd *cobra.Command, args []string) (err error) {
 	}
 	defer cleanup()
 
-	// STRICT store read: a corrupt sidecar must fail-closed (no advance). A nil
-	// store (missing file = bootstrap) is fine — acceptOnePath handles per-path
+	// STRICT store read: a corrupt or non-regular sidecar must fail-closed
+	// (no advance, never block on a FIFO or follow a symlink). A nil store
+	// (missing file = bootstrap) is fine — acceptOnePath handles per-path
 	// nil-lookup, and the batch persists a fresh store if any path is accepted.
-	store, serr := originhash.Read(abs)
+	store, serr := originhash.ReadNoFollow(abs)
 	if serr != nil {
 		return fmt.Errorf("accept-platform: origin store unreadable: %w", serr)
 	}
@@ -578,10 +580,23 @@ func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string,
 		return acceptResult{rel: rel, reason: reason, ok: false}
 	}
 
-	// 3. Compute the current preservation status via the shared classifier.
+	// 3. Compute the current preservation status via the shared classifier,
+	// inspecting and reading livePath solely through no-follow, non-blocking,
+	// regular-file-checked safewrite operations so a post-step-2b swap to a
+	// symlink or FIFO can neither be followed nor block classification.
 	regenerated := ps.effectiveRegen[rel]
 	origin, hadOrigin := store.Lookup(rel) // nil-safe
-	live := buildAcceptLiveState(target, rel)
+	live, lerr := buildAcceptLiveStateChecked(target, rel)
+	if lerr != nil {
+		if errors.Is(lerr, safewrite.ErrNonRegular) {
+			reason := acceptNonRegularWriteReason(rel, livePath, lerr)
+			if dryRun {
+				reason = "WOULD REFUSE (dry-run preview): " + reason
+			}
+			return acceptResult{rel: rel, reason: reason, ok: false}
+		}
+		return acceptResult{rel: rel, reason: fmt.Sprintf("inspect live path: %v", lerr), ok: false}
+	}
 	stagedHash := originhash.Digest(stagedBytes)
 	reason := managedfile.ClassifyPreserved(regenerated, hadOrigin, origin, live, stagedHash)
 	if reason == "" {
@@ -646,15 +661,18 @@ func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string,
 
 	// 4. Apply: write the platform bytes to the live path (live-first), then
 	// advance the in-memory origin entry (persisted once at batch end). The
-	// write itself never follows a symbolic link (writeAcceptLiveNoFollow),
-	// so step 2b is not the only thing between the platform bytes and a
-	// link's target: an entry swapped for a link after the inspection is
-	// refused here just the same, and nothing is written through it.
+	// live write goes through writeAcceptLiveNoFollow (which delegates to
+	// internal/safewrite.Overwrite: O_NOFOLLOW|O_NONBLOCK without truncation,
+	// descriptor Fstat regular-file validation before truncate/write, fail-
+	// closed on unsupported platforms), so step 2b is not the only thing
+	// between the platform bytes and a non-regular entry: an entry swapped in
+	// after inspection is refused here just the same, and nothing is written
+	// through it.
 	if err := os.MkdirAll(filepath.Dir(livePath), 0o755); err != nil {
 		return acceptResult{rel: rel, reason: fmt.Sprintf("create parent dir: %v", err), ok: false}
 	}
 	if werr := writeAcceptLiveNoFollow(livePath, stagedBytes, substrate.RenderWriteMode(livePath)); werr != nil {
-		if errors.Is(werr, errAcceptNonRegularEntry) {
+		if errors.Is(werr, errAcceptNonRegularEntry) || errors.Is(werr, safewrite.ErrNonRegular) {
 			return acceptResult{rel: rel, reason: acceptNonRegularWriteReason(rel, livePath, werr), ok: false}
 		}
 		return acceptResult{rel: rel, reason: fmt.Sprintf("write platform bytes: %v", werr), ok: false}
@@ -665,80 +683,21 @@ func acceptOnePath(ps *seamStaging, store *originhash.Store, target, rel string,
 	return acceptResult{rel: rel, reason: string(reason), ok: true}
 }
 
-// errAcceptNonRegularEntry marks a write that refused to land platform bytes
-// on anything but a regular file at the live path — a symbolic link at the
-// final component failing the no-follow open, or a non-regular entry at the
-// rename of the portable form. acceptOnePath turns it into the same
-// actionable refusal step 2b issues, so an entry swapped for a link between
-// the inspection and the write is reported the same way (and is still never
-// written through).
+// errAcceptNonRegularEntry is the package-cli sentinel carried by
+// nonRegularWriteError and accepted alongside safewrite.ErrNonRegular when
+// classifying a write that refused to land platform bytes on anything but a
+// regular file at the live path. acceptOnePath turns either sentinel into the
+// same actionable refusal step 2b issues, so an entry swapped for a link or
+// other non-regular entry between inspection and write is reported the same
+// way (and is still never written through). The former CLI-private rename and
+// in-place writers have been retired in favor of internal/safewrite.Overwrite.
 var errAcceptNonRegularEntry = errors.New("non-regular entry at the live path")
 
-// writeAcceptLiveNoFollow is the harness's ONE no-follow write onto the live
-// tree: the bytes land AT livePath and never THROUGH a symbolic link. Two
-// callers go through it — acceptOnePath's live write (accept-platform), and
-// every step the apply writes after its managed files (writePostApply: the
-// always-on context documents, the composed AGENTS.md, the run-shape seed)
-// — so a link at the final component is refused the same way wherever the
-// write comes from. The default is the portable rename form
-// (writeAcceptLiveByRename); a platform whose syscall package carries
-// O_NOFOLLOW replaces it at init with an in-place open that refuses a
-// symbolic link at the final component (accept_platform_write_inplace.go).
-// It is package-scoped (not exported) so only those two writes go through
-// it. Tests that override it MUST restore the default on cleanup.
-var writeAcceptLiveNoFollow = writeAcceptLiveByRename
-
-// writeAcceptLiveByRename is the portable form of the live write, for
-// platforms whose syscall package has no O_NOFOLLOW: the destination is never
-// opened for writing at all. The bytes go to a temporary file in the same
-// directory (the same filesystem, so the rename is atomic), which is renamed
-// over the destination only while that entry is absent or a regular file; a
-// non-regular entry is refused (errAcceptNonRegularEntry). rename replaces
-// the directory entry itself and never follows a link, so even an entry
-// swapped for a link between the check and the rename can at most lose the
-// link entry, never its target. An existing regular file keeps its permission
-// bits, as os.WriteFile left them; a created file gets perm, set exactly (no
-// umask). The temporary file is removed on every failure.
-func writeAcceptLiveByRename(livePath string, data []byte, perm os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(livePath), ".accept-platform-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			os.Remove(tmpName)
-		}
-	}()
-	mode := perm
-	if info, ierr := os.Lstat(livePath); ierr == nil && info.Mode().IsRegular() {
-		mode = info.Mode().Perm()
-	}
-	if cerr := tmp.Chmod(mode); cerr != nil {
-		tmp.Close()
-		return fmt.Errorf("set temp file mode: %w", cerr)
-	}
-	if _, werr := tmp.Write(data); werr != nil {
-		tmp.Close()
-		return fmt.Errorf("write temp file: %w", werr)
-	}
-	if serr := tmp.Close(); serr != nil {
-		return fmt.Errorf("close temp file: %w", serr)
-	}
-	info, lerr := os.Lstat(livePath)
-	if lerr == nil && !info.Mode().IsRegular() {
-		return errAcceptNonRegularEntry
-	}
-	if lerr != nil && !os.IsNotExist(lerr) {
-		return fmt.Errorf("inspect %s before rename: %w", livePath, lerr)
-	}
-	if rerr := os.Rename(tmpName, livePath); rerr != nil {
-		return fmt.Errorf("rename over the live path: %w", rerr)
-	}
-	committed = true
-	return nil
-}
+// writeAcceptLiveNoFollow delegates to internal/safewrite.Overwrite — the
+// harness's sole owner of final-component no-follow overwrites. Kept as a
+// package-scoped variable only so tests can inject a fault between preflight
+// and write; tests that override it MUST restore the default on cleanup.
+var writeAcceptLiveNoFollow = safewrite.Overwrite
 
 // acceptNonRegularReason is the one actionable refusal for a non-regular entry
 // at a path accept-platform was asked to accept: the path, the kind of entry
@@ -755,55 +714,77 @@ func acceptNonRegularReason(rel string, info os.FileInfo) string {
 }
 
 // acceptNonRegularWriteReason is the refusal for the write-time case: the
-// entry passed the step-2b inspection but the no-follow write met a
+// entry passed the step-2b inspection but the no-follow read or write met a
 // non-regular entry, so it was swapped in between. Nothing was written
-// through it. The entry is inspected again to name its kind.
+// through it. The entry is inspected again to name its kind, falling back to
+// the kind recorded by safewrite.NonRegularError if it moved again.
 func acceptNonRegularWriteReason(rel, livePath string, werr error) string {
 	if info, lerr := os.Lstat(livePath); lerr == nil && !info.Mode().IsRegular() {
 		return acceptNonRegularReason(rel, info)
+	}
+	var nr *safewrite.NonRegularError
+	if errors.As(werr, &nr) && nr.Kind != "" {
+		return fmt.Sprintf("refused: %s is %s, and accept-platform never writes through a symbolic link or onto a non-regular entry — doing so would overwrite whatever the entry resolves to, not the named path. Remove or move the entry aside by hand, then re-run `vh-agent-harness accept-platform %s` (or `accept-platform --all`)", rel, nr.Kind, rel)
 	}
 	return fmt.Sprintf("refused: the live entry %s changed under the acceptance and the write refused it (%v); nothing was written through it. Inspect the entry by hand, then re-run `vh-agent-harness accept-platform %s`", rel, werr, rel)
 }
 
 // acceptReadLiveFile is the SEAM over the live-tree read used by
 // buildAcceptLiveState, mirroring substrate.readLiveFile. Production uses
-// os.ReadFile; unit tests override it to inject a DETERMINISTIC read failure
-// (the Unreadable preserved-reason acceptance path) without relying on OS
-// permission bits, which skip under root / permissive filesystems (a chmod-000
-// probe is root-dependent and flaky in such CI). It is package-scoped (not
-// exported) so ONLY buildAcceptLiveState's live read goes through it; staged
-// reads (acceptOnePath's hashSHA256 of the staged copy) keep using os.ReadFile
-// directly, matching substrate's seam boundary. Tests that override it MUST
-// restore the default (acceptReadLiveFile = os.ReadFile) on cleanup.
-var acceptReadLiveFile = os.ReadFile
+// safewrite.ReadRegularNoFollow (O_RDONLY|O_NOFOLLOW|O_NONBLOCK + descriptor
+// Fstat regular-file validation); unit tests override it to inject a
+// DETERMINISTIC read failure (the Unreadable preserved-reason acceptance path)
+// without relying on OS permission bits, which skip under root / permissive
+// filesystems (a chmod-000 probe is root-dependent and flaky in such CI). It
+// is package-scoped (not exported) so ONLY buildAcceptLiveState's live read
+// goes through it; staged reads (acceptOnePath's hashSHA256 of the staged copy)
+// keep using os.ReadFile directly, matching substrate's seam boundary. Tests
+// that override it MUST restore the default on cleanup.
+var acceptReadLiveFile = safewrite.ReadRegularNoFollow
 
-// buildAcceptLiveState observes the live file at target/<rel> and returns the
+// buildAcceptLiveState observes the live file at target/<rel> through
+// no-follow, non-blocking, regular-file-checked operations and returns the
 // managedfile.LiveState the shared classifier consumes. It mirrors substrate's
-// internal buildLiveState exactly (stat -> Absent/regular/dir; read+hash ->
-// Readable+Hash) so accept-platform and update make identical preservation
-// decisions from identical on-disk state. Exported-internal so a future test
-// helper can assert parity without reaching into substrate.
+// internal buildLiveState exactly so accept-platform and update make identical
+// preservation decisions from identical on-disk state.
 func buildAcceptLiveState(target, rel string) managedfile.LiveState {
+	ls, _ := buildAcceptLiveStateChecked(target, rel)
+	return ls
+}
+
+// buildAcceptLiveStateChecked is buildAcceptLiveState returning any
+// non-regular refusal (safewrite.ErrNonRegular) or unlisted-platform failure
+// (safewrite.ErrUnsupported) so acceptOnePath refuses a post-step-2b swap
+// explicitly rather than treating it as not-currently-preserved.
+func buildAcceptLiveStateChecked(target, rel string) (managedfile.LiveState, error) {
 	livePath := filepath.Join(target, filepath.FromSlash(rel))
-	info, err := os.Stat(livePath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return managedfile.LiveState{Absent: true}
+	state, _, err := safewrite.LstatRegularNoFollow(livePath)
+	switch state {
+	case safewrite.EntryAbsent:
+		return managedfile.LiveState{Absent: true}, nil
+	case safewrite.EntryNonRegular:
+		return managedfile.LiveState{}, err
+	case safewrite.EntryUnknown:
+		if errors.Is(err, safewrite.ErrUnsupported) {
+			return managedfile.LiveState{}, err
 		}
 		// A stat error other than NotExist (permission / transient) is NOT a
 		// preserved state — fall through to the classifier's "" branch, matching
 		// substrate.buildLiveState's treatment.
-		return managedfile.LiveState{}
-	}
-	if !info.Mode().IsRegular() {
-		return managedfile.LiveState{}
+		return managedfile.LiveState{}, nil
 	}
 	data, rerr := acceptReadLiveFile(livePath)
 	if rerr != nil {
+		if errors.Is(rerr, safewrite.ErrNonRegular) || errors.Is(rerr, safewrite.ErrUnsupported) {
+			return managedfile.LiveState{}, rerr
+		}
+		if errors.Is(rerr, fs.ErrNotExist) {
+			return managedfile.LiveState{Absent: true}, nil
+		}
 		// Regular file but unreadable — the Unreadable preserved reason.
-		return managedfile.LiveState{IsRegular: true, Readable: false}
+		return managedfile.LiveState{IsRegular: true, Readable: false}, nil
 	}
-	return managedfile.LiveState{IsRegular: true, Readable: true, Hash: originhash.Digest(data)}
+	return managedfile.LiveState{IsRegular: true, Readable: true, Hash: originhash.Digest(data)}, nil
 }
 
 // normalizeAcceptPath cleans a user-supplied path arg to the forward-slashed
