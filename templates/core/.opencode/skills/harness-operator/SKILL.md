@@ -192,8 +192,8 @@ whatever the link resolves to, not the named path.
 
 - **Refuses the command**, naming the path, the kind and the remedy:
   - the harness profile (`.vh-agent-harness/vh-harness-profile.yml`) for
-    `update`, `update --dry-run`, `doctor`, `diff` and `accept-platform` —
-    a symbolic link included, wherever it points;
+    `update`, `update --dry-run`, `doctor`, `diff`, `accept-platform` and
+    `fleet` — a symbolic link included, wherever it points;
   - the project-owned inputs (`.vh-agent-harness/AGENTS.mission.md`,
     `.vh-agent-harness/docs-overrides.yml`,
     `.vh-agent-harness/project.config.json`) for `update`, the fleet and
@@ -216,13 +216,25 @@ whatever the link resolves to, not the named path.
 - **Known limits, not guarantees:** `install`, `overlay new`, `overlay list`
   and `guide` still read the profile with an ordinary read, so the
   inspect-first refusal does not cover them there. Other reads are
-  ordinary reads too — the lineage record and the origin-hash store
-  (`update` reads both before its destination preflight inspects them),
-  the ownership overrides, the target a `docs` override names, the root
-  `AGENTS.md` that `doctor` compares, and the inputs of `doctor`'s
-  armed-schema, skills, packs and config checks. And every inspection is a
-  step of its own ahead of the read or write it guards, so an entry swapped
-  in between the two can still be opened or written through.
+  ordinary reads too — the ownership overrides, the target a `docs`
+  override names, the root `AGENTS.md` that `doctor` compares, and the
+  inputs of `doctor`'s armed-schema, skills, packs and config checks.
+  Preflight inspection is still a separate step ahead of the operation it
+  guards, but for live apply-time paths (`update`, `install`, `fleet`,
+  `accept-platform`) final-component writes and their own-path reads
+  between preflight and write — managed and overlay overwrites, armed
+  merges, lineage, context documents, composed `AGENTS.md`, the proposals
+  ledger, `accept-platform`, and the origin-hash and rendered-outputs
+  store readers — now route through `internal/safewrite` no-follow,
+  non-blocking regular-file checks (with `O_CREAT|O_EXCL|O_NOFOLLOW|O_NONBLOCK`
+  for project, run-shape and selector seeds, and fail-closed refusal on
+  unlisted platforms; runtime-proven on Linux, compile-checked only on
+  other supported Unix targets). Outside that final-component guarantee
+  remain ancestor-directory swaps (including directory creates and
+  `accept-platform` parent links), hard-link aliases, concurrent
+  regular-file writes, the `update --prune-orphans` regular-file
+  read/unlink window, documented post-preflight read exceptions, and
+  non-apply commands such as `overlay new`.
 
 ## The pause on new work (`pause-new-work`) and its advisories
 

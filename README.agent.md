@@ -1555,8 +1555,9 @@ of the same name still shadows the embed wholly.
 
 A **greenfield** `install` (no live `.vh-agent-harness/vh-harness-profile.yml`)
 with NO selector seeds the **frozen full recipe** — `supervised` preset + every
-shipped core capability that is not default-out + every shipped overlay pack,
-explicitly enumerated —
+default-in shipped core capability + every default-in shipped overlay pack,
+explicitly enumerated (default-out items such as `core/review-roster` and
+`session-progress-pilot` are explicitly excluded) —
 embedded binary-only at `templates/install/full-harness-profile.yml`
 (`corpus.InstallFS`; never rendered as a repo file, never reconciled). `--full`
 pins the same recipe explicitly; `--minimal` seeds the historical minimal
@@ -2105,9 +2106,10 @@ export default function transform({ context }) {
 
 - **Install / adopt:** `vh-agent-harness install --name <Name> --slug <slug>`
   (run with `--dry-run` first). On a GREENFIELD target a no-selector install
-  seeds the frozen FULL recipe (supervised preset + every shipped core
-  capability + every shipped overlay pack — see "Greenfield bootstrap
-  default" below); `--minimal` seeds the historical 8-agent baseline,
+  seeds the frozen FULL recipe (`supervised` preset + every default-in shipped
+  core capability and overlay pack; default-out items like `core/review-roster`
+  and `session-progress-pilot` are explicitly excluded — see "Greenfield
+  bootstrap default" above); `--minimal` seeds the historical 8-agent baseline,
   `--profile <preset>` seeds a specific preset. Selectors are mutually
   exclusive and REJECTED on an existing install (edit
   `vh-harness-profile.yml` + `update` instead). Then `vh-agent-harness guide`
