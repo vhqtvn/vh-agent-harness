@@ -34,8 +34,12 @@ Route on the first argument (the subcommand):
   S2 hold → overlay pilot → external evidence → human-approved core promotion
   path (unchanged by this intake). This gate is DOCUMENTATION-ENFORCED, not
   code-enforced — a model must not accept its own proposal (same pattern as
-  task-card promotion). The mechanical gates that hold regardless of who calls
-  it are downstream: overlay authoring → S2 → pilot → evidence → core promotion.
+  task-card promotion). The gate lives in the rules because opencode's
+  plan-state tool surface is one tool with an operation enum and cannot
+  distinguish human-initiated from model-initiated calls. The mechanical gates
+  that hold regardless of who calls it are downstream: overlay authoring → S2
+  → pilot → evidence → core promotion. `accepted` and `rejected` are closed:
+  open a new proposal rather than editing or resurrecting a decided one.
 - `reject <proposal_id>` — the human gate: move a `draft` proposal to
   `rejected` (terminal). Optional reason after the id. Documentation-enforced
   like `accept` — a model must not reject its own proposal.

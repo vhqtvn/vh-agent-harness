@@ -434,6 +434,26 @@ imply a clean tree (B2), and a clean tree (B2) does not imply the build passed
 (B1). State both independently. See `docs/coordination/CLOSEOUT_TEMPLATE.md` →
 "Success-report integrity" for the closeout-facing form.
 
+## Re-ground when the work drifts (mid-work)
+
+An approach can stay locally reasonable for many rounds while no longer
+serving the outcome the requester asked for. From the third failed round on
+the same sub-problem, and whenever a plan changes to serve its own approach
+rather than the outcome, open the next report, review, or checkpoint — inside
+whatever format the requester fixed — with four lines: **outcome wanted**, in
+the requester's words / **approach in use** / **its assumptions**, marking any
+constraint you added yourself for planning or testing convenience / **what the
+requester gains or loses if it stays**. Then
+try one or two reframing moves before going deeper — change the
+representation, the decomposition, or what is being measured; ask why a
+relation between the parts must hold at all (who actually observes it); the
+`debugging-loop` skill → "Re-ground and reframe" has the pass in full. Never
+silently weaken a requirement to look solved: when a stated requirement is at
+stake, put the four lines to the requester first. A request from the requester
+is binding on the approach — drop what they name and keep the outcome it served
+unless they change that too; a suggestion from a reviewer or a subagent is a
+candidate to weigh.
+
 ## Reporting to people
 
 Before writing, decide who reads the message: the person who asked (who may
@@ -631,212 +651,33 @@ emit a shell.
 {{ if .features.backlog }}
 ## Backlog tracking rules
 
-The canonical planning documents live under `docs/planning/` and `docs/checkpoints/`.
+The invariants are below; the procedure lives in the `backlog` skill
+(`.opencode/skills/backlog/SKILL.md`) and in `docs/coordination/RECORD_LIFECYCLE.md`.
+Load the skill before substantial backlog or task-card work.
 
 ### Canonical files
-- `docs/planning/backlog.md` is the source of truth for task status. Agents
-  edit it **freely**; conflict discipline is enforced at the commit/workflow
-  layer, not by blocking edits (see "Conflict discipline" below).
-- `docs/planning/archive/` stores older `done` / `cancelled` rows moved out of the active backlog for on-demand retrieval.
-- `docs/planning/roadmap.md` describes phase ordering and milestone intent.
-- `docs/checkpoints/` stores dated progress snapshots only when a checkpoint is worth committing.
+- `docs/planning/backlog.md` is the status source of truth — agents edit it freely; conflicts are resolved at the commit layer, not by blocking edits. `docs/planning/roadmap.md` holds phase order and milestone intent, `docs/planning/archive/` retired `done` / `cancelled` rows, and `docs/checkpoints/` dated progress snapshots.
 
 ### Conflict discipline (hybrid split-commit)
+- **Edit only your own rows** (matched by stable task ID) and **re-read the file from disk immediately before each edit** — it is a shared ledger.
+- **Commit backlog separately from code.** A code commit carries code, its tests, and the docs that justify them — never `backlog.md`; target one backlog commit per work cycle.
+- **On `could_not_land`** (another session's backlog edit landed first): **re-read, re-apply your rows, retry — never revert `backlog.md`** to unblock, and never use `commit-gate.sh revert` on it; a revert discards other agents' promoted state.
 
-Agents edit `docs/planning/backlog.md` freely. The disciplines that keep a
-backlog edit from blocking a code commit live at the **commit/workflow layer**,
-not in the permission map:
+### DEFER / follow-up curation
+- **Transport cards are not truth.** Task cards under `.local/coordinator/tasks/` are gitignored candidate transport (never a parallel committed ledger): work them directly (drain-first), and promote a card to a backlog row only when it crosses a boundary (blocked / owner-change / must-survive-session), its trigger has fired (or operator override, for trigger-gated candidates), and it meets the skill's Definition of Ready.
+- **Neither a reviewer DEFER nor follow-up work you discover mid-task becomes a direct backlog row.** A DEFER passes the `resolve-first` intake bar before it is filed as a `draft` card and is curated later; a mid-task follow-up stays a transport card until its trigger fires (or an operator override is recorded).
+- **Retire a `completed` card only on landing** — a commit carrying its exact `Task-Card: <card-id>` trailer is reachable from a branch — never on review approval alone, and never by raw deletion. `/task-delete` is a hard removal of unpromoted transport, never a gate bypass.
 
-- **Re-read from disk before editing** — the file is a shared ledger; always
-  load the latest content from disk immediately before your edit so you build
-  on current state, not a stale copy.
-- **Edit only your own task rows** — scope your edit to the rows you own
-  (matched by stable task ID). Do not touch unrelated rows.
-- **Commit backlog SEPARATELY from code** — never bundle a backlog-status
-  change into a code commit. A code commit carries code (+ tests + the docs
-  that justify the code); a backlog commit carries backlog rows. One backlog
-  commit per work cycle is the target. This is what keeps a concurrent
-  backlog edit from blocking a clean code commit.
-- **On `could_not_land` (a backlog content-tangle — another session's backlog
-  edit landed first), re-read + re-apply + retry — do NOT revert
-  `backlog.md` to unblock.** Reverting the shared ledger to HEAD discards
-  other agents' promoted state. The canonical recovery is to re-read the file
-  from the new HEAD, re-apply only your rows, and retry. The
-  `commit-gate.sh revert` path is for stray CODE files this session does not
-  own; it must NOT be used on `backlog.md`.
-
-Load the `backlog` skill (`.opencode/skills/backlog/SKILL.md`) for the full
-quick-reference before substantial backlog work. A non-blocking reminder fires
-on the first edit of `backlog.md` per session.
-
-### DEFER / follow-up curation (drain-first, boundary-promotion, landing-gated retirement)
-
-Transport cards (DEFER findings, p2 follow-ups, implementation/study/research
-work) live in `.local/coordinator/tasks/` as **transport, not truth**.
-The canonical lifecycle is documented in
-`docs/coordination/RECORD_LIFECYCLE.md`; the rules in brief:
-
-- **Drain-first default.** Work cards directly from transport. No backlog row
-  is created before or after by default. A card gets a `docs/planning/backlog.md`
-  row ONLY when it crosses a boundary (blocked / owner-change /
-  must-survive-session). Backlog is a status ledger, not a record store.
-- **Intake bar (before filing).** A card is filed only after admission
-  (resolve-first / admitted-value): a precise question, concrete area + file
-  scope, validation approach, an ADMITTED BLOCKER or reason the work cannot be
-  resolved now, a ground-truth-derivable trigger when deferral is
-  trigger-dependent, provenance, and dedup. Dispositions at intake:
-  resolvable-now → resolve (don't file); decision-derivable-now → drive to
-  verdict (don't defer); real deferred work meeting the bar → file as `draft`;
-  duplicate/fog → collapse or discard. The `resolve-first` skill is the
-  front-gate classifier for this triage.
-- **Capture** a filed candidate via `/write-task` into
-  `.local/coordinator/tasks/` **as `status: draft`** — do NOT let an
-  advisory candidate inherit the `ready` default. `draft` is a first-class create
-  status (`/write-task` accepts `status: draft|ready`) and is correct for
-  candidates whose trigger has not fired and that therefore lack the file scope +
-  validation plan `ready` requires; carry the Notes-prefix provenance:
-  `source:review-defer` (or `source:p2-followup`), `trigger:path_touched(<path>)`
-  (or another approved predicate), `studied:YYYY-MM-DD`.
-- **Holding area is transport, not truth.** Unpromoted candidates may be lost —
-  this is intentionally fine, because they are not trusted work yet. Do not
-  create a parallel committed ledger for them. **Retiring an unpromoted
-  transport card is destructive hard removal, not a lifecycle status, tombstone,
-  archive, or durable record.** `/task-delete <task_id>` is the sanctioned
-  validated single-card wrapper over that removal mechanic: it removes the
-  gitignored card and its local report directory. It does NOT mark the task
-  cancelled and must NOT be used to bypass a promotion, review, or closeout
-  gate. For `draft`, `ready`, or `cancelled` cards, direct `rm` of the
-  gitignored file (`.local/coordinator/tasks/<card>.json`) remains a
-  sanctioned retire path equivalent to the wrapper for operators who know
-  exactly what they are doing. For a **`completed` card this is NOT true**:
-  retirement is landing-gated (below), so direct `rm` bypasses the landing
-  check and is forbidden — use the sanctioned op, which enforces the
-  reachability check.
-- **Retire on landing, not on review approval.** A `completed` card may be
-  retired as done ONLY when a commit carrying the exact `Task-Card: <card-id>`
-  trailer line is reachable from a branch
-  (`git log --branches --fixed-strings --grep=Task-Card: <card-id>`, each
-  candidate post-filtered to an exact trailer line, ≥ 1). Never retire on
-  review approval alone — the 2026-08-07 lesson: a card was deleted on
-  review approval and the commit later failed to land. The `Task-Card:` trailer
-  originates in the `commit-message` draft (the committer is pass-through and
-  does not rewrite it). A gate-appended trailer / gate-ledger card-id→commit
-  join is documented future-hardening, not v1. Legacy: the landing-proof
-  requirement applies to new cards post-codification; pre-existing cards are
-  grandfathered until the Slice-2 retirement code landed.
-- **Fog vs ticket (triage test).** A finding is **ticket-ready** when you can
-  state the question precisely now — even if blocked. A finding is **fog** when
-  you cannot yet phrase it that sharply: in-scope, but not yet specifiable. Fog
-  belongs in `.local/coordinator/tasks/` (transport, not truth); it
-  becomes a backlog row only once it sharpens to a precise question AND crosses
-  a boundary AND the promotion DoR below is met.
-- **Promotion Definition of Ready (DoR):** a boundary-crossing candidate
-  reaches `backlog.md` only if ALL of: boundary crossed (blocked /
-  owner-change / must-survive-session) + trigger fired (or operator override,
-  for trigger-gated candidates) + concrete area + file scope + validation plan +
-  clear slice + provenance Notes. Run the predicate checker
-  (`vh-agent-harness defer-triggers`) as a promotion-review aid
-  — it is **promoter-use-only**, never wired into a commit hook, never blocking.
-- **Reviewer DEFER never becomes a direct backlog row.** A `/commit-review`
-  DEFER finding is captured to `.local/` only after passing the intake bar, and
-  is curated later; it is not transcribed into `backlog.md` in the same slice.
-- **DEFER/follow-up triage:** when deciding a candidate's disposition at
-  card-creation, the `resolve-first` skill is the front-gate classifier for
-  that triage; it defines the disposition set, which this overview does not
-  restate.
-
-### Skill-authoring proposal intake (model-originated candidate transport)
-
-A model that identifies a reusable workflow worth becoming a repo-local
-OpenCode skill proposes it as a **structured draft card** in
-`.local/coordinator/skill-proposals/` — gitignored LOCAL CANDIDATE
-TRANSPORT, never truth and never authority. This is the sanctioned intake
-surface; the `/init` direct-write path (a model writing `SKILL.md` directly
-into `.opencode/skills/`) is **REJECTED**. A proposal cannot install a skill,
-write a canonical `SKILL.md`, alter a promotion state, or bypass the S2 gate.
-
-- **Capture a proposal** via `/skill-propose create` (backed by the
-  `save_skill_proposal` plan-state operation). A proposal is created in
-  `status: draft`. Required card fields: `skill_slug`, `skill_name`,
-  `description`, `trigger` (when to use it); optional `proposed_pack`,
-  `rationale`, `evidence_refs` (provenance-bearing — fabricated evidence is
-  prohibited), and `proposed_skill_content` (a draft outline/body — a RECORD,
-  never an installed skill).
-- **Provenance is nested, enforced at the write layer.** The transport stamps
-  `metadata.proposal-origin: model-session` from the real proposing session.
-  A top-level `created_by` field is **REFUSED** (the intake debate explicitly
-  rejected the authority-adjacent top-level tag); `metadata.proposal-origin` is
-  the single admitted origin. Do not set these from the caller — the write
-  layer owns them.
-- **The human gate is load-bearing and DOCUMENTATION-ENFORCED.** `/skill-propose
-  accept <id>` moves a proposal `draft → accepted`; `/skill-propose reject <id>`
-  moves it `draft → rejected` (terminal). This gate is enforced by these
-  AGENTS rules, NOT by code — it is the same pattern as task-card promotion
-  (`save_coordination_task` likewise accepts a model-supplied `status:ready`;
-  the rule forbidding a model from promoting its own task out of draft lives
-  here, not in code). opencode's plan-state tool surface is one tool with an
-  operation enum and cannot distinguish human-initiated from model-initiated
-  calls, so `set_skill_proposal_status` cannot be scoped out of agent-reachable
-  plan-state. The mechanical gates that hold REGARDLESS of who calls it are
-  DOWNSTREAM: overlay authoring requires human file writes, the S2 hold gates
-  promotion on real-repo pilot evidence, and core promotion requires human
-  approval. `accepted`/`rejected` are closed (open a new proposal rather than
-  editing or resurrecting a decided one).
-- **A model cannot accept or reject its own skill proposal.** Acceptance and
-  rejection are human actions. A model that writes a proposal must not
-  transition it to `accepted` or `rejected` — it stays `draft` until a human
-  decides. This mirrors the task-card candidate-vs-authority invariant (a model
-  cannot promote its own task out of `draft`). The downstream mechanical gates
-  (overlay authoring → S2 → pilot → evidence → core promotion) hold even if this
-  documentation rule is violated, so a self-acceptance still creates no skill and
-  promotes nothing.
-- **Acceptance creates NOTHING.** `accepted` only records human approval to
-  proceed with **separately authorized** overlay authoring under
-  `.vh-agent-harness/overlays/<pack>/skills/<name>/SKILL.md`, followed by the
-  unchanged promotion path: **S2 hold → overlay pilot against a real repo →
-  external evidence → human-approved core promotion** (see the skill lifecycle
-  rules). This intake adds the INTAKE step only; it does not weaken or replace
-  any promotion gate.
-- **Transport, not truth.** Unpromoted proposals may be lost — this is
-  intentionally fine, because they are not trusted work yet. Do not create a
-  parallel committed ledger for them. `/skill-propose delete <id>` retires a
-  single unpromoted card; like `/task-delete`, this is destructive hard removal
-  of gitignored transport, NOT a lifecycle status, and must NOT be used to
-  bypass the accept/reject gate.
-- **Coordination stays read-only.** The proposing specialist or build session
-  writes the card via `/skill-propose`; the coordinator never edits proposal
-  files directly. Use `/skill-propose list` / `/skill-propose open <id>` to
-  inspect the intake queue (`list_skill_proposals` / `read_skill_proposal`).
+### Skill-authoring proposal intake
+- A reusable workflow becomes a repo-local skill only by proposal: capture a `draft` card with `/skill-propose` (local transport, never a parallel committed ledger); never write `SKILL.md` directly.
+- **A model never promotes its own candidate.** It cannot move its own task card or skill proposal out of `draft`, nor accept or reject a skill proposal — those are human actions. Acceptance creates nothing; the promotion path is unchanged.
 
 ### Picking contract (R1)
-
-Before acting on any backlog row, **re-study the cited files/state**. A backlog
-row is a pointer, not a complete specification: re-read the referenced code,
-docs, and prior decisions, then act on the current reality rather than the
-row's summary.
+- Before acting on a backlog row, re-study the cited files and state — a row is a pointer, not a specification.
 
 ### Agent update requirements
-- Before substantial work, set the row to `in_progress` (+ owner + date) with a
-  direct edit. Re-read from disk first; edit only your row.
-- When finishing work, set the row to `done` with the changed files and
-  verification performed, in a backlog commit SEPARATE from the code commit.
-- If new follow-up work is discovered, capture it as a conditional candidate in
-  `.local/coordinator/tasks/` (see "DEFER / follow-up curation"); do
-  NOT add it to `backlog.md` unless its trigger has fired and it meets the DoR.
-- If blocked, set the row to `blocked` with the exact blocker and the next
-  decision needed.
-- Do not delete old tasks silently. Move abandoned items to `cancelled` with a
-  short reason.
-- After batch-editing `backlog.md` in a way that completes/cancels work or
-  creates section drift, run the backlog normalizer (`/backlog-cleanup` or
-  `vh-agent-harness exec node .opencode/scripts/normalize-backlog.js`) so
-  `Now` / `Next` / `Later` stay active-only and older history is archived under
-  `docs/planning/archive/`.
-- Do not rewrite unrelated task history while updating the backlog.
+- Set `in_progress` before substantial work; `done` with the changed files and the verification performed; `blocked` with the exact blocker and the next decision; `cancelled` with a reason — never a silent deletion. Run `/backlog-cleanup` after a batch edit that completes or cancels rows or drifts a section.
 
 ### Task formatting rules
-- Use stable IDs such as `P1-CORE-001` or `P2-API-003`.
-- Keep each task scoped to one clear vertical slice or one focused boundary change.
-- Prefer areas that match repo boundaries (e.g. `api`, `web`, `storage`, `docs`, or the project's own package names).
-- Completed tasks must include enough notes for a reviewer to understand what changed without diff-mining the branch.
+- Stable IDs (`P1-CORE-001`), one vertical slice or focused boundary change per task, areas that match repo boundaries, and notes that let a reviewer understand a completed change without diff-mining.
 {{ end }}

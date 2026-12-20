@@ -1,6 +1,6 @@
 ---
 name: debugging-loop
-description: "Debugging loop for existing bugs — build a deterministic red signal FIRST, then reproduce, minimise, hypothesise, instrument, fix, regression-test, with a 3-line post-mortem. Use this when fixing a bug, chasing a failure, or reproducing a defect. Includes an explicit downgrade-to-human handoff when deterministic red is unavailable."
+description: "Debug existing bugs or failures: build a deterministic red signal FIRST, then reproduce, minimise, fix, regression-test; includes the downgrade-to-human handoff when red is unavailable, and a re-ground/reframe pass for mid-work goal drift."
 compatibility: opencode
 ---
 
@@ -92,6 +92,72 @@ themselves live here):
 The escape is a deliberate, disclosed downgrade — NOT a silent exclusion, NOT a
 second co-equal loop.
 
+## Re-ground and reframe (when the work drifts from the outcome)
+
+`AGENTS.md` → "Re-ground when the work drifts (mid-work)" carries the
+always-on trigger; this section is the pass itself. It applies to any kind of
+work, not only debugging. The failure it guards against: the approach is
+locally reasonable at every step — tests pass, progress is visible — while the
+work is now about a sub-problem the approach created, not about the outcome
+the requester asked for. The pass is meant to be brief and to run inside the
+current step; it does not restart the loop.
+
+1. **Write the four lines** into whatever records the work:
+   - **Outcome wanted** — the requester's words, not your translation.
+   - **Approach in use** — what you are actually building or fixing.
+   - **The approach's assumptions** — what must be true for it to work,
+     including every constraint YOU added for planning, testing, or evaluation
+     convenience. Mark those `self-added`; they are the cheapest to drop.
+   - **Stake** — what the requester gains or loses if this approach stays.
+2. **Check importance before depth.** Is this sub-problem still on the path to
+   the outcome, or is it being solved well only because it is in front of you?
+   A sub-problem that the approach created (not the outcome) is a candidate to
+   dissolve, not to perfect.
+3. **Take one very concrete case** — a single real input, a single failing
+   call — and keep the wanted result for that case concrete: write the output
+   you want by hand before touching code.
+4. **Reframe by relaxing relations that are not actually necessary.** For each
+   relation the design forces between parts, ask WHY it must hold and WHO
+   observes it. If a consumer only reads a few properties, a shared
+   representation may not be needed at all: change the consumer or the
+   boundary and the requirement disappears, which opens solutions outside the
+   previous search space. Try one or two moves before going deeper:
+   - change the representation of the data;
+   - change the decomposition — which part owns which responsibility;
+   - change how you observe or measure (a different signal can move the
+     problem);
+   - find the smallest counterexample to the current belief;
+   - find a stronger invariant that removes the special cases;
+   - combine two techniques instead of evaluating each alone;
+   - build a small tool that makes the problem visible;
+   - redesign from scratch with what the last rounds just taught you.
+
+   One worked example of asking who observes the relation: a cache whose
+   invalidation kept growing dissolved when its consumer read the input once
+   per unit of work — the consumer needed one consistent version per unit,
+   not freshness on every lookup. The hard sub-problem existed only because
+   nobody had asked who actually observes the relation.
+5. **Re-derive before re-committing.** Re-read the requirement and the
+   measurement; run the smallest experiment that could falsify the new framing.
+   If it holds, update the plan and the four lines and continue; if not, record
+   why and take the next move.
+
+Limits that are not negotiable:
+
+- **Never silently weaken, narrow, or re-time a stated requirement to look
+  solved.** If the new framing changes what a requirement means — a different
+  unit, granularity, freshness, or scope — put the four lines to the requester
+  and ask before building on it.
+- **Separate who speaks.** A request from the requester is binding on the
+  approach: drop what they name and keep the outcome it served unless they
+  change that too. A suggestion from a reviewer or a subagent is a candidate to
+  weigh against the outcome: measure it, accept or decline with the reason, and
+  attribute it.
+- **No ceremony on trivial work**, or while the approach is meeting the
+  outcome — the pass is a tool, not a rite.
+- **The pass informs; it never authorizes.** Any transition still goes through
+  the normal gates.
+
 ## When not to use
 
 - new behavior with no bug → `tdd-loop`
@@ -99,6 +165,8 @@ second co-equal loop.
   the fix and add the regression test; skip the ceremony
 - deterministic red is genuinely unavailable and the handoff is sent → the loop
   ENDS at the downgrade; do not keep iterating
+- the re-ground pass is not for a trivial request or an approach that is
+  meeting the outcome — do not manufacture four lines to look diligent
 
 ## References
 

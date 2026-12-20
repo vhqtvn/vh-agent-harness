@@ -119,7 +119,6 @@ var grandfatheredSkillDescriptionCap = map[string]int{
 	"think-mode":            520,
 	"repo-recon":            433,
 	"media-perception":      372,
-	"debugging-loop":        335,
 	"compaction-discipline": 328,
 	"backlog":               322,
 	"diagnostics-export":    306,

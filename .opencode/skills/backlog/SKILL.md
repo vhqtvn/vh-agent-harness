@@ -209,7 +209,11 @@ Before a card is filed, the `resolve-first` classifier triages the disposition:
 
 A card is filed only when ALL of the admission bar hold:
 
-- **Precise question** — ticket-ready, not fog (see fog-vs-ticket below).
+- **Precise question** — ticket-ready, not fog: you can state the question
+  precisely now, even if blocked. **Fog** is in-scope but not yet specifiable;
+  it stays in transport (`.local/coordinator/tasks/`, not truth) and
+  becomes a backlog row only once it sharpens into a precise question AND
+  crosses a boundary (Step 2) AND meets the Definition of Ready (Step 3).
 - **Concrete area** — the repo boundary it belongs to.
 - **File / subsystem scope** — the files or directories it touches.
 - **Validation approach** — how "done" will be checked.
@@ -280,6 +284,35 @@ to re-check; the agent capturing the finding routes it through the admission
 bar above before filing a transport card, and the promoter decides promotion.
 The reviewer never writes a backlog row, and the capturing agent never writes a
 backlog row for a DEFER either — both route through intake.
+
+## Row lifecycle and task format (promoted rows)
+
+The status protocol and the format rules for rows that live in
+`docs/planning/backlog.md` (moved here from `AGENTS.md`, which keeps the
+always-on rules):
+
+- **Before substantial work** on a row, set it to `in_progress` (+ owner +
+  date) with a direct edit — re-read from disk first, edit only your row.
+- **When finishing**, set the row to `done` with the changed files and the
+  verification performed, in a backlog commit separate from the code commit.
+- **If blocked**, set the row to `blocked` with the exact blocker and the next
+  decision needed.
+- **Never delete an old task silently.** Move abandoned items to `cancelled`
+  with a short reason, and do not rewrite unrelated task history while
+  updating the backlog.
+- **New follow-up work** discovered mid-task is a conditional candidate in
+  `.local/coordinator/tasks/` (see "Intake + drain routing" above), not
+  a backlog row — until its trigger has fired (or an operator override is
+  recorded) and it meets the full Definition of Ready.
+- **Format:** stable IDs (`P1-CORE-001`, `P2-API-003`); one clear vertical
+  slice or one focused boundary change per task; areas that match repo
+  boundaries (`api`, `web`, `storage`, `docs`, or the project's own package
+  names); completed rows carry enough notes for a reviewer to understand what
+  changed without diff-mining.
+- **Planning documents:** `docs/planning/backlog.md` is the status source of
+  truth, `docs/planning/roadmap.md` phase ordering and milestone intent,
+  `docs/planning/archive/` retired `done` / `cancelled` rows, and
+  `docs/checkpoints/` dated progress snapshots worth committing.
 
 ## Picking contract (R1)
 
