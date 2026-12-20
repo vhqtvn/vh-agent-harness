@@ -419,16 +419,18 @@ func executeRepoUpdate(opts repoUpdateOptions) (*substrate.ApplyReport, []string
 		}
 		fmt.Fprintln(out, "Remove the file listed above if you no longer want it; remove the whole skill directory only after verifying EVERY file in it is orphaned. Or restore the overlay source to clear this notice. Pass --prune-orphans to auto-delete the byte-identical ones (hand-edited or project-owned files are always refused).")
 	}
-	// Skill-cache staleness (D1): opencode caches the discovered skill list in a
-	// module-closure Map that is cleared ONLY by process death. A running
-	// opencode session will therefore NOT see skills this update added or
-	// changed under .opencode/skills/ until the operator restarts it. The
-	// harness cannot fix that upstream cache; the durable mitigation is to hint
-	// at the exact moment the staleness was caused. Gate on an actually-written
-	// skill path (WriteSucceeded) so a pure reconcile that touched no skill bytes
-	// stays quiet.
-	if updateTouchedSkills(report.Outcomes) {
-		fmt.Fprintln(out, "\nrestart opencode to see newly added/changed skills (opencode caches the skill list per-process; only a restart picks up .opencode/skills/ changes).")
+	// Process-cached opencode inputs (D1, extended): opencode loads some of
+	// its inputs once per process and keeps them for the process lifetime. A
+	// running opencode session will therefore NOT see skills, agent prompts
+	// or plugins this update added or changed until the operator restarts it
+	// — while AGENTS.md IS delivered fresh to every new session. The harness
+	// cannot fix that upstream cache; the durable mitigation is to hint at
+	// the exact moment the staleness was caused, naming the trees actually
+	// written (scope limits: see processCachedOpenCodeInputs). Gate on an
+	// actually-written path (WriteSucceeded) so a pure reconcile that touched
+	// no bytes stays quiet.
+	if hint := updateRestartHint(updateTouchedProcessCachedInputs(report.Outcomes)); hint != "" {
+		fmt.Fprint(out, hint)
 	}
 	printNextStepsFooter(out, abs)
 	return report, post, nil
@@ -556,6 +558,9 @@ func selectorsApplyWouldSeed(target string, plannedConfig []byte) []string {
 // .opencode/skills/ (D1 restart-hint trigger). It gates on WriteSucceeded so a
 // pure managed-noop reconcile (byte-identical, no write) stays quiet — the
 // skill cache staleness only matters when skill bytes materially changed.
+// The fleet's restart accounting still keys on this skill-only predicate; the
+// single-repository hint below covers the trees listed in
+// processCachedOpenCodeInputs.
 func updateTouchedSkills(outcomes []substrate.FileOutcome) bool {
 	for _, o := range outcomes {
 		if o.WriteState == substrate.WriteSucceeded && strings.HasPrefix(o.Path, ".opencode/skills/") {
@@ -563,6 +568,64 @@ func updateTouchedSkills(outcomes []substrate.FileOutcome) bool {
 		}
 	}
 	return false
+}
+
+// processCachedOpenCodeInputs lists, in print order, the rendered opencode
+// input trees under .opencode/ that a running opencode process loads once and
+// keeps for its lifetime. The evidence differs per row and is stated per row:
+//   - agent prompts — OBSERVED: after `update` rewrote agent charters, fresh
+//     subagents of the still-running session were given the OLD charters
+//     (they could not quote the new sentences) while quoting the rewritten
+//     AGENTS.md verbatim;
+//   - plugins — documented: "Plugin bytes are cached per opencode process; a
+//     running host serves pre-update plugins until restarted"
+//     (templates/migrations/v0.28.0.md; also v0.27.0.md, the plugin module
+//     cache);
+//   - skills — documented (the skill-list cache; D1 above);
+//   - commands — NOT verified in either direction; listed on the same-loader
+//     basis because a needless restart is cheap and a missed one is a silent
+//     stale-prompt session. `.opencode/tools/` is likewise unverified and is
+//     deliberately NOT listed.
+//
+// Scope limits, on purpose: (1) opencode.jsonc, the {file:}-referenced
+// agent-model selectors and the compiled roster artifact are restart-relevant
+// too, but only the fleet's structured `restart=` accounting counts them —
+// this hint covers the four trees above; (2) deletions (`--prune-orphans`)
+// carry no WriteSucceeded outcome and never trigger it; (3) it prints only
+// when `update` reaches its normal report — a failure after live writes
+// returns first, and the fleet's accounting, not this line, covers that case.
+var processCachedOpenCodeInputs = []struct{ name, prefix string }{
+	{"agent prompts", ".opencode/agents/"},
+	{"commands", ".opencode/commands/"},
+	{"plugins", ".opencode/plugins/"},
+	{"skills", ".opencode/skills/"},
+}
+
+// updateTouchedProcessCachedInputs returns the display names of the
+// per-process-cached opencode input trees the apply actually wrote
+// (WriteSucceeded), in processCachedOpenCodeInputs order.
+func updateTouchedProcessCachedInputs(outcomes []substrate.FileOutcome) []string {
+	var names []string
+	for _, in := range processCachedOpenCodeInputs {
+		for _, o := range outcomes {
+			if o.WriteState == substrate.WriteSucceeded && strings.HasPrefix(o.Path, in.prefix) {
+				names = append(names, in.name)
+				break
+			}
+		}
+	}
+	return names
+}
+
+// updateRestartHint renders the one-line restart notice for the named
+// surfaces, or "" when nothing process-cached was written. It is a
+// recommendation, not an assertion that every named tree needs the restart:
+// the parenthetical says which rows are observed, documented or assumed.
+func updateRestartHint(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\nrestart opencode so the running session picks up newly added/changed %s (opencode loads these per process — observed for agent prompts, documented for plugins and skills, assumed for commands; AGENTS.md itself is delivered fresh to every new session).\n", strings.Join(names, ", "))
 }
 
 // pruneCounts tallies a --prune-orphans pass for the closing summary.

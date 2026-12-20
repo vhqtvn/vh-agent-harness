@@ -3351,11 +3351,25 @@ export default function transform({ context }) {
   `vh-agent-harness skill validate [dir...]` validates one or more skill
   directories' frontmatter (with no args, validates every rendered skill). Both
   read the trees directly, so their view is always fresh.
-  **Restart opencode after `update` touches skills:** opencode caches the
-  discovered skill list per-process (a module-closure Map cleared only on
-  process death), so a running session will NOT see newly added/changed skills
-  under `.opencode/skills/` until you restart it. `update` prints a one-line hint
-  when it writes skill files.
+  **Restart opencode after `update` writes skills, agent prompts, commands or
+  plugins:** opencode loads these per process. The discovered skill list is a
+  module-closure Map cleared only on process death, plugin bytes are cached per
+  process, and a running session keeps serving the agent prompts it loaded at
+  startup — so it will NOT see newly added/changed files under
+  `.opencode/skills/`, `.opencode/agents/`, `.opencode/plugins/` (all three
+  observed or documented) or `.opencode/commands/` (assumed, not verified)
+  until you restart it, while `AGENTS.md` itself is delivered fresh to every
+  new session. `update` prints a one-line hint naming the trees it wrote; a
+  byte-identical reconcile and `--dry-run` stay quiet. Limits, on purpose: the
+  hint covers only those four trees — `opencode.jsonc`, `{file:}`-referenced
+  selectors and the compiled roster are restart-relevant but are counted only
+  by the fleet's structured accounting; `--prune-orphans` deletions do not
+  trigger it; and it prints only when `update` reaches its normal report. The
+  fleet's `restart=` accounting is unchanged: it counts `opencode.jsonc`,
+  `{file:}`-referenced paths (which includes the agent prompts), the roster
+  artifact and skills — so a fleet run whose only change is a command or a
+  plugin still reports `restart=no` (its `--verbose` output forwards this
+  hint).
 - **Package a bug bundle:** `vh-agent-harness diagnostics-export [--dry-run]
   [--output <path>]` bundles selected harness state (`.opencode/state/`,
   `.local/coordinator/`, `.local/config/`, `docs/checkpoints/`) into a
