@@ -465,7 +465,9 @@ another agent, or a gate. For a person:
   checkpoints, backlog rows) follow the repository's existing language
   convention, not the reader's language.
 - If preparing the message exposes a defect in your own work, fix it within the
-  task's scope before sending, and say so.
+  task's scope and your own authority — through the same verification and
+  review steps as the rest of the work — before sending, and say so. A
+  read-only agent reports the defect and hands it off instead.
 
 `W3 PARKED, gate 3/3, build PASS, awaiting budget` is a record, not a
 message: say what it means for the goal — what is known, what is not, what you

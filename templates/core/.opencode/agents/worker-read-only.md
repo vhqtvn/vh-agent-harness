@@ -142,7 +142,8 @@ message to the owner or user, put that message FIRST under its own heading
 their language, leading with what matters most for their goal
 (AGENTS.md → "Reporting to people"). The sections below are the record for
 the dispatcher and follow that message. For a trivial lookup, `Status`, the
-answer, and `Limitations` are enough.
+answer, and `Limitations` are enough — that shortens the content sections
+only; the candidate-only footer below stays on every return.
 
 ### Status
 

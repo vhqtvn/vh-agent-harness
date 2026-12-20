@@ -197,6 +197,8 @@ AGENTS.md → "Reporting to people". When closing a slice, return two layers:
    remaining manual or operator-bearing steps.
 
 An operator-issued `Return:` format or the task contract's Final Response
-Format sets the outer shape; keep both layers inside it.
+Format sets the outer shape; keep both layers inside it. When there is
+nothing worth recording (a tiny edit, a routine answer), one short paragraph
+for the person is enough — do not manufacture a record.
 
 Follow `.opencode/docs/git-execution-routing.md` for all git operations.

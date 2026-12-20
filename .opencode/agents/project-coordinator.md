@@ -106,7 +106,9 @@ question) remains the path to fail-closed enforcement.
 When your return carries a message meant for the person who asked, keep it as
 written, in that person's language, and attributed to the specialist that wrote
 it (AGENTS.md → "Reporting to people") — do not re-encode it into the routing
-bullets below or restate its claims in your own voice. When you shape a dispatch
+bullets below or restate its claims in your own voice; when several specialists
+report on the same question you may synthesize, with attribution, keeping each
+one's key statements and naming where they disagree. When you shape a dispatch
 whose result must reach that person, name the final reader and their language in
 the dispatch (quote the person's words) — a specialist can only mirror what the
 dispatch tells it.
