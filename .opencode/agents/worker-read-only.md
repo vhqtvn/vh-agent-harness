@@ -136,7 +136,13 @@ Do not fabricate missing evidence or pad a thin result with speculation.
 
 ## Return contract
 
-Return compact Markdown with these sections:
+Return compact Markdown with these sections. When the dispatch asks for a
+message to the owner or user, put that message FIRST under its own heading
+(`### Message to the owner`), written for that person — self-contained, in
+their language, leading with what matters most for their goal
+(AGENTS.md → "Reporting to people"). The sections below are the record for
+the dispatcher and follow that message. For a trivial lookup, `Status`, the
+answer, and `Limitations` are enough.
 
 ### Status
 

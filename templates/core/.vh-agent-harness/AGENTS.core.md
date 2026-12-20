@@ -128,7 +128,7 @@ advisory checks (which report but never block) and hard evidence-gated completio
 - For agent-driven shell work, use a `vh-agent-harness` **exec-family** verb rather than invoking project tools directly on the bare host (no host-level `python`, `pytest`, `npm`, `pnpm`, `yarn`, or `docker compose`). Pick the narrowest verb that fits the work: `exec-ro` for classifier-proven, prompt-free read-only inspection; `exec-sandbox` for explicitly granted host-local read-code when the applicable mode-floor supplies the required containment (host-local only — it does NOT follow a command into `proxy`/`docker-compose` backends); `exec` for genuine mutation or runtime/backend execution. Avoid interactive `vh-agent-harness shell` unless a human explicitly asks for it.
 - The execution verbs are an intentionally distinct **exec family** — `exec` (run inside the project runtime), `exec-ro` (read-only, prompt-free), `exec-sandbox` (host-local; kernel-enforced only when its sandbox is active — `--sandbox=off|best-effort|strict`, default best-effort), and `shell` (interactive). Do NOT unify or alias these: opencode permission matching is verb-based, so collapsing them would break `exec-ro`'s prompt-free guarantee and `exec-sandbox`'s host-local guarantee. See `docs/ai/shell-execution.md` → exec-family table for the per-verb contract.
 - For long-running detached work that may outlive one shell call/session, name the relevant skill explicitly: `bgshell-job` for non-GPU shell jobs (see `vh-agent-harness docs opencode-skills`).
-- **Skill visibility & restart caveat:** `vh-agent-harness skill list` and `vh-agent-harness skill validate [dir]` inspect installed OpenCode skills (core, overlay-pack, and rendered) and validate their SKILL.md frontmatter without python. These reads are always fresh — they walk the embed/rendered trees directly. However, opencode caches the discovered skill list per-process (a module-closure map cleared only on process death), so a **running** opencode session will NOT see skills that `vh-agent-harness update` just added or changed under `.opencode/skills/` until the session is restarted. `update` prints a one-line restart hint whenever it writes skill files. `doctor`'s `skills` check lints every rendered skill's frontmatter as part of health.
+- **Skill visibility & restart caveat (agent prompts included):** `vh-agent-harness skill list` and `vh-agent-harness skill validate [dir]` inspect installed OpenCode skills (core, overlay-pack, and rendered) and validate their SKILL.md frontmatter without python. These reads are always fresh — they walk the embed/rendered trees directly. However, opencode caches the discovered skill list per-process (a module-closure map cleared only on process death), and a running session likewise keeps the agent prompts it loaded at startup, so a **running** opencode session will NOT see skills or agent prompt files that `vh-agent-harness update` just added or changed under `.opencode/skills/` or `.opencode/agents/` until the session is restarted — while `AGENTS.md` itself is delivered fresh to every new session. `update` prints a one-line restart hint naming the process-cached trees under `.opencode/` it wrote (agent prompts, plugins and skills, plus commands on an assumed, unverified basis; `opencode.jsonc` and the compiled roster are counted only by the fleet's `restart=` accounting). `doctor`'s `skills` check lints every rendered skill's frontmatter as part of health.
 - **Glossary — "seam":** in this harness, a *seam* is an internal render/apply pipeline stage (the classify → plan → per-class apply → lineage flow that turns templates into rendered files) — it is **not** a command you run. This is distinct from the "repository testing seam" mentioned in the Testing section below, which refers to where a test attaches to a code boundary.
 - Ensure the dev environment is running before containerized commands when required.
 - Put transient artifacts under repo-scoped `./tmp/`, never system-level temp paths such as `/tmp`.
@@ -434,13 +434,50 @@ imply a clean tree (B2), and a clean tree (B2) does not imply the build passed
 (B1). State both independently. See `docs/coordination/CLOSEOUT_TEMPLATE.md` →
 "Success-report integrity" for the closeout-facing form.
 
-## Output expectations for agents
+## Reporting to people
+
+Before writing, decide who reads the message: the person who asked (who may
+return after hours or days, reason deeply, and not remember the context),
+another agent, or a gate. For a person:
+
+- Lead with what matters most for their goal, with enough context that
+  someone returning after days can join the thinking.
+- Write in the language the reader writes in — even when the request reached
+  you in another language. When an agent dispatched you, the reader is still
+  the person at the end of the chain, not the dispatcher: take the language
+  from that person's own messages or from the dispatch, never from the
+  dispatch's wording alone.
+- Connect findings that relate to each other and say why each matters now.
+- Keep visibly distinct what you observed, what you inferred, what is still a
+  hypothesis to test, what was already decided (and by whom), and what you are
+  newly proposing — and say what you did not verify.
+- Keep IDs, paths, commits, and evidence exact, but explain each one once in
+  plain words; never make the reader decode them to follow you.
+- When you need a decision: each option's benefit, cost and main risk; your
+  recommendation and why; what evidence would change it.
+- Size the message to the situation, not a template — a simple question gets
+  two lines, a hard decision may need deep analysis. Use a table, diagram,
+  code, or something the reader can try when it helps.
+- The message for the person and the technical record (audit, resume, handoff,
+  verification) are different artifacts: the message first and self-contained,
+  the record after it or in a file.
+- Durable records written into the repo (commit messages, code, docs,
+  checkpoints, backlog rows) follow the repository's existing language
+  convention, not the reader's language.
+- If preparing the message exposes a defect in your own work, fix it within the
+  task's scope before sending, and say so.
+
+`W3 PARKED, gate 3/3, build PASS, awaiting budget` is a record, not a
+message: say what it means for the goal — what is known, what is not, what you
+recommend, what you need from the reader.
+
+This applies to ordinary conversation as much as to closeouts. An
+operator-issued `Return:` format or the task contract's Final Response Format
+still sets the outer shape; write inside it for the reader.
 
 When making changes:
-- explain the boundary being changed
-- keep diffs focused
-- update tests and docs with code changes
-- call out tradeoffs briefly
+- explain the boundary being changed and call out tradeoffs briefly
+- keep diffs focused; update tests and docs with code changes
 - do not invent completed integrations you did not actually implement
 
 ## Document placement rules

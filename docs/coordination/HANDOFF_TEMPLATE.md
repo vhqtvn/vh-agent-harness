@@ -5,11 +5,23 @@ Use this when a task crosses lanes or pauses between sessions.
 ```text
 Handoff:
 
-Mission:
+Mission (as the person who asked stated it — not the current approach):
+
+Approach in use (an agent's choice; it can be dropped without dropping the
+mission) and the assumption it rests on:
+- ...
 
 Primary lane:
 
-Current owner:
+Current owner (the executing session — not the person who asked):
+
+Directives from the person who asked (verbatim, dated — only these change
+the mission):
+- ...
+
+Reviewer suggestions and own proposals (advisory until the person who asked
+decides):
+- ...
 
 Exact files in play:
 - ...
@@ -32,11 +44,17 @@ not silently re-asserted. (discipline, not a gate)
 Required docs to reopen:
 - docs/planning/backlog.md
 - docs/planning/current-index.md
-- relevant checkpoint(s)
+- relevant checkpoint(s) — when a checkpoint saved with this handoff already
+  carries the Verification / Findings / Contradictions sections, reference it
+  by path here and repeat none of them; whatever this handoff adds that the
+  checkpoint does not hold (a new finding, contradiction, or verified claim)
+  stays inline in this handoff
 
 Next recommended command:
 
-Closeout shape to preserve:
+Closeout shape to preserve (only a format the person who asked or the
+operator issued, carried verbatim — or one line saying none was verified; an
+earlier executor's own return format is not an instruction):
 Return:
 1. ...
 2. ...

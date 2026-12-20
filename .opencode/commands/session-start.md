@@ -16,6 +16,7 @@ Workflow:
   - task type: classify as `research`, `implementation`, `benchmark/eval`, or `cleanup/finalization`
   - settled assumptions: what the prompt assumes to be true (so the agent can verify or flag contradictions)
   - exact user requirements
+  - when the request leaves the approach open: the approach you chose, marked as yours, and the assumption it rests on — so a later reader can drop the approach without dropping the mission
   - exact repo-local skill names when the task depends on them
   - must-read files or docs
   - must-do steps or phases

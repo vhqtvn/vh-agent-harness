@@ -106,15 +106,15 @@ Two DISTINCT properties — keep them separate. A behavioral verdict/crux
 
 ### Verification fields for checkpoints and handoffs
 
-All non-trivial checkpoints and handoffs MUST include these structured sections:
+All non-trivial checkpoints and handoffs MUST carry these structured sections — in the artifact itself, or, for a handoff, by referencing a checkpoint saved with it that already carries all three (then the handoff keeps inline only what that checkpoint does not hold: a finding, contradiction, or verified claim that is new in the handoff):
 
-**Verification table** — every key claim must have a corresponding row:
+**Verification table** — one row per load-bearing claim, proportional to the slice (a routine slice has one to three rows; a figure carried from an earlier record is `no`, with its source named):
 
 ```markdown
 ## Verification
 | Claim | Verifying command/output | Verified |
 |-------|--------------------------|----------|
-| (each key claim) | (exact command or output that proves it) | yes/no |
+| (each load-bearing claim) | (exact command or output that proves it) | yes/no |
 ```
 
 **Structured Findings** — help downstream sessions assess evidence quality:
@@ -133,7 +133,7 @@ All non-trivial checkpoints and handoffs MUST include these structured sections:
 
 When to include:
 - Every `/checkpoint-save` with substantive claims about what changed or what was verified
-- Every `/handoff-save` that passes claims or findings to a downstream specialist
+- Every `/handoff-save` that passes claims or findings to a downstream specialist — inline, or by referencing a checkpoint saved with it that carries all three sections (name its path under "Required docs to reopen")
 - Omit only when the checkpoint or handoff is purely procedural (e.g., "paused, no findings")
 
 ## Recommended kickoff block for long tasks

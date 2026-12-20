@@ -20,15 +20,22 @@ Workflow:
   - what changed
   - the strongest evidence or outputs produced
   - the next step
+  - the approach check, one line: does the next step still serve the contract's
+    mission, or only the current approach? If the mission changed or an
+    approach was dropped, say which earlier results stay valid and which must
+    be re-examined
   - any unresolved blocker
   - which contract obligations are now satisfied or still pending
-- include a MANDATORY **Verification** section in the checkpoint body:
+- include a MANDATORY **Verification** section in the checkpoint body,
+  proportional to the slice — one row per load-bearing claim, so a routine
+  slice has one to three rows:
   ```markdown
   ## Verification
   | Claim | Verifying command/output | Verified |
   |-------|--------------------------|----------|
   | (each key claim about what changed) | (exact command or output that proves it) | yes/no |
   ```
+  A figure carried from an earlier record is `no`, with its source named.
 - include a **Structured Findings** section:
   ```markdown
   ## Findings

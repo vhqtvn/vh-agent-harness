@@ -24,6 +24,9 @@ Workflow:
   - required commands or closeout steps
   - completion checklist
   - files likely to change (from user or inferred)
+  - when the request leaves the approach open: the approach you chose, marked
+    as yours, and the assumption it rests on — so a later reader can drop the
+    approach without dropping the mission
   - durable vs tmp output rules
   - the task's stated motivation, when one is given (a user-given reason or success motivation): capture it so the closeout can state whether it was satisfied. This is an advisory motivation check — a DISTINCT property from any behavioral verdict/crux gate; never blend the two into a combined "closure passed" verdict.
   - when the task touches a load-bearing path whose outcome the verified seam may not be able to observe (fixture too small, no prior surface, no real scale, no render): capture that the closeout must declare `result: not-demonstrable` (→ `verdict: inconclusive`), which routes to defer rather than `completed`. This is the crux verifier-infeasible discipline — distinct from the advisory motivation check above; never let an honest infeasibility record land as `proven` or `completed`.

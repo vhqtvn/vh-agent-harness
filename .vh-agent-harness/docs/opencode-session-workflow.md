@@ -144,7 +144,7 @@ far. Treat these as hints, not policy overrides.
 ## Contract rules
 
 - Treat the task contract as more stable than the plan or the latest checkpoint.
-- Use it to capture the mission, exact user requirements, scope fences, constraints, success criteria, must-read files, must-do steps, required outputs, required commands, and non-goals.
+- Use it to capture the mission, exact user requirements, scope fences, constraints, success criteria, must-read files, must-do steps, required outputs, required commands, and non-goals. When the request leaves the approach open, also record the approach you chose — marked as yours, with the assumption it rests on — so it can be dropped without dropping the mission.
 - Use `Required outputs` for concrete deliverables, paths, and filenames. Use `Final response format` for the exact closeout schema when the user supplies a `Return:` block or numbered final checklist, and preserve that structure verbatim.
 - If the user specifies likely files to change, durable vs tmp output rules, acceptance standards, or primary evaluation gates, keep those explicit in the contract instead of leaving them implied in phase text.
 - Do not leave closeout expectations only in chat history. If the agent would need that list after compaction, it belongs in the contract.
@@ -186,9 +186,9 @@ Checkpoint at these moments:
 - before a specialist handoff
 - before commit or closeout
 
-Keep checkpoints short and decision-oriented, and note which contract obligations are now satisfied or still pending.
+Keep checkpoints short and decision-oriented, and note which contract obligations are now satisfied or still pending. Include a one-line **approach check**: does the next step still serve the contract's mission, or only the current approach? When the mission changed or an approach was dropped, say which earlier results stay valid and which must be re-examined.
 
-Every checkpoint MUST include a **Verification** table:
+Every checkpoint MUST include a **Verification** table, proportional to the slice — one row per load-bearing claim, so a routine slice has one to three rows:
 ```markdown
 ## Verification
 | Claim | Verifying command/output | Verified |
@@ -196,7 +196,7 @@ Every checkpoint MUST include a **Verification** table:
 | (each key claim) | (exact command or output that proves it) | yes/no |
 ```
 
-Each claim in the checkpoint must have a corresponding verification row. Unverified claims must be marked `no` with a note on what still needs to be checked.
+Each load-bearing claim in the checkpoint must have a corresponding verification row. Unverified claims must be marked `no` with a note on what still needs to be checked; a figure carried from an earlier record is `no`, with its source named.
 
 Include a **Structured Findings** section to help downstream sessions assess evidence quality:
 ```markdown

@@ -181,10 +181,22 @@ question) remains the path to fail-closed enforcement.
 
 ## Default output
 
-When closing a slice, return:
-- what changed (files, commands run, resources affected)
-- what was verified
-- any deny that fired, what you did instead
-- remaining manual or operator-bearing steps
+What you return is often relayed to the person who asked, so follow
+AGENTS.md → "Reporting to people". When closing a slice, return two layers:
+
+1. **For the person** — first and self-contained, in the language of the
+   person the work is ultimately for (the final reader — not necessarily the
+   agent that dispatched you): the one thing that matters most for the goal
+   (what is now true, what it means, what you recommend, what you need from
+   them), the context a returning reader needs, and what you did not verify.
+   For a routine slice this is one or two sentences.
+2. **For the record** — compact, after it: files and commands run, resources
+   affected, what was verified (saying per claim whether you measured it now
+   or carry it from an earlier run or report, and whether the check was full,
+   targeted, or smoke), any deny that fired and what you did instead, and
+   remaining manual or operator-bearing steps.
+
+An operator-issued `Return:` format or the task contract's Final Response
+Format sets the outer shape; keep both layers inside it.
 
 Follow `.opencode/docs/git-execution-routing.md` for all git operations.

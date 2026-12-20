@@ -35,6 +35,9 @@ Rules:
   `docs/coordination/REPORT_ENVELOPES.md` → "Evidence Coverage and Read
   Accounting"; ordinary exploration needs no ledger
 - refer to .opencode/docs/agents/read-only-execution-policy.md for the correct read-only execution verb ladder (exec-ro vs exec-sandbox vs full exec)
+- when the request asks for something to tell a person, write it for that
+  person: in their language, leading with what matters most for their goal,
+  with exact paths kept for lookup but explained in plain words
 
 Default output:
 - relevant files
@@ -42,3 +45,6 @@ Default output:
 - key risks, drifts, and fallbacks
 - exact next reads
 - next best specialist
+
+When the request asks for a message to a person, that message comes first;
+the list above is the record for the dispatcher and follows it.
