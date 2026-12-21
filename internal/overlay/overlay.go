@@ -61,9 +61,11 @@ type Pack struct {
 // out of the box: `release` (Phase-3 capability-installer reference, first
 // shipped pack), `auto-classifier-pilot` (the opt-in auto-classifier safety
 // pilot), `repo-mail` (the repo-mail inter-repo communication protocol
-// overlay — egress-gate wiring), and three skills-only overlay pilots
-// (`contract-invariant-audit-pilot`, `formal-verification-pilot`,
-// `resolve-first-pilot`) that are strictly INFORMS-only (no
+// overlay — egress-gate wiring), `session-progress-pilot`,
+// `zai-max-output-tokens`, and five skills-only overlay pilots
+// (`contract-invariant-audit-pilot`, `frontend-ui-pilot`,
+// `formal-verification-pilot`, `resolve-first-pilot`, `rule-text-pilot`) that
+// are strictly INFORMS-only (no
 // agent/command/permission/gate). KnownPacks therefore returns the sorted
 // directory list. A project-local pack at .vh-agent-harness/overlays/<name>/
 // still shadows an embedded pack of the same name (project-wins) via OpenPackFor.

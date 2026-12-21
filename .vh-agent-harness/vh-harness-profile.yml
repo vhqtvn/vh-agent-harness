@@ -8,6 +8,7 @@ overlays:
     - auto-classifier-pilot
     - harness-dogfood
     - native-deep-research-pilot
+    - rule-text-pilot
     - session-progress-pilot
     - zai-max-output-tokens
 capabilities:

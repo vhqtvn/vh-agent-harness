@@ -57,6 +57,7 @@ func TestOverlayList_ShowsEveryShippedPack(t *testing.T) {
 		"release",
 		"repo-mail",
 		"resolve-first-pilot",
+		"rule-text-pilot",
 		"zai-max-output-tokens",
 	} {
 		if !strings.Contains(out, name) {

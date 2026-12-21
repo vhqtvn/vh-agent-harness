@@ -113,6 +113,21 @@ func TestInstall_GreenfieldDefaultSeedsFrozenFullRecipe(t *testing.T) {
 		}
 		assertLivePathsExist(t, root, packUnitLivePaths(t, e.name), "full install pack "+e.name)
 	}
+	// Every `out` overlay pack's units are ABSENT from a default install: the
+	// frozen full recipe decides the selection and must agree with the ledger
+	// decision, so a regression that rendered a default-out pack anyway must
+	// fail here rather than ship to every adopter.
+	for _, e := range bootstrapOverlayLedger {
+		if e.decision != "out" {
+			continue
+		}
+		for _, rel := range packUnitLivePaths(t, e.name) {
+			if _, serr := os.Stat(filepath.Join(root, rel)); !os.IsNotExist(serr) {
+				t.Errorf("default-out pack %s must not render %s in a full install (ledger decision is %q)",
+					e.name, rel, e.decision)
+			}
+		}
+	}
 	// Every `in` capability's gated core outputs rendered (media-perception and
 	// worker-read-only own CoreOutputs; gated-commit/debate/release own agents).
 	assertLivePathsExist(t, root, []string{

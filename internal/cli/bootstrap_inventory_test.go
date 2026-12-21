@@ -59,6 +59,13 @@ var bootstrapOverlayLedger = []bootstrapInventoryDecision{
 	// the shim until they select the pack by hand.
 	{name: "zai-max-output-tokens", decision: "in", reason: "model-specific output-token cap policy (chat.params plugin); default-in for NEW full installs only — existing installs select it explicitly"},
 	{name: "session-progress-pilot", decision: "out", reason: "looping-tool-call detector pilot; deliberately default-out — select explicitly (off-by-default, deny-only teeth via tool.execute.before)"},
+	// Skills-only, INFORMS-only pilot (the `rule-text` skill: condense or move
+	// rule text without changing it). Deliberately default-out: its effect is
+	// NOT proven (provisional, like re-ground), so it reaches only consumers
+	// that select it explicitly. No recipe change: nothing is rendered until it
+	// is named under `overlays:`; any release-time migration note is the
+	// releaser's to author.
+	{name: "rule-text-pilot", decision: "out", reason: "skills-only rule-text equivalence pilot (INFORMS-only); deliberately default-out — effect not yet proven, select explicitly"},
 }
 
 // bootstrapCapabilityLedger is the decision ledger for shipped CORE

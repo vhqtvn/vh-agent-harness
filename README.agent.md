@@ -1429,7 +1429,7 @@ not claim it passed from prompt inspection alone.
 
 ### Shipped overlay packs
 
-Besides project packs you author under `.vh-agent-harness/overlays/`, nine
+Besides project packs you author under `.vh-agent-harness/overlays/`, ten
 overlay packs ship **embedded in the binary**, selectable by name with no
 vendoring. Run `vh-agent-harness overlay list` to see every pack (embedded +
 project-local) with its source and selected/available status — the discovery
@@ -1510,6 +1510,32 @@ nonexistent:
   "Session-progress configuration" below, or run
   `vh-agent-harness overlay docs session-progress-pilot`.
 
+- `rule-text-pilot` — a **default-OUT**, skills-only pilot for condensing or
+  moving rule text without changing it (the `rule-text` skill). When an agent
+  trims, merges or moves text that carries rules and the meaning must not
+  change, the skill has it list the normative atoms of the source (modal,
+  exception, actor, timing, condition, scope — the removed side of the diff is
+  the starting list, joined by added rule lines and changed headings) and walk
+  that list against the result before claiming
+  "meaning unchanged"; a size target or a green gate is never evidence. It
+  constrains the check, not the shape of the result: the agent may still
+  rewrite, reshape or move whatever the request leaves open to reach the
+  target (what the request states explicitly — a verbatim move, a keep or
+  don't-touch instruction — stays binding as written), and it brings a question
+  to the owner only when a stated requirement is at stake after its best
+  faithful attempt exists; then it reports the target as unmet and puts the
+  trade-off (relax the target, unpin the wording, or an explicit rule change)
+  to the owner instead of presuming an atom must go. It ships a
+  SKILL only, is strictly **INFORMS-only** (no agent, command, permission
+  surface, or gate), and is **overlay-only**: select it with
+  `overlays: [rule-text-pilot]`. It is deliberately NOT in the frozen
+  greenfield recipe (the bootstrap-inventory decision is `out`) because its
+  effect is not yet proven — it is provisional, like the re-ground section.
+  It changes no reviewer contract: the commit-review command and the
+  commit-reviewer charters are untouched. The pack
+  ships no pack README (like the other skills-only pilots, `overlay docs` has
+  nothing to show for it); this entry and the SKILL.md are its documentation.
+
 - `zai-max-output-tokens` — the **model-specific output-token cap policy**,
   relocated out of the domain-free core plugin on 2026-12-06. It ships ONE
   unit, the `chat.params` plugin `.opencode/plugins/maxoutputtokens-zai.js`,
@@ -1544,11 +1570,12 @@ The three pilots (`formal-verification-pilot`, `resolve-first-pilot`,
 `contract-invariant-audit-pilot`) are **default-on**: a `minimal` profile that
 never names them still renders them because their platform-default feature
 keys are `true`. Disable any pilot by setting its feature key to `false`. The
-other six (`release`, `auto-classifier-pilot`, `repo-mail`,
-`frontend-ui-pilot`, `session-progress-pilot`, `zai-max-output-tokens`) have
+other seven (`release`, `auto-classifier-pilot`, `repo-mail`,
+`frontend-ui-pilot`, `session-progress-pilot`, `rule-text-pilot`,
+`zai-max-output-tokens`) have
 no default-on feature key: a `minimal` profile that never names them renders
 nothing of them, and a fresh full-recipe install selects every one except
-`session-progress-pilot`. A project-local pack
+`session-progress-pilot` and `rule-text-pilot`. A project-local pack
 of the same name still shadows the embed wholly.
 
 ### Greenfield bootstrap default (frozen full recipe)
@@ -1556,8 +1583,8 @@ of the same name still shadows the embed wholly.
 A **greenfield** `install` (no live `.vh-agent-harness/vh-harness-profile.yml`)
 with NO selector seeds the **frozen full recipe** — `supervised` preset + every
 default-in shipped core capability + every default-in shipped overlay pack,
-explicitly enumerated (default-out items such as `core/review-roster` and
-`session-progress-pilot` are explicitly excluded) —
+explicitly enumerated (default-out items such as `core/review-roster`,
+`session-progress-pilot` and `rule-text-pilot` are explicitly excluded) —
 embedded binary-only at `templates/install/full-harness-profile.yml`
 (`corpus.InstallFS`; never rendered as a repo file, never reconciled). `--full`
 pins the same recipe explicitly; `--minimal` seeds the historical minimal
@@ -2107,9 +2134,9 @@ export default function transform({ context }) {
 - **Install / adopt:** `vh-agent-harness install --name <Name> --slug <slug>`
   (run with `--dry-run` first). On a GREENFIELD target a no-selector install
   seeds the frozen FULL recipe (`supervised` preset + every default-in shipped
-  core capability and overlay pack; default-out items like `core/review-roster`
-  and `session-progress-pilot` are explicitly excluded — see "Greenfield
-  bootstrap default" above); `--minimal` seeds the historical 8-agent baseline,
+  core capability and overlay pack; default-out items like `core/review-roster`,
+  `session-progress-pilot` and `rule-text-pilot` are explicitly excluded — see
+  "Greenfield bootstrap default" above); `--minimal` seeds the historical 8-agent baseline,
   `--profile <preset>` seeds a specific preset. Selectors are mutually
   exclusive and REJECTED on an existing install (edit
   `vh-harness-profile.yml` + `update` instead). Then `vh-agent-harness guide`
