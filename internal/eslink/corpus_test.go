@@ -749,13 +749,16 @@ func corpusDigest(tree map[string][]byte) string {
 // (`node --check` → SyntaxError: missing ) after argument list), so OpenCode
 // could not load the plugin and its compaction-context block was not
 // injected. The repair removes that line (the plugin does not read the file
-// it pointed at) and realigns the block's exec line with the documented
-// exec family (`exec-ro` for read-only inspection, `exec` for mutation or
-// runtime). String content only: no import, export, module or specifier
+// it pointed at) and corrects three lines of the now-reachable block: the
+// exec line names the documented exec family (`exec-ro` for read-only
+// inspection, `exec` for mutation or runtime); the runtime line tells the
+// agent to read the project's run-shape instead of assuming a container;
+// the project-specifics line allows credential NAMES, never secret VALUES.
+// String content only: no import, export, module or specifier
 // changed. The module moves UNKNOWN(invalid JS) → FIT (two named exports,
 // `id` and `server`; zero imports), so it joins no ledger edge. Probe BEFORE
 // any pin was touched (temporary test, deleted; run after each content
-// change — three times in all): every non-pin gate
+// change — five times in all): every non-pin gate
 // GREEN — the 50-row reference ledger, the mixed-tree gate, G32 and the
 // dynamic-import and open-surface classes IDENTICAL; counters 62/48/14,
 // 50/0/5, 15/3/32, unsupported-syntax unknowns 14 (14 update-op + 0
@@ -767,7 +770,7 @@ func corpusDigest(tree map[string][]byte) string {
 // restarted session. Mirrored into the rendered twin by the required
 // make update. Same discipline: re-derived before re-pinning, not a
 // re-pin-to-absorb.
-const pinnedCorpusDigest = "23dc06931a5276571afc749e70f9fd8716a7720024bdb08ef0ae50610f733bc0"
+const pinnedCorpusDigest = "50a19eadb7271f99dbcdb8c48806939d7192814c4507c6a01c297ecc9655efab"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the

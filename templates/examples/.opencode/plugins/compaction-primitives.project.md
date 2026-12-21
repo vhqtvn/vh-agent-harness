@@ -25,7 +25,9 @@ plugin would only become a frozen consumer edit. Preserve:
 - `{{PROJECT_SLUG}}_DEMO_PASSWORD`
 - `{{PROJECT_SLUG}}_DEMO_API_BASE`
 - `{{PROJECT_SLUG}}_JWT_SECRET` (never echo or paste on a command line —
-  shell-guard denies it; log in via the auth endpoint to mint a token instead)
+  a charter rule in this harness, mechanically denied only where the project
+  adds its own shell-guard rule for it; log in via the auth endpoint to mint a
+  token instead)
 - the `.env.local` sourcing pattern
 
 ## Why it lives in the overlay, not the core

@@ -1,14 +1,14 @@
 # Compaction-Prevention Policy
 
-> **Source:** `researches/decisions/2026-06-01-compaction-prevent-vs-recover.md`
+> **Source:** `researches/decisions/2026-06-01-compaction-prevent-vs-recover.md` (not present in this repo; kept as provenance)
 > **Session workflow:** `vh-agent-harness docs opencode-session-workflow`
 
 ## Policy statement
 
 Prevention is the preferred discipline, not a safety guarantee. Even when
 prevention practices are followed perfectly, compaction may still occur during
-long research or debugging sessions. When it does, fall back to Item 1b
-recovery (compaction-primitives injection via `docs/ai/compaction-primitives.md`).
+long research or debugging sessions. When it does, fall back on the
+recovery steps below (the compaction-primitives plugin, `.opencode/plugins/compaction-primitives.js`, injects an "Operational Primitives" block into the compaction context).
 Prevention failure is not a crisis — it is the expected case for long sessions.
 
 ## Session-type discipline
@@ -33,12 +33,12 @@ Before starting a non-trivial session, confirm:
 ## When compaction happens anyway
 
 1. Stop and assess what context was lost.
-2. Open `docs/ai/compaction-primitives.md` for the recovery protocol.
+2. Re-read the "Operational Primitives" rules the compaction-primitives plugin injects (source: `.opencode/plugins/compaction-primitives.js`) and, when one exists, `docs/ai/codebase-operational-primitives.md`.
 3. Re-inject the task contract, resolved context, and open questions from session memory.
 4. Resume. The task contract is the stable anchor; chat history is not.
 
 ## Cross-references
 
 - Full session workflow: `vh-agent-harness docs opencode-session-workflow`
-- Source analysis (Option A+B): `researches/decisions/2026-06-01-compaction-prevent-vs-recover.md`
-- Compaction-primitives recovery: `docs/ai/compaction-primitives.md`
+- Source analysis (Option A+B): `researches/decisions/2026-06-01-compaction-prevent-vs-recover.md` (not present in this repo; kept as provenance)
+- Compaction-primitives recovery: `.opencode/plugins/compaction-primitives.js` (the injected block)
