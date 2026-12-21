@@ -14,7 +14,7 @@ compatibility: opencode
 
 ## Summary
 
-This skill owns two disciplines that share one file (`docs/planning/backlog.md`):
+This skill owns three disciplines that share one file (`docs/planning/backlog.md`):
 
 1. **Conflict discipline (hybrid split-commit).** How to edit the ledger without
    a concurrent edit blocking your code commit, and how to recover from a
@@ -24,6 +24,9 @@ This skill owns two disciplines that share one file (`docs/planning/backlog.md`)
    findings land (the holding area), the **admission bar** a candidate must
    pass before it is filed, the **boundary test** that decides whether it needs
    a backlog row, and the drain-first default for everything that does not.
+3. **Row lifecycle and task format.** The status protocol for rows promoted
+   to the ledger (moved here from `AGENTS.md`, which keeps the always-on
+   rules).
 
 Plus the picking contract (R1): re-study the cited files/state before acting on
 any backlog row — a row is a pointer, not a substitute for the work it points

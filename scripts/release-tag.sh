@@ -616,8 +616,8 @@ fi
 #                                    manifest problem
 #   disclose-only                   → pass (disclosures printed + embedded)
 #
-# See AGENTS.md "DEFER / follow-up curation" for the candidate contract and
-# the v1 trigger grammar (path_touched(<exact-file>) and after_tag(<tag>) only).
+# See docs/coordination/{RECORD_LIFECYCLE,PROMOTER_RUNBOOK}.md for the candidate
+# contract and v1 trigger grammar (path_touched(<exact-file>), after_tag(<tag>)).
 
 # PRIOR_TAG feeds the G0c doctor env below (VH_HARNESS_DEFER_DIFF_SINCE) and,
 # in historical-M mode, the defer-liveness anchor supplement's --since operand
