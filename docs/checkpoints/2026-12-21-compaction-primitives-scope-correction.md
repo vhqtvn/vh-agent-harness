@@ -62,8 +62,9 @@ JavaScript … leaving the plugin unloadable" with `release_relevance: yes`.
   says `status: release-prep` and that the handshake pins "MUST be recomputed
   by releaser Step 3.3 … before committing M"; all 40 commits that touched it
   are release commits (latest `5929e97`, v0.33.1, `chore(release): … defer
-  dispositions manifest`; 29 `chore(release)`, 11 older `release:` /
-  `docs(release)`) `[re-derived]`. Each record names its source card under
+  dispositions manifest`; 29 `chore(release)`, 11 older: 7 `release:`, 2
+  `docs(release)`, 1 `release(manifest)` (`552430b`), 1 `feat(release)`
+  (`38c5c47`)) `[re-derived]`. Each record names its source card under
   `.local/coordinator/tasks/`.
 - Ownership: the releaser N→R→M ceremony. It was NOT edited in slice 3.
 - Sanctioned non-ceremony route used: the SOURCE card
@@ -87,7 +88,7 @@ under `tmp/agent-runs/agent-capability-slice-3/results/p2c-*` and
 
 | rung | result | evidence |
 |---|---|---|
-| parse | `node --check` passes on template and rendered twin; `TestCorpusModulesParseWithNode` PASS with exactly Node 18.17.1 and with v26.15.0 (selected, no SKIP) | `[re-derived]` 2026-12-21 (`gates/final8.log`; the final-HEAD receipt is `gates/final-head.log` and `node18/RUN.txt`, written at the slice closeout) |
+| parse | `node --check` passes on template and rendered twin; `TestCorpusModulesParseWithNode` PASS with exactly Node 18.17.1 and with v26.15.0 (selected, no SKIP) | `[re-derived]` 2026-12-21 (`gates/final8.log`; HEAD-bound receipt: `gates/final-head2.log` and `node18/RUN.txt`, run on HEAD `7cba407d` plus the uncommitted slice-3 working tree) |
 | direct call | the hook pushes one block of 2,588 B | `[re-derived]` |
 | loaded and fired by a REAL OpenCode process | yes — content placed inside the block changes the compaction summary: with an instruction line inside the block the summary carries the named string / rule line verbatim (sentinel 1/1, a real rule line 1/1); with the plugin removed the answer is "KHÔNG" | `[re-derived]` (`p2c-sentinel`, `p2c-noplugin`, `results/p2q-instruct2`) |
 | post-compaction context contains the block itself | **not observed** — asked to quote the block, the post-compaction agent answers "KHÔNG" with the shipped plugin present and with it removed (2 runs, identical); consistent with a source read in which the hook's context goes only into the summarizer prompt (`session/compaction.ts:343-348` in a nearby commit, not the 1.19.6 tag). Other delivery paths in 1.19.6 were not exhaustively checked | `[re-derived]` for the behaviour (`results/p2q-real`, `results/p2q-none`); `[reported]` for exclusive routing |
@@ -96,8 +97,9 @@ under `tmp/agent-runs/agent-capability-slice-3/results/p2c-*` and
 
 Consequence for the defect statement: what was absent in the broken window was this
 plugin's block **in the summarizer prompt**. Even when the plugin loads, the block
-did not reach the post-compaction agent as context in these probes — only what
-the summarizer copies reached it, and the shipped block asks for nothing. Limits
+was not observed in the post-compaction agent's context in these probes — what
+was observed to reach it is what the summarizer copies, and the shipped block
+asks for nothing. Limits
 of this statement: n is 2 per arm; the quote question was anchored on the block's
 header, so an instructed run whose summary carried a real rule line also answered
 "KHÔNG" (a question artifact, not evidence against the copy); exclusive routing
@@ -139,5 +141,5 @@ need the deleted `proj/` fixtures could not run.
 | card updated, status unchanged | plan-state `read_coordination_task` after the update | yes |
 | slice-2 figures (section 5) | `reconcile.py` / `reconcile_backlog.py` over the slice-2 result files (row-level backlog state re-verified for all four runs) | yes for run counts; per-run verdicts and fixture-level checks not re-run (slice 2 deleted its `proj/` fixtures) |
 | sessions that compacted inside the window | no receipts found | no — stated as unknown above |
-| the block is not in the post-compaction context | `results/p2q-real` vs `results/p2q-none`: identical "KHÔNG" (n = 2 per arm); source read of `session/compaction.ts:343-348` in checkout `refs/opencode` (commit `2b2b69d668`, 2026-07-25 — not the 1.19.6 tag) is consistent | behaviour: yes; exclusive routing in 1.19.6: no (not checked exhaustively) |
-| summarizer copies a line only when the block asks for it | `p2c-sentinel` (1/1), `results/p2q-instruct2` (1/1) vs `p2c-real` / `p2q-real` (0/2 with the shipped block) | yes, n = 1 per positive mode |
+| the block was not observed in the post-compaction context | `results/p2q-real` vs `results/p2q-none`: identical "KHÔNG" (n = 2 per arm); source read of `session/compaction.ts:343-348` in checkout `refs/opencode` (commit `2b2b69d668`, 2026-07-25 — not the 1.19.6 tag) is consistent | answer behaviour: yes; absence in the request body: not inspected; exclusive routing in 1.19.6: no (not checked exhaustively) |
+| the summarizer copied the named line in the instructed modes and none with the shipped block | `p2c-sentinel` (1/1), `results/p2q-instruct2` (1/1) vs `p2c-real` / `p2q-real` (0/2 with the shipped block) | yes, n = 1 per positive mode; not a statement about every possible block |
