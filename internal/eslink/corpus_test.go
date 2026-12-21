@@ -4,13 +4,15 @@ package eslink
 // the 50-edge ledger), gate 4 (revision/hash-bound golden pins), gate 5
 // (mixed preserved-tree skew, REQUIRED), gate 6 (disaggregated counters).
 //
-// PIN SET (stage-4 option-2 hub-token normalization, operator-ratified
-// 2026-11-09: decision record researches/decisions/2026-11-09-eslink-o4-
-// stage4-normalization-option2.md; measured receipt researches/sources/
-// 2026-11-09-eslink-stage4-candidate-measurement.md @ f2c3700, candidate-2
-// run, digest-bound):
+// CURRENT PIN (as of 2026-12-21; each move is recorded in a dated paragraph
+// above pinnedCorpusDigest). Its origin is the stage-4 option-2 hub-token
+// normalization, operator-ratified 2026-11-09: decision record
+// researches/decisions/2026-11-09-eslink-o4-stage4-normalization-option2.md;
+// measured receipt researches/sources/2026-11-09-eslink-stage4-candidate-
+// measurement.md @ f2c3700, candidate-2 run — which measured 61 modules, 46
+// FIT and 49 edges at the time, not the numbers below:
 //
-//	modules 62 · FIT 47 · ledger edges 50 · L0/L1/L3 = 15/3/32
+//	modules 62 · FIT 48 · ledger edges 50 · L0/L1/L3 = 15/3/32
 //	dynamic unknowns 5 · clean-tree broken 0
 //	mixed-tree broken = 1: verify-task-registry.js → state-lib.js
 //	missing collectDecisionItems
@@ -20,13 +22,18 @@ package eslink
 // hub UNKNOWN → FIT (closed, 73 named exports), recovering 19 incoming
 // consumer edges L1→L3 + 3 hub-outgoing edges L0→L3; the 10 baseline L3
 // edges are untouched (none touch the hub). Remaining module debt: the 14
-// update-op files below (the packet §B table minus the hub) plus
-// plugins/compaction-primitives.js, which is objectively invalid JavaScript
-// (`node --check` → SyntaxError: missing ) after argument list, template
-// opened line 11 terminated by unescaped backticks line 18 — the packet
-// census's mis-lexed-FIT artifact). The corpus defect is carded separately
-// at .local/coordinator/tasks/task-2026-11-08t16-27-14-corpus-defect-…json;
-// the successor pins its honest verdict: reason-coded UNKNOWN.
+// update-op files below (the packet §B table minus the hub).
+// plugins/compaction-primitives.js was invalid JavaScript from cf56ef8
+// (2026-06-27, a docs-pointer edit) until 2026-12-21: two unescaped backticks
+// inside the template literal opened on line 11 (`node --check` →
+// SyntaxError: missing ) after argument list). The 2026-11-08 census mis-lexed
+// it FIT; this grammar reported it UNKNOWN from 2026-11-09 on, and the pins
+// tolerated it as a known-unknown — no gate ever FAILED on it, so the plugin
+// stayed unloadable. Repaired 2026-12-21; the module now parses FIT (two
+// named exports, no import) and counts in FIT and in no unknown class.
+// TestCorpusModulesParseWithNode below runs a real JavaScript parser over
+// the whole corpus, so a module that is valid to this grammar but invalid to
+// JavaScript fails a gate instead of being tolerated.
 
 import (
 	"crypto/sha256"
@@ -34,10 +41,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	corpus "github.com/vhqtvn/vh-agent-harness"
@@ -731,7 +741,33 @@ func corpusDigest(tree map[string][]byte) string {
 // only this corpus digest moved. Mirrored into the rendered twin by the
 // required `make update`. Same discipline: re-derived before re-pinning, not
 // a re-pin-to-absorb.
-const pinnedCorpusDigest = "e21c44a25b8a8e50e227ef1cb30af54d7185d7fb6cc120f0884dad9517c8d6c1"
+//
+// Re-derived 2026-12-21 for the compaction-primitives repair. The template
+// templates/core/.opencode/plugins/compaction-primitives.js had been
+// unloadable since cf56ef8 (2026-06-27): a docs-pointer edit left two
+// unescaped backticks inside the template literal opened on line 11
+// (`node --check` → SyntaxError: missing ) after argument list), so OpenCode
+// could not load the plugin and its compaction-context block was not
+// injected. The repair removes that line (the plugin does not read the file
+// it pointed at) and realigns the block's exec line with the documented
+// exec family (`exec-ro` for read-only inspection, `exec` for mutation or
+// runtime). String content only: no import, export, module or specifier
+// changed. The module moves UNKNOWN(invalid JS) → FIT (two named exports,
+// `id` and `server`; zero imports), so it joins no ledger edge. Probe BEFORE
+// any pin was touched (temporary test, deleted; run after each content
+// change — three times in all): every non-pin gate
+// GREEN — the 50-row reference ledger, the mixed-tree gate, G32 and the
+// dynamic-import and open-surface classes IDENTICAL; counters 62/48/14,
+// 50/0/5, 15/3/32, unsupported-syntax unknowns 14 (14 update-op + 0
+// invalid-JS), module reason histogram 14 update-op + 0 other; against the
+// previous pins gates 4, 4b and 6 were red on exactly those values, and
+// only gate 4 moved for the final content. The module's own behavior (hook
+// pushes one block) was checked with node on the rendered twin; live
+// injection by a running OpenCode session is NOT verified here — it needs a
+// restarted session. Mirrored into the rendered twin by the required
+// make update. Same discipline: re-derived before re-pinning, not a
+// re-pin-to-absorb.
+const pinnedCorpusDigest = "23dc06931a5276571afc749e70f9fd8716a7720024bdb08ef0ae50610f733bc0"
 
 // updateOpDebtFiles are the packet §B per-file table's post-normalization
 // remainder: 14 modules still carrying `++`/`--` update operators (the
@@ -760,8 +796,8 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 	}
 
 	s := Summarize(tree)
-	if s.Modules != 62 || s.ModulesFit != 47 || s.ModulesUnknown != 15 {
-		t.Fatalf("modules 62/47/15 pin: got %d/%d/%d", s.Modules, s.ModulesFit, s.ModulesUnknown)
+	if s.Modules != 62 || s.ModulesFit != 48 || s.ModulesUnknown != 14 {
+		t.Fatalf("modules 62/48/14 pin: got %d/%d/%d", s.Modules, s.ModulesFit, s.ModulesUnknown)
 	}
 	if s.Edges != 50 || s.EdgesBroken != 0 || s.DynamicUnknowns != 5 {
 		t.Fatalf("edges 50 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", s.Edges, s.EdgesBroken, s.DynamicUnknowns)
@@ -772,8 +808,9 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 
 	// Per-module verdicts: the 14 update-op debt files degrade with the
 	// update-op reason; the hub (state-lib.js) is post-normalization FIT —
-	// closed, 74 named exports; compaction-primitives.js degrades (known
-	// corpus defect: invalid JS, carded separately); every other module is
+	// closed, 74 named exports; compaction-primitives.js is FIT since the
+	// 2026-12-21 repair (two named exports, no import — it must never regress
+	// to invalid JS, which made the plugin unloadable); every other module is
 	// FIT.
 	const hub = ".opencode/scripts/state-lib.js"
 	if m := Parse(hub, tree[hub]); m.Unparseable {
@@ -790,12 +827,14 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 		}
 	}
 	const cp = ".opencode/plugins/compaction-primitives.js"
-	if m := Parse(cp, tree[cp]); !m.Unparseable {
-		t.Fatalf("%s: objectively invalid JS (node --check) — must be reason-coded UNKNOWN, got FIT", cp)
+	if m := Parse(cp, tree[cp]); m.Unparseable {
+		t.Fatalf("%s: must be FIT — invalid JS makes the compaction plugin unloadable, got UNKNOWN(%s)", cp, m.UnparseableWhy)
+	} else if len(m.NamedExports) != 2 || !m.NamedExports["id"] || !m.NamedExports["server"] {
+		t.Fatalf("%s: plugin surface = %v, want exactly the named exports id and server", cp, m.NamedExports)
 	}
 	fit := 0
 	for p, b := range tree {
-		if p == cp || debt[p] {
+		if debt[p] {
 			continue
 		}
 		if m := Parse(p, b); !m.Unparseable {
@@ -804,8 +843,8 @@ func TestGate4_CorpusGoldenPins(t *testing.T) {
 			t.Fatalf("%s: unexpected UNKNOWN(%q) — pin set says FIT", p, m.UnparseableWhy)
 		}
 	}
-	if fit != 47 {
-		t.Fatalf("FIT modules = %d, want 47", fit)
+	if fit != 48 {
+		t.Fatalf("FIT modules = %d, want 48", fit)
 	}
 }
 
@@ -870,8 +909,8 @@ func TestGate4b_RenderedVariantLintParity(t *testing.T) {
 
 	// Aggregate parity: the rendered tree carries the same pins.
 	raw, ren := Summarize(tree), Summarize(rendered)
-	if ren.Modules != 62 || ren.ModulesFit != 47 || ren.ModulesUnknown != 15 {
-		t.Fatalf("rendered modules 62/47/15 pin: got %d/%d/%d", ren.Modules, ren.ModulesFit, ren.ModulesUnknown)
+	if ren.Modules != 62 || ren.ModulesFit != 48 || ren.ModulesUnknown != 14 {
+		t.Fatalf("rendered modules 62/48/14 pin: got %d/%d/%d", ren.Modules, ren.ModulesFit, ren.ModulesUnknown)
 	}
 	if ren.Edges != 50 || ren.EdgesBroken != 0 || ren.DynamicUnknowns != 5 {
 		t.Fatalf("rendered edges 50 / broken 0 / dynUnknowns 5 pin: got %d/%d/%d", ren.Edges, ren.EdgesBroken, ren.DynamicUnknowns)
@@ -1026,8 +1065,8 @@ func TestGate6_DisaggregatedCounters(t *testing.T) {
 	if s.UnknownByClass[ClassDynamicImport] != 5 {
 		t.Fatalf("dynamic-import unknowns = %d, want 5 (the 5-pin class)", s.UnknownByClass[ClassDynamicImport])
 	}
-	if s.UnknownByClass[ClassUnsupportedSyntax] != 15 {
-		t.Fatalf("unsupported-syntax unknowns = %d, want 15 (14 update-op + 1 invalid-JS module)", s.UnknownByClass[ClassUnsupportedSyntax])
+	if s.UnknownByClass[ClassUnsupportedSyntax] != 14 {
+		t.Fatalf("unsupported-syntax unknowns = %d, want 14 (14 update-op + 0 invalid-JS modules)", s.UnknownByClass[ClassUnsupportedSyntax])
 	}
 	if s.UnknownByClass[ClassOpenSurface] != 3 {
 		t.Fatalf("open-surface unknowns = %d, want 3 (the remaining L1 edges: shell-guard/eval.js → shell-guard-core + the two complexity-signal-lib consumers)", s.UnknownByClass[ClassOpenSurface])
@@ -1044,7 +1083,8 @@ func TestGate6_DisaggregatedCounters(t *testing.T) {
 		t.Fatalf("L0+L1+L3 (%d) must equal the ledger edge count (%d)", s.L0Edges+s.L1Edges+s.L3Edges, s.Edges)
 	}
 	// Module-level reason histogram: 14 update-op reasons (one per debt
-	// file, line-numbered) + 1 compaction-primitives parse reason.
+	// file, line-numbered) + 0 other (compaction-primitives.js is FIT since
+	// the 2026-12-21 repair).
 	updateReasons, otherReasons := 0, 0
 	for why, n := range s.UnknownReasons {
 		if strings.HasPrefix(why, ReasonUpdateOp) {
@@ -1053,7 +1093,87 @@ func TestGate6_DisaggregatedCounters(t *testing.T) {
 			otherReasons += n
 		}
 	}
-	if updateReasons != 14 || otherReasons != 1 {
-		t.Fatalf("module reason histogram = %d update-op + %d other, want 14 + 1", updateReasons, otherReasons)
+	if updateReasons != 14 || otherReasons != 0 {
+		t.Fatalf("module reason histogram = %d update-op + %d other, want 14 + 0", updateReasons, otherReasons)
+	}
+}
+
+// --- gate 7: the real JavaScript parser over the whole corpus -------------------
+
+// TestCorpusModulesParseWithNode runs `node --check` over every module of the
+// effective corpus tree, raw templates and token-rendered variants alike.
+//
+// Why a second parser: the frozen eslink grammar is a link checker, not a
+// JavaScript parser. plugins/compaction-primitives.js failed to parse from
+// 2026-06-27 (two unescaped backticks inside a template literal) while the
+// gates only ever reported it — as a mis-lexed FIT in the 2026-11-08 census,
+// then as a tolerated UNKNOWN in this grammar's pins — so no gate FAILED and
+// the compaction plugin stayed unloadable. A module that is valid to the
+// frozen grammar but invalid to JavaScript fails here, with the parser's own
+// message.
+//
+// Scope — parse validity ONLY. It makes no link, export or behavior claim
+// (the other gates own those). Each variant tree is written under its own
+// `package.json` with `"type": "module"`, mirroring the shipped
+// `.opencode/package.json`, so the check does not depend on Node's
+// module-syntax detection (default only from 22.7; CI also runs 18.17.1).
+// Skips — never fails — when no `node` is on PATH. That is deliberately
+// weaker than make test-js, which requires Node; CI installs Node on every
+// leg, so nothing hides there.
+func TestCorpusModulesParseWithNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("node not on PATH — the JavaScript parser sweep cannot run (%v)", err)
+	}
+	raw := corpusTree(t)
+	rendered := renderCorpusTree(t, raw)
+	dir := t.TempDir()
+	for _, variant := range []string{"raw", "rendered"} {
+		if err := os.MkdirAll(filepath.Join(dir, variant), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", variant, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, variant, "package.json"), []byte("{\"type\":\"module\"}\n"), 0o644); err != nil {
+			t.Fatalf("write %s/package.json: %v", variant, err)
+		}
+	}
+	type job struct{ variant, path string }
+	type failure struct{ variant, path, msg string }
+	jobs := make(chan job)
+	failures := make(chan failure, 2*len(raw))
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := range jobs {
+				abs := filepath.Join(dir, j.variant, filepath.FromSlash(j.path))
+				if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+					failures <- failure{j.variant, j.path, err.Error()}
+					continue
+				}
+				src := raw[j.path]
+				if j.variant == "rendered" {
+					src = rendered[j.path]
+				}
+				if err := os.WriteFile(abs, src, 0o644); err != nil {
+					failures <- failure{j.variant, j.path, err.Error()}
+					continue
+				}
+				out, err := exec.Command(node, "--check", abs).CombinedOutput()
+				if err != nil {
+					failures <- failure{j.variant, j.path, strings.TrimSpace(string(out))}
+				}
+			}
+		}()
+	}
+	for _, p := range sortedKeys(raw) {
+		jobs <- job{"raw", p}
+		jobs <- job{"rendered", p}
+	}
+	close(jobs)
+	wg.Wait()
+	close(failures)
+	for f := range failures {
+		t.Errorf("%s %s: node --check failed:\n%s", f.variant, f.path, f.msg)
 	}
 }

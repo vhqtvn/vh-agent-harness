@@ -309,7 +309,7 @@ real target locations.
 | `.opencode/repo-configs/maxoutputtokens-zai.json` | (optional; not seeded, never rendered) Per-project opt-out of the `zai-max-output-tokens` output-token cap — shipped recipe file (`vh-agent-harness example .opencode/repo-configs/maxoutputtokens-zai.json > .opencode/repo-configs/maxoutputtokens-zai.json`; live body `{"enabled": false}`). Read whenever the installed pack plugin is loaded — a rendered copy stays on disk and keeps loading after the pack is deselected; selecting the pack controls future rendering. Read on every request; absent = the cap policy is on. Also read, read-only, by `vh-agent-harness doctor` (`output-cap-pack`): a regular file with the policy off silences that check's hint. Not gitignored. See "Output-cap opt-out" below. |
 | `.vh-agent-harness/config-transform.mjs` | (seeded blank) Project permission transform (F-intent). Returns typed `permissionPatches` merged into every render. NO raw config mutation. See "Permission transform (F-intent)" below. |
 | `.vh-agent-harness/config-transform.core.mjs` | (regenerated) Harness-owned types + Decision constants + builder helpers for the transform. Import, do not edit. |
-| `.opencode/plugins/compaction-primitives.project.md` | Project compaction-recovery block (operational primitives an agent needs after context loss). |
+| `.opencode/plugins/compaction-primitives.project.md` | Project compaction-recovery block (operational primitives an agent needs after context loss). This is documentation of a block the core plugin omits; a project carries its own block in an overlay plugin or in `docs/ai/codebase-operational-primitives.md`, which the core block points to. The core plugin `.opencode/plugins/compaction-primitives.js` injects one fixed block and reads no project file. It could not be loaded from `cf56ef8` (2026-06-27 — a docs-pointer edit left two unescaped backticks inside its template literal) until the 2026-12-21 repair; since then the module passes `node --check` and its hook pushes the block when called directly, but injection by a restarted OpenCode session has not yet been observed. Any OpenCode process that started while the broken plugin was installed keeps running without the block until it is restarted. |
 | `docs/coordination/LANES.yaml`, `docs/coordination/ROLES.md` | Coordination lanes/roles — define project-specific ones or keep the generic set. |
 | `.local/cleared-assumptions.yaml` | Operator-state ledger of cleared assumptions (usually operator-maintained). |
 
@@ -3149,7 +3149,8 @@ export default function transform({ context }) {
   the unknown findings, plus the handful of proven adopter-internal broken
   edges — all inside `node_modules/yaml`, where `dist/cli.mjs` requires
   symbols sibling builds do not export), on top of the known update-op
-  `++/--` debt + `compaction-primitives.js` unknowns. Under the 2026-11-13
+  `++/--` debt (the `compaction-primitives.js` unknown left this list on
+  2026-12-21, when the plugin's invalid JavaScript was repaired). Under the 2026-11-13
   vendor-noise reporting amendment (`researches/decisions/2026-11-13-eslink-
   o4-vendor-unknown-reporting-amendment.md`, posture "a+b+c") those vendor
   unknown findings are no longer itemized: they collapse to ONE aggregate

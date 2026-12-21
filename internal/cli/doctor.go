@@ -825,7 +825,7 @@ func runDoctor(cmd *cobra.Command, _ []string) (err error) {
 	//
 	// DOGFOOD NOISE (ratified no-suppression; 2026-11-13 vendor-noise
 	// amendment "a+b+c"): this repo's own installed tree carries known
-	// unknowns (update-op debt + compaction-primitives, plus vendored
+	// unknowns (update-op debt, plus vendored
 	// third-party deps under .opencode/node_modules) — doctor here will WARN
 	// permanently. Documented, never suppressed, and no expected count is
 	// hardcoded; vendor-dir unknowns collapse to ONE aggregate line (count +
@@ -1464,7 +1464,7 @@ func checkDeadGrants(target string) checkResult {
 //
 // Dogfood note (ratified no-suppression; 2026-11-13 vendor-noise amendment
 // "a+b+c"): this repo's own installed tree carries known unknowns (update-op
-// debt + compaction-primitives, plus the vendored third-party deps under
+// debt, plus the vendored third-party deps under
 // .opencode/node_modules the frozen grammar cannot parse), so doctor here
 // WARNs permanently — documented, never suppressed, no hardcoded expected
 // counts. Vendor-dir unknown findings (any node_modules/ path segment)

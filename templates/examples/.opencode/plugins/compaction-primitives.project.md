@@ -15,9 +15,11 @@ name, project env-var prefix), so the generic template removes them.
 
 ## How to re-add it in your project
 
-If your project drives a demo/integration API the same way, add a project
-overlay block to your local `compaction-primitives` config (or a project
-overlay file that the plugin loads after the generic one) preserving:
+If your project drives a demo/integration API the same way, carry the block in
+your own overlay plugin, or in `docs/ai/codebase-operational-primitives.md`
+(which the core block points to). The core `compaction-primitives.js` loads no
+project file — it injects one fixed block — so a block written into the managed
+plugin would only become a frozen consumer edit. Preserve:
 
 - `{{PROJECT_SLUG}}_DEMO_ACCOUNT`
 - `{{PROJECT_SLUG}}_DEMO_PASSWORD`

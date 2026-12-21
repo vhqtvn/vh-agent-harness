@@ -58,7 +58,7 @@ func cohortDoctorRun(t *testing.T, root string) (string, error) {
 //
 // The fixture is a minimal synthetic live tree, NOT a fresh full-recipe
 // install: the shipped corpus itself carries the ratified known unknowns
-// (update-op ++/-- debt + compaction-primitives — the documented dogfood
+// (update-op ++/-- debt — the documented dogfood
 // noise), so no install shape can be PASS-clean until that debt is repaid.
 // The membership oracle still runs the full staged render here; only the
 // LIVE bytes (the scan input) are the minimal pair.

@@ -11,11 +11,10 @@ export const server = async ({ client, directory }) => {
                 `## Operational Primitives (injected by compaction-primitives plugin)
 
 ### Container & Dev Environment
-- Run all commands through \`vh-agent-harness exec <cmd>\` — never use host-level python/node/pytest/npm directly.
+- Run commands through the \`vh-agent-harness\` exec family — \`exec-ro\` for read-only inspection, \`exec\` for mutation or runtime — never host-level python/node/pytest/npm directly (see \`docs/ai/shell-execution.md\`).
 - Dev compose has no \`container_name\` declarations; Docker Compose auto-names as \`vh-agent-harness-<service>-1\` (e.g., \`vh-agent-harness-dev-1\`, \`vh-agent-harness-api-1\`).
-- API base inside container: project-supplied (see project overlay).
-- Demo credentials / API routes: project-supplied. A consuming project appends its
-  concrete block here (run `vh-agent-harness example .opencode/plugins/compaction-primitives.project.md`).
+- Project specifics (API base, credentials, routes) live in the project overlay and,
+  when one exists, \`docs/ai/codebase-operational-primitives.md\`; never edit this managed file to add them.
 
 ### Git Mutation Routing
 - Only the \`committer\` agent (C) may execute git mutations, through the gated-commit protocol — and only where \`core/gated-commit\` is selected in \`.vh-agent-harness/vh-harness-profile.yml\`.
