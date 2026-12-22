@@ -71,13 +71,6 @@
       "overlay_pack": "resolve-first-pilot",
       "source_relative_path": "skills/resolve-first/references/runbook.md",
       "rendered_digest": "sha256:3bcc3b3af390ecd7b707b991f7ddc22f940f3feee5382b0f1d4d93f52fef5512"
-    },
-    {
-      "destination_path": ".opencode/skills/rule-text/SKILL.md",
-      "producer_kind": "overlay_skill",
-      "overlay_pack": "rule-text-pilot",
-      "source_relative_path": "skills/rule-text/SKILL.md",
-      "rendered_digest": "sha256:e2c15ebe10a59556fb6587ce847869ed9e2975836d60ee6b3df2a469d8f35cc1"
     }
   ]
 }
