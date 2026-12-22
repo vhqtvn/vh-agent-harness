@@ -189,7 +189,7 @@ the index exactly as the operator left it: an empty index is refused with guidan
 C will NEVER attempt to bypass the review gate. If the gate mechanism is stuck,
 escalate to the operator.
 
-**Sanctioned in-session alternative**: `.opencode/scripts/commit-gate.sh revert <paths>` restores working-tree paths to HEAD with no lock/CAS/private index — use it to unblock a session whose edits collided with a concurrent committer (instead of the operator escape hatch).
+**Sanctioned in-session alternative (committer-only)**: `.opencode/scripts/commit-gate.sh revert <paths>` restores the named paths to HEAD — BOTH the working-tree file and its staged content — with no commit-gate lock, CAS, or private index, so a path handoff must name exactly what may be discarded. C may use it to unblock a session whose edits collided with a concurrent committer (instead of the operator escape hatch). In the shipped tables no other agent has a prompt-free allow or a sanctioned self-service route (`build`'s bare attempt is an `ask` prompt at most, every other shipped agent is denied) and shell-guard denies every executing `vh-agent-harness exec`-wrapped spelling for every agent, so a worker that needs a revert hands C the exact path list (or reports to the operator) and never substitutes another write route.
 
 ## Fail-closed review handling
 

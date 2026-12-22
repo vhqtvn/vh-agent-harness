@@ -184,9 +184,11 @@ directly and retired on landing; they never reach this step.
 Because agents edit the backlog freely, a content conflict on
 `docs/planning/backlog.md` CAN occur. The resolution contract:
 
-- **NEVER revert `backlog.md` to unblock.** `commit-gate.sh revert <paths>` is
-  for stray CODE files this session does not own; applying it to `backlog.md`
-  discards other agents' promoted state. This is the anti-pattern.
+- **NEVER revert `backlog.md` to unblock.** `commit-gate.sh revert <paths>`
+  (a gate command only the `committer` may run prompt-free, in the shipped
+  tables) is meant for stray CODE files, never for
+  the ledger; applying it to `backlog.md` discards other agents' promoted
+  state. This is the anti-pattern.
 - **Preserve dirty backlog before any restore.** If a code commit needs to
   restore unrelated paths, HARVEST any dirty `backlog.md` edits first (copy the
   working-tree content aside), then restore, then re-apply the harvested

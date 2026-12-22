@@ -467,6 +467,33 @@ The gate never stages implicitly — an empty index is refused with guidance
 (stage explicit paths, then retry). Agents must never take this path; the
 sanctioned agent route is always the `committer`.
 
+**Gate-wrapper `revert` — committer-only.** `.opencode/scripts/commit-gate.sh
+revert <paths>` restores the named paths to HEAD with no commit-gate lock, CAS,
+or private index — the restore replaces both the working-tree and the staged
+content of those paths — and it is a gate command. In the SHIPPED permission
+tables (core plus the `release` pack) only the `committer` has a prompt-free
+allow; no other shipped agent has a sanctioned self-service route: `build`'s
+bare attempt falls to its own `"*": "ask"` wildcard — an operator prompt at
+most, never prompt-free — every other shipped agent resolves to `deny`, and
+shell-guard denies every executing `vh-agent-harness exec`-wrapped spelling of
+a gate wrapper for every agent (only the inert `bash -n` / `cmp` exec forms
+and the native `vh-agent-harness accept-platform` / `diff` path-operand forms
+pass). A non-committer session therefore has no in-session revert route:
+leave a stray file it does not own alone (the committer's private-index
+staging excludes it from that session's commit) or hand the exact path list to
+the `committer` or the operator; writing HEAD bytes over the file by another
+route is not a sanctioned substitute. Gate-EXEMPT agents carry no gate key on
+purpose — the emitter's design note (`internal/permconfig/tables.go`,
+`CoreLocationRules`) is that no gate deny may be emitted for these agents, so
+that none can shadow the committer's allow in a delegated session — so for
+them a gate command falls to the `"*"` wildcard. In the shipped tables these
+are the four CORE ones (`build` → `ask`; `coordination`,
+`project-coordinator`, `docs-steward` → `deny`) plus the `releaser` while the
+`release` pack is active (→ `deny`); the exemption protects the committer, it
+grants nothing. An overlay pack may declare further gate-present or
+gate-exempt agents; each one follows its own declared gate and wildcard
+decisions.
+
 #### Commit-reviewer panel: bounded-B roster (5 shipped seats)
 
 The tier-cascade review cluster ships FIVE leaf seats

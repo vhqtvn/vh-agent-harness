@@ -118,8 +118,9 @@ session's status update, which is exactly the data loss the hybrid model
 exists to prevent. In particular:
 
 - `commit-gate.sh revert docs/planning/backlog.md` restores the working-tree
-  file to HEAD. On source files this is the sanctioned in-session unblock; on
-  the ledger it is the **blind-revert anti-pattern** — do not use it for
+  file to HEAD. Even on source files it is a gate command only the `committer`
+  may run prompt-free (shipped tables); on the ledger it is
+  the **blind-revert anti-pattern** for everyone — do not use it for
   `backlog.md`. Use the re-read + re-apply + retry flow above instead.
 - The operator-only escape hatch (`rm -rf .git/commit-gate.lock/ && git reset
   --mixed`) is operator-only and out of scope here; agents never use it.

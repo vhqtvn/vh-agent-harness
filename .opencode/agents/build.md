@@ -53,8 +53,9 @@ Preserve provenance and limitations in your slice report.
 The `core/gated-commit` capability is selected: git mutations route through
 the `committer` subagent via the gated-commit protocol. Before any commit,
 run `/commit-review` on the exact slice; delegate the commit itself to
-`committer` (it owns `commit-gate.sh`). Raw git mutations and direct gate
-invocation from build are denied unconditionally — see
+`committer` (it owns `commit-gate.sh`). Raw git mutations are denied
+unconditionally, and in the shipped permission tables direct gate invocation is
+allowed prompt-free to the `committer` only — see
 `.opencode/docs/git-execution-routing.md`.
 
 
@@ -74,7 +75,7 @@ Most recurring prompts come from commands the matcher's safe-parser cannot parse
 2. **SINGLE SIMPLE commands** — no `&&`-chains, brace-groups, multi-line `python3 -c`. Write the script to repo `./tmp/` and run the simple form (`vh-agent-harness exec python3 tmp/x.py`, `jq -f tmp/f.jq`).
 3. **Scratch under repo `./tmp/` via the Write tool** — never `/tmp` or out-of-repo paths.
 4. **Sanctioned wrappers** — `.opencode/scripts/readonly-scripts.sh gen-uuid` / `prep-tempdir`; never raw `cat /proc/…` or ad-hoc `mkdir`.
-5. **Git ops → `committer` subagent** (only where `core/gated-commit` is selected) — pass ONLY this session's explicit file list. A concurrently-dirty tree is normal; do not let unrelated dirty files dominate your handoff (the private-index gate excludes them). Never run `commit-gate.sh` / `git add` / `git commit` / `git checkout` / `git status`-driven cleanup from build. To revert a stray file you don't own, use `commit-gate.sh revert <paths>`. On profiles without the capability there is no committer route — never raw git; preserve the work, report the missing route, and request activation or operator handling (see "Git commit routing" above).
+5. **Git ops → `committer` subagent** (only where `core/gated-commit` is selected) — pass ONLY this session's explicit file list. A concurrently-dirty tree is normal; do not let unrelated dirty files dominate your handoff (the private-index gate excludes them). Never run `commit-gate.sh` / `git add` / `git commit` / `git checkout` / `git status`-driven cleanup from build. You have no self-service revert: `commit-gate.sh revert <paths>` is allowed prompt-free to the `committer` only (shipped tables; build's bare attempt is an `ask` prompt at most, and shell-guard denies every executing `vh-agent-harness exec`-wrapped spelling for every agent) — leave a stray file you don't own alone (the private-index gate excludes it) or hand its exact path to the `committer` or the operator, and never write HEAD bytes over it by another route. On profiles without the capability there is no committer route — never raw git; preserve the work, report the missing route, and request activation or operator handling (see "Git commit routing" above).
 6. **Env vars and `timeout` INSIDE `vh-agent-harness exec bash -c '...'`** — never as a host prefix before `harness` (a prefix runs on the host, never reaches the container, and is now rejected by shell-guard). Good: `vh-agent-harness exec bash -c 'FOO=bar python -m mymodule'`. Bad: `FOO=bar vh-agent-harness exec python -m mymodule`.
 7. **Repo-relative paths only — never hardcode absolute `/home/<user>/...` paths.** Always reference files repo-relative (`docs/...`, `tmp/...`, `.opencode/...`) or resolve them from the project root. Hardcoded absolute home-dir paths are the recurring cause of the `external_directory` permission prompts — agents fat-finger the username (e.g. `/home/<operator-typo>`, `/home/<operator-typo>`) and the out-of-project path trips the matcher. The `shell-guard` plugin resolves a repo-relative path against the repo root only for the `read` tool; it never resolves or rewrites path operands inside a bash command — there a repo-relative reference simply keeps the command inside the project, and the plugin's own path-sensitive bash rules (system `/tmp`, a relative git `-C`) still apply. See `docs/ai/shell-execution.md` for the enforcement rationale.
 
